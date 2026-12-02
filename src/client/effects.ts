@@ -118,11 +118,11 @@ export class Effects {
         }
         case 'mission': {
           const info = MISSIONS[e.kind];
-          if (e.phase === 'start') this.banner = { text: `New mission: ${info.name}`, sub: `${info.goal} · follow the gold marker`, life: 3 };
+          if (e.phase === 'start') this.banner = { text: 'New mission', sub: `${info.name}: ${info.goal.toLowerCase()}`, life: 3 };
           else if (e.phase === 'complete') {
-            this.banner = { text: 'Mission complete', sub: `${info.name} · reward dropped at the site`, life: 3 };
+            this.banner = { text: 'Mission complete', sub: `${info.name}: reward at the site`, life: 3 };
             this.rings.push({ x: e.x, y: e.y - 10, r: 90, life: 0.6, maxLife: 0.6, color: '255,213,74' });
-          } else this.banner = { text: 'Mission failed', sub: `${info.name} · out of time`, life: 2.5 };
+          } else this.banner = { text: 'Mission failed', sub: `${info.name}: out of time`, life: 2.5 };
           break;
         }
         case 'squad':

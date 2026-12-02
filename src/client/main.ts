@@ -1,11 +1,11 @@
 import { RUN_LENGTH } from '../shared/director';
 import { EVOLUTIONS, GUNS } from '../shared/guns';
-import type { Obstacle } from '../shared/level';
+import { isFlat, type Obstacle } from '../shared/level';
 import { OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
 import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import type { Human, World } from '../shared/types';
-import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
+import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
 import { LocalInput, STICK_R } from './input';
@@ -167,21 +167,56 @@ function updateCamera(w: World) {
 
 /** Touch play: with the aim stick idle, the squad covers the nearest enemy you can actually see. */
 let autoTargetId = -1;
+/** a supply-raid cargo crate auto-aim has locked onto (obstacle id), or -1 */
+let autoTargetCrate = -1;
 let autoTargetCheck = 0;
+/** an enemy this close always takes priority over cargo */
+const THREAT_RANGE = 250;
+
+/**
+ * Auto-aim target: the nearest enemy you can actually see, or, during a supply raid, the nearest
+ * cargo crate you have a clear shot at (crates win unless an enemy is close enough to be a threat).
+ */
 function autoTarget(w: World) {
   if (!input.touchMode && aimMode !== 'auto') return null;
   if (--autoTargetCheck <= 0) {
     autoTargetCheck = 6;
     autoTargetId = -1;
-    let best = 650;
+    autoTargetCrate = -1;
+    let enemyD = 650;
     for (const e of w.humans) {
       if (e.team !== 'enemy' || !e.alive) continue;
       const d = Math.hypot(e.x - me.x, e.y - me.y);
-      if (d < best && hasLineOfSight(w, me, e)) {
-        best = d;
+      if (d < enemyD && hasLineOfSight(w, me, e)) {
+        enemyD = d;
         autoTargetId = e.id;
       }
     }
+    if (!(autoTargetId >= 0 && enemyD < THREAT_RANGE)) {
+      const o0 = shotOrigin(me);
+      let crateScore = autoTargetId >= 0 ? enemyD : Infinity;
+      for (const m of w.missions) {
+        if (m.state !== 'active' || m.kind !== 'cargo') continue;
+        for (const id of m.cargoIds) {
+          const o = w.level.obstacles.find((x) => x.id === id);
+          if (!o) continue;
+          const c = { x: o.x + o.w / 2, y: o.y + o.h / 2 };
+          const d = Math.hypot(c.x - o0.x, c.y - o0.y);
+          if (d > 700 || d * 0.7 >= crateScore) continue;
+          // clear shot = the first thing in the way is the crate itself
+          const hit = shotBlocker(w, o0.x, o0.y, o0.x, o0.y, c.x, c.y);
+          if (hit && hit.o.id !== o.id) continue;
+          crateScore = d * 0.7;
+          autoTargetCrate = o.id;
+        }
+      }
+      if (autoTargetCrate >= 0) autoTargetId = -1;
+    }
+  }
+  if (autoTargetCrate >= 0) {
+    const o = w.level.obstacles.find((x) => x.id === autoTargetCrate);
+    if (o) return { x: o.x + o.w / 2, y: o.y + o.h / 2 - BULLET_Z }; // chest-height shot at its middle
+    autoTargetCrate = -1;
   }
   const t = w.humans.find((h) => h.id === autoTargetId && h.alive);
   if (!t) return null;
@@ -329,7 +364,9 @@ const DUST: Record<string, [number, number, number]> = {
   meadow: [150, 130, 90],
   desert: [214, 190, 140],
   snow: [240, 245, 250],
-  city: [150, 150, 150],
+  suburb: [150, 140, 110],
+  beach: [225, 205, 155],
+  trench: [110, 95, 65],
 };
 
 let healTimer = 0;
@@ -401,7 +438,7 @@ function render() {
   for (const h of onScreen) items.push({ key: h.y + 56, h });
   // your squad, depth-sorted with everyone else
   for (const op of w.squad) if (op.x > view.x - 80 && op.x < view.x + view.w + 80 && op.y > view.y - 120 && op.y < view.y + view.h + 80) items.push({ key: op.y + 56, h: op });
-  for (const o of level.obstacles) if (o.kind !== 'water' && visible(o, view, 80)) items.push({ key: o.y + o.h, o });
+  for (const o of level.obstacles) if (!isFlat(o.kind) && visible(o, view, 80)) items.push({ key: o.y + o.h, o });
   items.sort((a, b) => a.key - b.key);
   for (const it of items) {
     if (it.h) {
@@ -537,8 +574,18 @@ function drawOffscreenMissions(w: World) {
 function drawMissionList(w: World) {
   if (!w.missions.length) return;
   let y = input.touchMode ? 116 : 66;
+  const compact = viewW < 560; // phones: one short line per mission, so nothing collides
   for (const m of w.missions) {
     const info = MISSIONS[m.kind];
+    if (compact) {
+      const left = Math.max(0, m.expiresAt - w.runTime);
+      const bit =
+        m.state === 'complete' ? '✔' : m.state === 'failed' ? '✖' : m.kind === 'cargo' ? `${m.cargoTotal - m.cargoIds.length}/${m.cargoTotal} · ${clock(left)}` : m.kind === 'rescue' && m.vip && m.vip.progress > 0 ? `${Math.round((m.vip.progress / RESCUE_HOLD) * 100)}%` : clock(left);
+      const color = m.state === 'complete' ? '#8ce99a' : m.state === 'failed' || left < 20 ? '#ff8a80' : '#ffd54a';
+      text(`${MISSION_ICON[m.kind]} ${bit}`, viewW - 16, y, 13, 'right', color);
+      y += 20;
+      continue;
+    }
     let status: string;
     let color = '#ffd54a';
     if (m.state === 'complete') {
@@ -563,14 +610,25 @@ function drawMissionList(w: World) {
 /** Subtle corner brackets on the enemy auto-aim has picked (when you're not aiming by hand). */
 function drawTargetBrackets(w: World) {
   const auto = aimMode === 'auto' || (input.touchMode && !input.right);
-  if (!auto || autoTargetId < 0) return;
-  const t = w.humans.find((h) => h.id === autoTargetId && h.alive);
-  if (!t) return;
-  const big = !!t.box;
-  const x0 = big ? t.x + 8 - 42 : t.x - 8;
-  const y0 = big ? t.y + 51 - 52 : t.y - 16;
-  const x1 = big ? t.x + 8 + 42 : t.x + 24;
-  const y1 = big ? t.y + 51 + 14 : t.y + 58;
+  if (!auto) return;
+  let x0: number, y0: number, x1: number, y1: number;
+  const crate = autoTargetCrate >= 0 ? w.level.obstacles.find((o) => o.id === autoTargetCrate) : undefined;
+  if (crate) {
+    // the crate's footprint plus its extruded height
+    x0 = crate.x - 4;
+    y0 = crate.y - 34;
+    x1 = crate.x + crate.w + 4;
+    y1 = crate.y + crate.h + 4;
+  } else {
+    if (autoTargetId < 0) return;
+    const t = w.humans.find((h) => h.id === autoTargetId && h.alive);
+    if (!t) return;
+    const big = !!t.box;
+    x0 = big ? t.x + 8 - 42 : t.x - 8;
+    y0 = big ? t.y + 51 - 52 : t.y - 16;
+    x1 = big ? t.x + 8 + 42 : t.x + 24;
+    y1 = big ? t.y + 51 + 14 : t.y + 58;
+  }
   const L = 6;
   ctx.strokeStyle = 'rgba(255,255,255,.55)';
   ctx.lineWidth = 2;
@@ -710,6 +768,13 @@ function drawOffscreenMarkers(humans: Human[]) {
   }
 }
 
+/** The largest font size (up to `max`) at which `s` fits in `width` px. */
+function fitText(s: string, max: number, width: number): number {
+  ctx.font = `bold ${max}px system-ui, sans-serif`;
+  const w = ctx.measureText(s).width;
+  return w <= width ? max : Math.max(10, Math.floor((max * width) / w));
+}
+
 function text(s: string, x: number, y: number, size = 14, align: CanvasTextAlign = 'left', color = '#fff') {
   ctx.font = `bold ${size}px system-ui, sans-serif`;
   ctx.textAlign = align;
@@ -787,11 +852,10 @@ function drawHud(w: World) {
   if (!input.touchMode) text(autoFire ? 'Auto-fire ON (F)' : 'Auto-fire off (F): hold click', viewW - 16, viewH - 18, 12, 'right', 'rgba(255,255,255,.6)');
 
   if (effects.banner && !overlay.isOpen) {
-    // banners shrink to fit narrow (phone) screens
-    const big = Math.min(40, viewW / 12);
-    const small = Math.min(18, viewW / 26);
+    // banners shrink to fit narrow (phone) screens, never running off the edges
+    const big = fitText(effects.banner.text, 40, viewW - 32);
     text(effects.banner.text, viewW / 2, viewH / 3, big, 'center', w.director.assault ? '#ff6b6b' : '#fff');
-    if (effects.banner.sub) text(effects.banner.sub, viewW / 2, viewH / 3 + big * 0.75, small, 'center', '#ffd54a');
+    if (effects.banner.sub) text(effects.banner.sub, viewW / 2, viewH / 3 + big * 0.8, fitText(effects.banner.sub, 18, viewW - 32), 'center', '#ffd54a');
   }
 }
 
@@ -825,6 +889,8 @@ if (import.meta.env.DEV) {
     start: (area = stage) => newGame(area),
     choose: (i: number) => world && chooseUpgrade(world, me, i),
     audio,
+    /** what auto-aim would aim at right now (testing) */
+    autoAim: () => (world ? autoTarget(world) : null),
     get effects() {
       return effects;
     },

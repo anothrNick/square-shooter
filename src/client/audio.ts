@@ -103,8 +103,8 @@ const THEMES: Record<BiomeId | 'assault', Theme> = {
     leadRiff: [[0, 7, 3], [4, 4, 2], [8, 6, 3], [12, 4, 4]],
     volume: 1,
   },
-  // Downtown: C minor, relentless 16th square bass, syncopated kick
-  city: {
+  // Suburbia: C minor, relentless 16th square bass, syncopated kick
+  suburb: {
     bpm: 136, root: 48, scale: [0, 2, 3, 5, 7, 8, 10], chords: [0, 5, 6, 4],
     pad: 'sawtooth', padCutoff: 1000, bass: 'square', bassCutoff: 1100,
     bassLine: [0, 0, 12, 0, 0, 0, 12, 0, 0, 0, 12, 0, 0, 7, 12, 7],
@@ -112,6 +112,26 @@ const THEMES: Record<BiomeId | 'assault', Theme> = {
     arp: 'square', arpOctave: 1, lead: 'sawtooth',
     leadRiff: [[0, 0, 1], [2, 0, 1], [3, 2, 2], [6, 4, 2], [8, 3, 1], [10, 2, 2], [12, 0, 4]],
     volume: 0.8,
+  },
+  // Storm Beach: D minor march, rolling military snare, low brass-like lead
+  beach: {
+    bpm: 132, root: 50, scale: [0, 2, 3, 5, 7, 8, 10], chords: [0, 6, 5, 4],
+    pad: 'sawtooth', padCutoff: 900, bass: 'sawtooth', bassCutoff: 850,
+    bassLine: [0, _, _, 0, 0, _, 7, _, 0, _, _, 0, 0, _, 5, 7],
+    kick: [0, 6, 8, 14], snare: [4, 10, 11, 12, 15], hats: [2, 6, 10, 14], hat: 6500, toms: [13, 14],
+    arp: 'triangle', arpOctave: 1, lead: 'sawtooth',
+    leadRiff: [[0, 0, 3], [3, 2, 1], [4, 4, 4], [8, 3, 2], [10, 2, 2], [12, 0, 4]],
+    volume: 0.9,
+  },
+  // The Eastern Line: B harmonic minor, heavy stomping toms, a mournful folk lead
+  trench: {
+    bpm: 126, root: 47, scale: [0, 2, 3, 5, 7, 8, 11], chords: [0, 3, 4, 0],
+    pad: 'sawtooth', padCutoff: 850, bass: 'sawtooth', bassCutoff: 750,
+    bassLine: [0, _, 0, _, 12, _, 0, _, 0, _, 0, _, 7, _, 11, _],
+    kick: [0, 4, 8, 12], snare: [4, 12], hats: [2, 6, 10, 14], hat: 6000, toms: [7, 10, 15],
+    arp: 'square', arpOctave: 1, lead: 'triangle',
+    leadRiff: [[0, 4, 2], [2, 6, 2], [4, 7, 4], [8, 6, 2], [10, 4, 2], [12, 2, 3], [15, 1, 1]],
+    volume: 0.95,
   },
   // the final assault: E minor at full tilt, double kicks, 16th gallop, everything at once
   assault: {

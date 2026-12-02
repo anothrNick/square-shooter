@@ -56,9 +56,11 @@ A survivors-style loop with a cover shooter's enemies. Pick a stage, then surviv
 | Green Meadow | barns you can walk into, ponds, trees, fences, hay bales, crates |
 | Dust Bowl | adobe houses, sandbag nests, rock clusters, cacti, crates |
 | Frostbite Pass | log cabins, frozen ponds, snow walls, pines, rocks |
-| Downtown | roads with parked cars, concrete buildings, jersey barriers, dumpsters, crates |
+| Suburbia | streets of houses with driveways and parked cars, bushes, picket and wood fences, backyard pools, little parks |
+| Storm Beach | a landing beach: the sea and landing craft at the bottom, steel hedgehogs, stakes, barbed wire and craters, a sea wall with gaps, bunkers on the bluff |
+| The Eastern Line | two zigzag trench lines with sandbag parapets and wire out front, a shelled village between them (cottages, ruins, a church, wells, hay, an orchard) |
 
-Each arena (3600×2400) is generated from the run's seed. Walls, rocks, cars and trees block movement and bullets. **Low cover** (sandbags, barriers, fences, hay, snow walls) stops about half the bullets fired from afar but none fired from right behind it, for you and for them. Grenades fly over it. Destructible cover can be shot (or blown) apart and sometimes hides supplies. Water blocks walking but not bullets.
+Each arena (3600×2400) is generated from the run's seed. Walls, rocks, cars and trees block movement and bullets. **Low cover** (sandbags, barriers, fences, hay, snow walls, bushes, hedgehogs, the sea wall) stops about half the bullets fired from afar but none fired from right behind it, for you and for them. Grenades fly over it. Destructible cover can be shot (or blown) apart and sometimes hides supplies. Water, pools and barbed wire block walking but not bullets.
 
 The original version is kept untouched in [`legacy/`](legacy/) (open `legacy/index.html` directly).
 

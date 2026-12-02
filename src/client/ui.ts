@@ -215,12 +215,14 @@ export class Overlay {
     </div>`;
     this.keys = {
       Enter: () => this.run('start'),
-      ArrowLeft: () => this.run('stage', (this.selected + 3) % 4),
-      ArrowRight: () => this.run('stage', (this.selected + 1) % 4),
+      ArrowLeft: () => this.run('stage', (this.selected + BIOME_ORDER.length - 1) % BIOME_ORDER.length),
+      ArrowRight: () => this.run('stage', (this.selected + 1) % BIOME_ORDER.length),
       Digit1: () => this.run('stage', 0),
       Digit2: () => this.run('stage', 1),
       Digit3: () => this.run('stage', 2),
       Digit4: () => this.run('stage', 3),
+      Digit5: () => this.run('stage', 4),
+      Digit6: () => this.run('stage', 5),
     };
   }
 
@@ -276,7 +278,7 @@ export class Overlay {
           : ''
         : '';
     return `<div class="settings">
-        ${t('aim', 'Aim', set.aim === 'auto' ? 'Auto · one hand' : 'Manual', 'Auto: one-handed play, your squad aims for you')}
+        ${t('aim', 'Aim', set.aim === 'auto' ? 'Auto' : 'Manual', 'Auto: your squad aims for you (one-handed on touch)')}
         ${set.fullscreen !== 'unsupported' ? t('fullscreen', 'Fullscreen', set.fullscreen === 'on' ? 'On' : 'Off') : ''}
         ${t('music', 'Music', snd.music ? 'On' : 'Off')}
         ${t('sfx', 'Sound', snd.sfx ? 'On' : 'Off')}

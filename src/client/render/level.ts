@@ -13,6 +13,8 @@ interface Palette {
   pebble: string;
   tuft: string;
   canopy: [string, string];
+  /** houses get one of these wall colors each (siding, plaster…) instead of `wall` */
+  walls?: [string, string][];
 }
 
 const PALETTES: Record<BiomeId, Palette> = {
@@ -52,17 +54,54 @@ const PALETTES: Record<BiomeId, Palette> = {
     tuft: '#cdd8e0',
     canopy: ['#2f6b4a', '#245639'],
   },
-  city: {
-    ground: '#9a9da1',
+  suburb: {
+    ground: '#7fcf62',
     checker: 'rgba(0,0,0,.035)',
-    floor: '#76706a',
-    floorLine: 'rgba(0,0,0,.15)',
-    wall: ['#a9aeb5', '#70757c'],
-    rock: ['#8c8f93', '#66696d'],
-    water: ['#4a7fa8', '#7ea9c9'],
-    pebble: '#7d8084',
-    tuft: '#7d8084',
-    canopy: ['#3f7f33', '#2f6326'],
+    floor: '#b48a5e',
+    floorLine: 'rgba(0,0,0,.12)',
+    wall: ['#e9e4d8', '#b9b2a2'],
+    walls: [
+      ['#e9e4d8', '#b9b2a2'],
+      ['#a9c4dc', '#7a96ae'],
+      ['#e8d79a', '#b8a76a'],
+      ['#c98f7a', '#99604c'],
+      ['#b8c9a3', '#889a74'],
+      ['#d8d8d8', '#a5a5a5'],
+    ],
+    rock: ['#9aa39a', '#6d756d'],
+    water: ['#4a90c8', '#86bde3'],
+    pebble: '#6f9e5c',
+    tuft: '#5fae4b',
+    canopy: ['#3f8f33', '#2f7326'],
+  },
+  beach: {
+    ground: '#e3cf9a',
+    checker: 'rgba(120,90,30,.045)',
+    floor: '#8f8a7e',
+    floorLine: 'rgba(0,0,0,.14)',
+    wall: ['#a9a69b', '#77746a'],
+    rock: ['#a59d8f', '#7a7266'],
+    water: ['#3d7ea6', '#5f9fc4'],
+    pebble: '#b8a678',
+    tuft: '#6d8f45',
+    canopy: ['#4f7a35', '#3d6328'],
+  },
+  trench: {
+    ground: '#8b8a5c',
+    checker: 'rgba(40,30,10,.05)',
+    floor: '#7a5e40',
+    floorLine: 'rgba(0,0,0,.16)',
+    wall: ['#ddd2b8', '#ab9f84'],
+    walls: [
+      ['#ddd2b8', '#ab9f84'],
+      ['#e6dfcf', '#b3ab98'],
+      ['#cfc0a0', '#9d8f70'],
+    ],
+    rock: ['#8f8b7e', '#68645a'],
+    water: ['#5a7a7a', '#7d9b98'],
+    pebble: '#6f6a4c',
+    tuft: '#6f7a3e',
+    canopy: ['#b07a2e', '#8c5a1e'],
   },
 };
 
@@ -76,11 +115,13 @@ interface Style {
   height: number;
 }
 
-export function styleOf(o: Pick<Obstacle, 'kind' | 'w' | 'h' | 'id'>, biome: BiomeId): Style {
+export function styleOf(o: Pick<Obstacle, 'kind' | 'w' | 'h' | 'id' | 'tint'>, biome: BiomeId): Style {
   const p = PALETTES[biome];
   switch (o.kind) {
-    case 'wall':
-      return { top: p.wall[0], side: p.wall[1], height: 40 };
+    case 'wall': {
+      const [top, side] = p.walls ? p.walls[(o.tint ?? o.id) % p.walls.length] : p.wall;
+      return { top, side, height: 40 };
+    }
     case 'crate':
       return { top: '#c49255', side: '#8e622f', height: 24 };
     case 'hay':
@@ -108,6 +149,28 @@ export function styleOf(o: Pick<Obstacle, 'kind' | 'w' | 'h' | 'id'>, biome: Bio
       return { top: '#fbfdff', side: '#cbd9e4', height: 16 };
     case 'cargo':
       return { top: '#5a6b3e', side: '#3d4a2a', height: 30 };
+    case 'bush':
+      return { top: '#4f9a3c', side: '#3a7a2c', height: 14 };
+    case 'pool':
+      return { top: '#5fc8e8', side: '#e9eef0', height: 0 };
+    case 'picket':
+      return { top: '#f4f4f0', side: '#c9c9c0', height: 14 };
+    case 'hedgehog':
+      return { top: '#5b5d60', side: '#3c3e41', height: 18 };
+    case 'wire':
+      return { top: '#8a8d90', side: '#5c5f62', height: 12 };
+    case 'concrete':
+      return { top: '#a9a69b', side: '#77746a', height: 34 };
+    case 'seawall':
+      return { top: '#b9b5a8', side: '#88857a', height: 18 };
+    case 'stake':
+      return { top: '#7a5a36', side: '#56401f', height: 26 };
+    case 'boat':
+      return { top: '#6b7a5e', side: '#4a5640', height: 24 };
+    case 'stump':
+      return { top: '#5e4630', side: '#3f2e1e', height: 20 };
+    case 'well':
+      return { top: '#9a948a', side: '#6e685e', height: 14 };
   }
 }
 
@@ -136,6 +199,7 @@ export function drawGround(ctx: CanvasRenderingContext2D, level: Level, view: Re
     for (let y = y0; y < Math.min(level.height, view.y + view.h + S); y += S) if ((x / S + y / S) % 2 === 0) ctx.fillRect(x, y, S, S);
 
   for (const d of level.decor) if (inView(d, view)) drawDecor(ctx, d, level.biome);
+  for (const o of level.obstacles) if (o.kind === 'pool' && inView(o, view)) drawPool(ctx, o);
   for (const o of level.obstacles) if (o.kind === 'water' && inView(o, view)) drawWater(ctx, o, p);
   // second pass so overlapping water rects read as one pond
   for (const o of level.obstacles)
@@ -151,6 +215,25 @@ export function drawGround(ctx: CanvasRenderingContext2D, level: Level, view: Re
     }
 }
 
+/** Backyard pool: a pale deck around clear blue water with a lane line and a glint. */
+function drawPool(ctx: CanvasRenderingContext2D, o: Obstacle) {
+  ctx.fillStyle = '#e9e6dc';
+  ctx.fillRect(o.x - 8, o.y - 8, o.w + 16, o.h + 16);
+  ctx.fillStyle = 'rgba(0,0,0,.08)';
+  ctx.fillRect(o.x - 8, o.y + o.h + 6, o.w + 16, 2);
+  ctx.fillStyle = '#2f8fb5';
+  ctx.fillRect(o.x, o.y, o.w, o.h);
+  ctx.fillStyle = '#5fc8e8';
+  ctx.fillRect(o.x + 3, o.y + 5, o.w - 6, o.h - 8);
+  ctx.fillStyle = 'rgba(255,255,255,.45)';
+  ctx.fillRect(o.x + o.w * 0.2, o.y + o.h * 0.3, 12, 2);
+  ctx.fillRect(o.x + o.w * 0.6, o.y + o.h * 0.65, 8, 2);
+  // a ladder
+  ctx.fillStyle = '#cfd6da';
+  ctx.fillRect(o.x + o.w - 12, o.y - 6, 2, 10);
+  ctx.fillRect(o.x + o.w - 6, o.y - 6, 2, 10);
+}
+
 function drawWater(ctx: CanvasRenderingContext2D, o: Obstacle, p: Palette) {
   ctx.fillStyle = p.water[1];
   ctx.fillRect(o.x, o.y, o.w, o.h);
@@ -163,7 +246,7 @@ function drawDecor(ctx: CanvasRenderingContext2D, d: Decor, biome: BiomeId) {
       ctx.fillStyle = p.floor;
       ctx.fillRect(d.x, d.y, d.w, d.h);
       ctx.fillStyle = p.floorLine;
-      const tiles = biome === 'city' || biome === 'desert';
+      const tiles = biome === 'desert' || biome === 'beach';
       if (tiles) {
         for (let x = d.x + 24; x < d.x + d.w; x += 24) ctx.fillRect(x, d.y, 1, d.h);
         for (let y = d.y + 24; y < d.y + d.h; y += 24) ctx.fillRect(d.x, y, d.w, 1);
@@ -195,20 +278,117 @@ function drawDecor(ctx: CanvasRenderingContext2D, d: Decor, biome: BiomeId) {
       ctx.fillRect(d.x, d.y, d.w, d.h * 0.4);
       break;
     case 'road':
-      ctx.fillStyle = '#4b4e52';
+      ctx.fillStyle = d.variant === 1 ? '#5a5d61' : '#4b4e52';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.fillStyle = '#b5b8bc';
-      if (d.w > d.h) {
-        ctx.fillRect(d.x, d.y - 4, d.w, 4);
-        ctx.fillRect(d.x, d.y + d.h, d.w, 4);
-      } else {
-        ctx.fillRect(d.x - 4, d.y, 4, d.h);
-        ctx.fillRect(d.x + d.w, d.y, 4, d.h);
+      if (d.variant !== 1) {
+        ctx.fillStyle = '#b5b8bc';
+        if (d.w > d.h) {
+          ctx.fillRect(d.x, d.y - 4, d.w, 4);
+          ctx.fillRect(d.x, d.y + d.h, d.w, 4);
+        } else {
+          ctx.fillRect(d.x - 4, d.y, 4, d.h);
+          ctx.fillRect(d.x + d.w, d.y, 4, d.h);
+        }
       }
       break;
     case 'lane':
-      ctx.fillStyle = '#e3cf62';
+      ctx.fillStyle = d.variant === 1 ? 'rgba(240,240,235,.8)' : '#e3cf62';
       ctx.fillRect(d.x, d.y, d.w, d.h);
+      break;
+    case 'sidewalk':
+      ctx.fillStyle = '#c9c6bd';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = 'rgba(0,0,0,.1)';
+      if (d.w > d.h) for (let x = d.x + 24; x < d.x + d.w; x += 24) ctx.fillRect(x, d.y, 1, d.h);
+      else for (let y = d.y + 24; y < d.y + d.h; y += 24) ctx.fillRect(d.x, y, d.w, 1);
+      break;
+    case 'driveway':
+      ctx.fillStyle = '#b3b0a8';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = 'rgba(0,0,0,.08)';
+      ctx.fillRect(d.x + 6, d.y + 4, 2, d.h - 8);
+      ctx.fillRect(d.x + d.w - 8, d.y + 4, 2, d.h - 8);
+      break;
+    case 'grass': {
+      ctx.fillStyle = '#86b65a';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = 'rgba(0,0,0,.035)';
+      for (let x = d.x; x < d.x + d.w; x += 160) ctx.fillRect(x, d.y, 80, d.h);
+      break;
+    }
+    case 'bluff': {
+      // the grass breaks up into a sandy slope down to the sea wall
+      ctx.fillStyle = '#b9ad7a';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = '#86b65a';
+      for (let x = d.x; x < d.x + d.w; x += 20) ctx.fillRect(x, d.y, 20, 8 + ((x * 7) % 13));
+      ctx.fillStyle = 'rgba(0,0,0,.08)';
+      for (let x = d.x + 6; x < d.x + d.w; x += 34) ctx.fillRect(x, d.y + 20 + ((x * 3) % 17), 10, 2);
+      break;
+    }
+    case 'shingle':
+      ctx.fillStyle = '#c9b88a';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = 'rgba(90,80,60,.35)';
+      for (let x = d.x + 3; x < d.x + d.w; x += 9) ctx.fillRect(x, d.y + ((x * 13) % (d.h - 4)), 3, 2);
+      break;
+    case 'wetsand': {
+      const g = ctx.createLinearGradient(0, d.y, 0, d.y + d.h);
+      g.addColorStop(0, 'rgba(150,120,70,0)');
+      g.addColorStop(1, 'rgba(150,120,70,.35)');
+      ctx.fillStyle = g;
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      break;
+    }
+    case 'surf': {
+      // foam that rolls in and out a little
+      const t = performance.now() / 1000;
+      const off = Math.sin(t * 0.8) * 4;
+      ctx.fillStyle = 'rgba(255,255,255,.75)';
+      for (let x = d.x; x < d.x + d.w; x += 30) ctx.fillRect(x, d.y + off + Math.sin(x * 0.05 + t) * 2, 22, 3);
+      ctx.fillStyle = 'rgba(255,255,255,.35)';
+      for (let x = d.x + 12; x < d.x + d.w; x += 44) ctx.fillRect(x, d.y + 16 + off * 0.5, 16, 2);
+      break;
+    }
+    case 'crater': {
+      ctx.fillStyle = 'rgba(60,45,25,.28)';
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w / 2, d.y + d.h / 2, d.w / 2, d.h / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(30,20,10,.3)';
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w / 2, d.y + d.h / 2 + 1, d.w / 3.2, d.h / 3.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'mud':
+      ctx.fillStyle = ['rgba(90,70,40,.22)', 'rgba(70,55,30,.2)', 'rgba(110,90,55,.18)'][d.variant % 3];
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w / 2, d.y + d.h / 2, d.w / 2, d.h / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    case 'trench':
+      ctx.fillStyle = '#4e3d27';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = 'rgba(0,0,0,.25)';
+      if (d.w > d.h) ctx.fillRect(d.x, d.y, d.w, 5);
+      else ctx.fillRect(d.x, d.y, 5, d.h);
+      // duckboards down the middle
+      ctx.fillStyle = '#7a5e3a';
+      if (d.w > d.h) for (let x = d.x + 4; x < d.x + d.w - 4; x += 8) ctx.fillRect(x, d.y + d.h / 2 - 6, 5, 12);
+      else for (let y = d.y + 4; y < d.y + d.h - 4; y += 8) ctx.fillRect(d.x + d.w / 2 - 6, y, 12, 5);
+      break;
+    case 'path':
+      ctx.fillStyle = '#9a8258';
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = 'rgba(60,40,15,.15)';
+      if (d.w > d.h) {
+        ctx.fillRect(d.x, d.y + d.h * 0.3, d.w, 3);
+        ctx.fillRect(d.x, d.y + d.h * 0.65, d.w, 3);
+      } else {
+        ctx.fillRect(d.x + d.w * 0.3, d.y, 3, d.h);
+        ctx.fillRect(d.x + d.w * 0.65, d.y, 3, d.h);
+      }
       break;
     case 'manhole':
       ctx.fillStyle = '#5c5f63';
@@ -273,6 +453,134 @@ export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: 
       if (w > h) for (let px = x; px < x + w; px += 22) ctx.fillRect(px, y + h - H - 4, 4, H + 4);
       else for (let py = y; py < y + h; py += 22) ctx.fillRect(x, py - H - 4, w, 4);
       break;
+    case 'picket':
+      // white pickets with pointed tops on a rail
+      ctx.fillStyle = 'rgba(0,0,0,.12)';
+      ctx.fillRect(x + 2, y + h - 2, w, 4);
+      ctx.fillStyle = s.side;
+      ctx.fillRect(x, y + h - H + 4, w, 3);
+      ctx.fillStyle = s.top;
+      if (w > h)
+        for (let px = x; px < x + w - 2; px += 6) {
+          ctx.fillRect(px, y + h - H, 4, H);
+          ctx.fillRect(px + 1, y + h - H - 2, 2, 2);
+        }
+      else
+        for (let py = y; py < y + h; py += 6) {
+          ctx.fillRect(x + 1, py - H, 4, H);
+          ctx.fillRect(x + 2, py - H - 2, 2, 2);
+        }
+      break;
+    case 'bush': {
+      // a round shrub of overlapping leafy blobs
+      ctx.fillStyle = 'rgba(0,0,0,.16)';
+      ctx.fillRect(x + 2, y + h - 3, w, 5);
+      const cx = x + w / 2;
+      const cy = y + h / 2 - H / 2;
+      ctx.fillStyle = s.side;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 2, w / 2 + 2, (h + H) / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = s.top;
+      ctx.beginPath();
+      ctx.ellipse(cx - 2, cy - 2, w / 2 - 1, (h + H) / 2 - 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#6fbf55';
+      ctx.fillRect(cx - w / 4, cy - (h + H) / 4, 3, 3);
+      ctx.fillRect(cx + 2, cy - 2, 2, 2);
+      if (o.id % 3 === 0) {
+        ctx.fillStyle = '#f1f1f1';
+        ctx.fillRect(cx - 4, cy + 1, 2, 2);
+        ctx.fillRect(cx + 4, cy - 4, 2, 2);
+      }
+      break;
+    }
+    case 'hedgehog': {
+      // Czech hedgehog: three steel beams crossed in an X
+      ctx.fillStyle = 'rgba(0,0,0,.18)';
+      ctx.fillRect(x, y + h - 4, w + 4, 6);
+      const cx = x + w / 2;
+      const top = y + h - H - 6;
+      const bot = y + h;
+      ctx.strokeStyle = s.side;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x, top);
+      ctx.lineTo(x + w, bot);
+      ctx.moveTo(x + w, top);
+      ctx.lineTo(x, bot);
+      ctx.stroke();
+      ctx.strokeStyle = s.top;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx, top - 4);
+      ctx.lineTo(cx, bot - 2);
+      ctx.moveTo(x + 1, top + 1);
+      ctx.lineTo(x + w - 1, bot - 1);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(160,80,40,.6)'; // rust
+      ctx.fillRect(cx - 1, (top + bot) / 2 - 1, 3, 3);
+      break;
+    }
+    case 'wire': {
+      // coiled barbed wire on a couple of pickets
+      ctx.fillStyle = 'rgba(0,0,0,.1)';
+      ctx.fillRect(x, y + h - 2, w, 3);
+      ctx.fillStyle = '#5e4630';
+      ctx.fillRect(x + 2, y + h - H - 6, 2, H + 6);
+      ctx.fillRect(x + w - 4, y + h - H - 6, 2, H + 6);
+      ctx.strokeStyle = '#6e7276';
+      ctx.lineWidth = 1;
+      for (let px = x; px < x + w - 4; px += 6) {
+        ctx.beginPath();
+        ctx.ellipse(px + 4, y + h - H / 2 - 2, 4, H / 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#9ea2a6';
+      for (let px = x + 2; px < x + w; px += 7) ctx.fillRect(px, y + h - H - 1 + ((px * 5) % 7), 1, 1);
+      break;
+    }
+    case 'stake':
+      box(ctx, x, y, w, h, H, s.top, s.side);
+      ctx.fillStyle = '#d8d0c0'; // a mine lashed to the top
+      ctx.fillRect(x - 1, y - H - 3, w + 2, 4);
+      break;
+    case 'stump':
+      box(ctx, x, y, w, h, H, s.top, s.side);
+      ctx.fillStyle = s.side; // splintered top
+      ctx.fillRect(x + 1, y - H - 5, 3, 5);
+      ctx.fillRect(x + w - 5, y - H - 8, 3, 8);
+      ctx.fillRect(x + 4, y - H - 3, 3, 3);
+      break;
+    case 'well': {
+      box(ctx, x, y, w, h, H, s.top, s.side);
+      ctx.fillStyle = '#2a2a2a';
+      ctx.fillRect(x + 5, y - H + 5, w - 10, h - 10);
+      ctx.fillStyle = '#6b4a2b'; // posts and a little roof
+      ctx.fillRect(x + 2, y - H - 18, 3, 18);
+      ctx.fillRect(x + w - 5, y - H - 18, 3, 18);
+      ctx.fillStyle = '#8a3b2a';
+      ctx.fillRect(x - 3, y - H - 24, w + 6, 7);
+      break;
+    }
+    case 'boat': {
+      // landing craft run up on the beach, ramp down toward the sand
+      box(ctx, x, y, w, h, H, s.top, s.side);
+      ctx.fillStyle = '#56644a';
+      ctx.fillRect(x + 5, y - H + 12, w - 10, h - 18); // well deck
+      ctx.fillStyle = '#7d8c6e';
+      ctx.fillRect(x + 2, y - H - 10, w - 4, 14); // the lowered ramp
+      ctx.fillStyle = 'rgba(0,0,0,.18)';
+      for (let px = x + 6; px < x + w - 6; px += 8) ctx.fillRect(px, y - H - 8, 4, 10);
+      ctx.fillStyle = '#3f4a36';
+      ctx.fillRect(x + w / 2 - 6, y - H + h - 18, 12, 8); // wheelhouse
+      break;
+    }
+    case 'concrete':
+      box(ctx, x, y, w, h, H, s.top, s.side);
+      ctx.fillStyle = 'rgba(0,0,0,.2)';
+      if (w > h && w > 40) ctx.fillRect(x + w / 2 - 10, y + h - H + 8, 20, 4); // firing slit
+      break;
     default:
       box(ctx, x, y, w, h, H, s.top, s.side);
   }
@@ -304,6 +612,10 @@ export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: 
     const step = o.kind === 'hay' ? 6 : 12;
     if (w >= h) for (let px = x + step; px < x + w; px += step) ctx.fillRect(px, y + h - H, 1, H);
     else for (let py = y + step; py < y + h; py += step) ctx.fillRect(x, py - H, w, 1);
+  } else if (o.kind === 'seawall') {
+    for (let px = x + 30; px < x + w; px += 30) ctx.fillRect(px, y + h - H, 1, H);
+    ctx.fillStyle = 'rgba(255,255,255,.12)';
+    ctx.fillRect(x, y - H, w, 2);
   } else if (o.kind === 'barrier') {
     ctx.fillRect(x, y + h - H / 2, w, 2);
   } else if (o.kind === 'wall') {
