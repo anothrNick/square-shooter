@@ -1,5 +1,6 @@
 import { GUNS } from '../shared/guns';
 import type { ObstacleKind } from '../shared/level';
+import { MISSIONS } from '../shared/missions';
 import { OPERATORS } from '../shared/operators';
 import { CORPSE_LIFE, type Corpse } from './render/human';
 
@@ -113,6 +114,15 @@ export class Effects {
           if (e.ownerId !== this.localId()) break;
           const info = OPERATORS[e.role];
           this.banner = { text: `${info.callsign} joins the squad`, sub: e.role === 'medic' ? 'Medic: heals you over time' : `${info.role} · carries the ${GUNS[e.role].name}`, life: 2.2 };
+          break;
+        }
+        case 'mission': {
+          const info = MISSIONS[e.kind];
+          if (e.phase === 'start') this.banner = { text: `New mission: ${info.name}`, sub: `${info.goal} · follow the gold marker`, life: 3 };
+          else if (e.phase === 'complete') {
+            this.banner = { text: 'Mission complete', sub: `${info.name} · reward dropped at the site`, life: 3 };
+            this.rings.push({ x: e.x, y: e.y - 10, r: 90, life: 0.6, maxLife: 0.6, color: '255,213,74' });
+          } else this.banner = { text: 'Mission failed', sub: `${info.name} · out of time`, life: 2.5 };
           break;
         }
         case 'squad':

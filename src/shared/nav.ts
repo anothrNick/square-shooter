@@ -1,5 +1,5 @@
 import { OBSTACLE_PROPS, type Level } from './level';
-import { rectsOverlap, type Rect, type Vec } from './math';
+import type { Rect, Vec } from './math';
 
 /**
  * Walkability grid over the level, in "foot" coordinates (the center of a human's footprint).
@@ -38,18 +38,36 @@ export function updateNavRegion(nav: NavGrid, level: Level, r: Rect) {
   const c1 = Math.min(nav.cols - 1, Math.ceil((r.x + r.w + HALF_W) / nav.cell) + 1);
   const r0 = Math.max(0, Math.floor((r.y - HALF_H) / nav.cell) - 1);
   const r1 = Math.min(nav.rows - 1, Math.ceil((r.y + r.h + HALF_H) / nav.cell) + 1);
-  const solids = level.obstacles.filter((o) => OBSTACLE_PROPS[o.kind].blocksMove);
+  // 1. arena bounds (feet must stay inside stepHuman's movement clamp)
   for (let row = r0; row <= r1; row++) {
+    const cy = (row + 0.5) * nav.cell;
     for (let col = c0; col <= c1; col++) {
       const cx = (col + 0.5) * nav.cell;
+      nav.blocked[row * nav.cols + col] = cx < 12 || cx > level.width - 10 || cy < 64 || cy > level.height - 7 ? 1 : 0;
+    }
+  }
+  // 2. rasterize each solid: a cell is blocked when a footprint centred on it would overlap the
+  //    obstacle, i.e. its centre lies strictly inside the obstacle grown by the half-footprint.
+  //    (Per obstacle instead of per cell × every obstacle: big maps build ~50× faster.)
+  for (const o of level.obstacles) {
+    if (!OBSTACLE_PROPS[o.kind].blocksMove) continue;
+    const x0 = o.x - HALF_W;
+    const x1 = o.x + o.w + HALF_W;
+    const y0 = o.y - HALF_H;
+    const y1 = o.y + o.h + HALF_H;
+    if (x1 < r.x - HALF_W - nav.cell * 2 || x0 > r.x + r.w + HALF_W + nav.cell * 2) continue;
+    if (y1 < r.y - HALF_H - nav.cell * 2 || y0 > r.y + r.h + HALF_H + nav.cell * 2) continue;
+    const ca = Math.max(c0, Math.ceil(x0 / nav.cell - 0.5));
+    const cb = Math.min(c1, Math.floor(x1 / nav.cell - 0.5));
+    const ra = Math.max(r0, Math.ceil(y0 / nav.cell - 0.5));
+    const rb = Math.min(r1, Math.floor(y1 / nav.cell - 0.5));
+    for (let row = ra; row <= rb; row++) {
       const cy = (row + 0.5) * nav.cell;
-      // feet must stay inside the arena's movement bounds (see stepHuman's clamp)
-      let blocked = cx < 12 || cx > level.width - 10 || cy < 64 || cy > level.height - 7;
-      if (!blocked) {
-        const foot = { x: cx - HALF_W, y: cy - HALF_H, w: HALF_W * 2, h: HALF_H * 2 };
-        blocked = solids.some((o) => rectsOverlap(foot, o));
+      if (!(cy > y0 && cy < y1)) continue;
+      for (let col = ca; col <= cb; col++) {
+        const cx = (col + 0.5) * nav.cell;
+        if (cx > x0 && cx < x1) nav.blocked[row * nav.cols + col] = 1;
       }
-      nav.blocked[row * nav.cols + col] = blocked ? 1 : 0;
     }
   }
 }
@@ -253,7 +271,8 @@ export const FLOW_UNREACHED = 0x7fffffff;
  * Dijkstra with a bucket queue. Every enemy then just walks downhill, so a horde of 150 costs
  * one search instead of 150 A* runs.
  */
-export function buildFlowField(nav: NavGrid, target: Vec, out?: Int32Array): Int32Array {
+/** `maxCost` stops the search that far out (10 = one cell): nobody needs paths from across a big map. */
+export function buildFlowField(nav: NavGrid, target: Vec, out?: Int32Array, maxCost = Infinity): Int32Array {
   const n = nav.cols * nav.rows;
   const dist = out && out.length === n ? out : new Int32Array(n);
   dist.fill(FLOW_UNREACHED);
@@ -272,7 +291,7 @@ export function buildFlowField(nav: NavGrid, target: Vec, out?: Int32Array): Int
   items[0] = s;
   len[0] = 1;
   let pending = 1;
-  for (let cur = 0; pending > 0; cur++) {
+  for (let cur = 0; pending > 0 && cur <= maxCost; cur++) {
     const bk = cur % B;
     const base = bk * cap;
     while (len[bk] > 0) {

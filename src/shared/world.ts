@@ -1,9 +1,10 @@
 import { updateBrain } from './ai';
 import { buildCover, type CoverSpot } from './cover';
 import { updateDirector } from './director';
+import { MISSION_FIRST, updateMissions } from './missions';
 import { operatorFor, stepSquad, syncSquad } from './squad';
 import { GUNS, type GunId } from './guns';
-import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle } from './level';
+import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
 import { addXp, gunStats, medicStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
@@ -30,6 +31,8 @@ export const STAMINA_DELAY = 0.5;
 /** after running dry, stamina must refill to this before you can sprint again */
 export const STAMINA_RECOVER = 30;
 /** Dodge roll: a quick burst of movement that bullets, blasts and bites pass through. */
+/** the shared enemy pathing field only reaches this far (cost units: 10 per 8px cell ≈ 1600px of path) */
+export const FLOW_RANGE = 2000;
 export const DODGE_TIME = 0.32;
 /** invulnerable for this much of the roll (from its start) */
 export const DODGE_IFRAMES = 0.26;
@@ -140,6 +143,8 @@ export function createWorld(seed = Date.now() | 0, level?: Level, area = 0): Wor
     phase: 'playing',
     spawning: true,
     director: { spawnAcc: 0, nextElite: 180, nextSwarm: 150, nextTank: 360, assault: false },
+    missions: [],
+    nextMissionAt: MISSION_FIRST,
     area: lvl.area,
     level: lvl,
     nav,
@@ -174,6 +179,25 @@ function computeSpawnPoints(w: World): Vec[] {
 function rebuildCoverGrid(w: World) {
   w.coverGrid.clear();
   for (const c of w.cover) w.coverGrid.insert(c, { x: c.x, y: c.y, w: 0, h: 0 });
+}
+
+/**
+ * Put new obstacles into the level mid-run (mission sites: cargo, MG nests). Keeps the nav grid,
+ * spatial index and cover spots in sync. Returns the obstacles (with fresh ids).
+ */
+export function addObstacles(w: World, list: { kind: ObstacleKind; x: number; y: number; w: number; h: number; hp?: number }[]): Obstacle[] {
+  let id = w.level.obstacles.reduce((m, o) => Math.max(m, o.id), 0);
+  const added: Obstacle[] = list.map((o) => {
+    const hp = o.hp ?? OBSTACLE_PROPS[o.kind].hp;
+    return { id: ++id, kind: o.kind, x: Math.round(o.x), y: Math.round(o.y), w: Math.round(o.w), h: Math.round(o.h), hp, maxHp: hp };
+  });
+  w.level.obstacles.push(...added);
+  for (const o of added) updateNavRegion(w.nav, w.level, o);
+  rebuildObstacleGrid(w);
+  w.cover = buildCover(w.level, w.nav);
+  rebuildCoverGrid(w);
+  w.flowTimer = 0;
+  return added;
 }
 
 function rebuildObstacleGrid(w: World) {
@@ -268,10 +292,11 @@ export function step(w: World): void {
 
   const player = players(w)[0];
   if (player && --w.flowTimer <= 0) {
-    buildFlowField(w.nav, foot(player), w.flow);
+    buildFlowField(w.nav, foot(player), w.flow, FLOW_RANGE);
     w.flowTimer = 12;
   }
   if (w.spawning) updateDirector(w);
+  updateMissions(w);
 
   syncSquad(w);
   for (const h of w.humans) if (h.alive && h.brain) updateBrain(w, h, DT);
@@ -684,7 +709,7 @@ function explode(w: World, x: number, y: number, b: Bullet) {
   w.events.push({ type: 'explosion', x, y: y - BULLET_Z / 2, r });
 }
 
-function damageObstacle(w: World, o: Obstacle, amount: number) {
+export function damageObstacle(w: World, o: Obstacle, amount: number) {
   if (o.hp <= 0) return;
   o.hp -= amount;
   if (o.hp > 0) return;

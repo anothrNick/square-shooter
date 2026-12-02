@@ -23,7 +23,9 @@ export type ObstacleKind =
   | 'barrier'
   | 'cactus'
   | 'dumpster'
-  | 'snowwall';
+  | 'snowwall'
+  /** enemy supply crates (missions): tough, destructible */
+  | 'cargo';
 
 export interface ObstacleProps {
   blocksMove: boolean;
@@ -52,6 +54,7 @@ export const OBSTACLE_PROPS: Record<ObstacleKind, ObstacleProps> = {
   cactus: { blocksMove: true, blocksBullets: true, low: false, hp: 40 },
   dumpster: { blocksMove: true, blocksBullets: true, low: false, hp: 0 },
   snowwall: { blocksMove: true, blocksBullets: true, low: true, hp: 120 },
+  cargo: { blocksMove: true, blocksBullets: true, low: false, hp: 260 },
 };
 
 /** Obstacles are footprints on the ground; the renderer extrudes them upward. */
@@ -101,8 +104,8 @@ export function emptyLevel(width = 1600, height = 1000): Level {
 
 // --- generation ---------------------------------------------------------------------------------
 
-const WIDTH = 2600;
-const HEIGHT = 1700;
+const WIDTH = 3600;
+const HEIGHT = 2400;
 /** structure counts were tuned for an 1800x1150 arena; scale them with the area */
 const DENSITY = (WIDTH * HEIGHT) / (1800 * 1150);
 /** keep this far from the arena edge free, so enemies can always spawn and walk around */
@@ -286,7 +289,8 @@ export function generateLevel(area: number, seed: number): Level {
       const roads: Rect[] = [];
       const hy = [b.int(260, 460), b.int(HEIGHT - 460, HEIGHT - 260)];
       for (const y of hy) roads.push({ x: 0, y, w: WIDTH, h: 90 });
-      for (const x of [b.int(480, 760), b.int(WIDTH - 760, WIDTH - 480)]) roads.push({ x, y: 0, w: 90, h: HEIGHT });
+      for (const x of [b.int(480, 760), b.int(WIDTH / 2 - 760, WIDTH / 2 - 480), b.int(WIDTH - 760, WIDTH - 480)]) roads.push({ x, y: 0, w: 90, h: HEIGHT });
+      roads.push({ x: 0, y: b.int(HEIGHT / 2 + 320, HEIGHT / 2 + 480), w: WIDTH, h: 90 });
       for (const r of roads) {
         b.deco('road', r.x, r.y, r.w, r.h);
         const horizontal = r.w > r.h;

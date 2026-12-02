@@ -424,6 +424,20 @@ export class GameAudio {
         case 'elite':
           this.horn(t, [40, 43], 0.7);
           break;
+        case 'mission': {
+          if (e.phase === 'start') {
+            // radio click, then a rising two-tone
+            this.noise(t, 0.05, { vol: 0.15, type: 'bandpass', freq: 1700, q: 3 });
+            this.tone(midi(76), t + 0.07, 0.14, { type: 'square', vol: 0.06, filter: 2600 });
+            this.tone(midi(83), t + 0.22, 0.2, { type: 'square', vol: 0.06, filter: 2600 });
+          } else if (e.phase === 'complete') {
+            [72, 76, 79, 84, 88].forEach((n, i) => this.tone(midi(n), t + i * 0.08, 0.4, { type: 'triangle', vol: 0.18 }));
+          } else {
+            this.tone(midi(55), t, 0.35, { type: 'triangle', vol: 0.16, filter: 1200 });
+            this.tone(midi(50), t + 0.3, 0.5, { type: 'triangle', vol: 0.16, filter: 1200 });
+          }
+          break;
+        }
         case 'squad':
           this.horn(t, [45, 45], 0.35);
           break;

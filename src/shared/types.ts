@@ -100,6 +100,18 @@ export interface Brain {
   /** how readily it dodge-rolls (from its role; squads are trained), and when it next looks for a reason */
   agility: number;
   dodgeCheck: number;
+  /**
+   * Mission guards are leashed to their site: they only react when you come within `aggroR` of it
+   * (or shoot them), only fight from inside `leashR`, and return to their `post` once you leave.
+   * leashR 0 = a free roamer.
+   */
+  leashX: number;
+  leashY: number;
+  leashR: number;
+  aggroR: number;
+  alert: number;
+  postX: number;
+  postY: number;
 }
 
 /** Level, XP and passive items of a player. */
@@ -268,9 +280,34 @@ export type GameEvent =
   | { type: 'squad'; x: number; y: number }
   | { type: 'operator'; ownerId: number; id: number; role: OperatorRole }
   | { type: 'assault' }
+  | { type: 'mission'; phase: 'start' | 'complete' | 'failed'; id: number; kind: MissionKind; x: number; y: number }
   | { type: 'dodge'; id: number; x: number; y: number }
   | { type: 'tank'; x: number; y: number }
   | { type: 'area'; area: number; name: string; biome: BiomeId };
+
+export type MissionKind = 'hvt' | 'cargo' | 'nest' | 'rescue';
+
+/** A side objective out on the map (see missions.ts). */
+export interface Mission {
+  id: number;
+  kind: MissionKind;
+  /** the site's centre (feet coordinates) */
+  x: number;
+  y: number;
+  startedAt: number;
+  expiresAt: number;
+  state: 'active' | 'complete' | 'failed';
+  /** runTime when it ended (the client shows the result for a moment) */
+  endedAt: number;
+  /** everyone spawned for it, and the ones that must die (Warlord, MG gunners) */
+  enemyIds: number[];
+  targetIds: number[];
+  /** cargo obstacle ids still to destroy, and how many there were */
+  cargoIds: number[];
+  cargoTotal: number;
+  /** rescue: the hostage, and seconds of you standing next to them */
+  vip: { x: number; y: number; progress: number } | null;
+}
 
 /** playing ⇄ levelup (choosing a card) … → gameover */
 export type Phase = 'playing' | 'levelup' | 'gameover';
@@ -310,6 +347,8 @@ export interface World {
   /** off in tests that want a quiet arena */
   spawning: boolean;
   director: DirectorState;
+  missions: Mission[];
+  nextMissionAt: number;
   area: number;
   level: Level;
   // --- derived from `level` / positions (rebuild, don't serialize) ---

@@ -106,6 +106,8 @@ export function styleOf(o: Pick<Obstacle, 'kind' | 'w' | 'h' | 'id'>, biome: Bio
       return { top: '#2f7040', side: '#1f4a2a', height: 24 };
     case 'snowwall':
       return { top: '#fbfdff', side: '#cbd9e4', height: 16 };
+    case 'cargo':
+      return { top: '#5a6b3e', side: '#3d4a2a', height: 30 };
   }
 }
 
@@ -284,6 +286,20 @@ export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: 
     ctx.fillRect(x, y - H + h / 2, w, 1);
     ctx.fillRect(x + 2, y + h - H + 2, w - 4, 2);
     ctx.fillRect(x + 2, y + h - 4, w - 4, 2);
+  } else if (o.kind === 'cargo') {
+    // military supply crate: hazard stripes along the front, a red stencil and rivets on top
+    const fy = y + h - H;
+    ctx.fillStyle = '#e8c33a';
+    ctx.fillRect(x, fy + H - 9, w, 6);
+    ctx.fillStyle = '#1d1d1d';
+    for (let px = x + 2; px < x + w - 2; px += 8) ctx.fillRect(px, fy + H - 9, 4, 6);
+    ctx.fillStyle = '#b3261e';
+    ctx.fillRect(x + w / 2 - 5, y - H + h / 2 - 3, 10, 6);
+    ctx.fillStyle = 'rgba(255,255,255,.25)';
+    for (const [rx, ry] of [[x + 2, y - H + 2], [x + w - 4, y - H + 2], [x + 2, y - H + h - 4], [x + w - 4, y - H + h - 4]]) ctx.fillRect(rx, ry, 2, 2);
+    ctx.strokeStyle = 'rgba(0,0,0,.4)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y - H + 0.5, w - 1, h + H - 1);
   } else if (o.kind === 'hay' || o.kind === 'sandbags' || o.kind === 'snowwall') {
     const step = o.kind === 'hay' ? 6 : 12;
     if (w >= h) for (let px = x + step; px < x + w; px += step) ctx.fillRect(px, y + h - H, 1, H);

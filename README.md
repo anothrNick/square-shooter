@@ -46,6 +46,7 @@ A survivors-style loop with a cover shooter's enemies. Pick a stage, then surviv
   A squad arrives together from one direction every 2.5 minutes. Enemy shots fly at half speed, so you can see and sidestep them.
 - **How they fight:** each enemy picks a cover spot that hides it from you, sits in its preferred range, stays away from its friends and (for flankers) comes from a side you aren't facing. Behind low cover it shoots over the top; behind tall cover it hides, reloads, then leans out to fire. Flank it or hurt it and it relocates. Enemies sprint between cover (they can't shoot while sprinting, same as you), aggressive types keep leapfrogging closer, and shotgunners and pyros rush you when you're reloading or low on health. Agile enemies dodge-roll too, by your rules (bullets pass through mid-roll, stamina, cooldown): scouts often; shotgunners, pyros and commanders sometimes; marksmen and grenadiers rarely; grunts, heavies and tanks never. Anyone who arrives in a **squad** is trained to roll. They roll out of your line of fire, away from a spot where they just got hit, or in to close a rush. From far away they close in along a shared flow field.
 - **Tanks** roll in from 6:00, then every 2.5 minutes: a huge health pool, a turret that's slow to turn (so you can see where the next shell is headed), an explosive cannon whose shells fly over low cover, and a machine gun in bursts. They crush crates, hay, fences and cacti, you can't walk through them, and they leave a burning wreck and a chest.
+- **Missions** pop up every 50–100 seconds from 1:00 (up to two at once), 750–1200px away: a gold marker sits over the site and an edge arrow with distance points to it; the list under your kill count shows progress and time left (2 minutes each). **High-value target:** kill the Warlord. **Supply raid:** destroy three cargo crates. **MG nest:** take out two dug-in machine gunners behind sandbags. **Rescue:** stand by the hostage for 2 seconds to free them. Mission guards are leashed: they hold their posts until you come within ~400px of the site (or shoot them), fight only from inside it, and settle back down when you leave. Pull it off for a chest, a pile of XP, a heart and a shield; run out of time and the guards come loose.
 - **At 15:00 the final assault begins.** About 40 enemies on the field, growing by 15 every minute (up to 90), squads every 30 seconds and a tank every minute. It's built to overrun you eventually; the score is how long you hold out.
 
 ### Stages
@@ -57,7 +58,7 @@ A survivors-style loop with a cover shooter's enemies. Pick a stage, then surviv
 | Frostbite Pass | log cabins, frozen ponds, snow walls, pines, rocks |
 | Downtown | roads with parked cars, concrete buildings, jersey barriers, dumpsters, crates |
 
-Each arena (2600×1700) is generated from the run's seed. Walls, rocks, cars and trees block movement and bullets. **Low cover** (sandbags, barriers, fences, hay, snow walls) stops about half the bullets fired from afar but none fired from right behind it, for you and for them. Grenades fly over it. Destructible cover can be shot (or blown) apart and sometimes hides supplies. Water blocks walking but not bullets.
+Each arena (3600×2400) is generated from the run's seed. Walls, rocks, cars and trees block movement and bullets. **Low cover** (sandbags, barriers, fences, hay, snow walls) stops about half the bullets fired from afar but none fired from right behind it, for you and for them. Grenades fly over it. Destructible cover can be shot (or blown) apart and sometimes hides supplies. Water blocks walking but not bullets.
 
 The original version is kept untouched in [`legacy/`](legacy/) (open `legacy/index.html` directly).
 
@@ -76,6 +77,7 @@ src/
     squad.ts       your operators: recruiting one per gun (+ the Medic), formation following, walking around walls
     operators.ts   operator roles, callsigns and colors
     director.ts    the spawn schedule: enemy roster and roles, gun tiers by minute, squads, elites, tanks, the final assault
+    missions.ts    side missions: picking a site, building each type, leashed guards, completion, rewards
     progression.ts XP curve, passives, gun stats, level-up card weighting, evolutions, chests
     ai.ts          enemy brain: cover-spot scoring, hide/peek/hold, flanking, marksman wind-up; writes the same InputState a keyboard does
     cover.ts       cover spots generated around every obstacle that stops bullets

@@ -197,6 +197,16 @@ const GEAR: Record<string, Gear> = {
     gloves: '#3a2a1a',
     hideHair: true,
   },
+  warlord: {
+    head: [{ color: '#111111', rects: [[0, -1, 11, 3], [8, 0, 4, 2]] }, { color: '#ffd54a', rects: [[2, 0, 2, 2]] }, { color: '#0d0d0d', rects: [[5, 5, 6, 2]], frontOnly: true }],
+    torso: [{ color: '#8b1e1e', rects: [[2, 0, 4, 18], [6, 6, 4, 4], [10, 10, 4, 4]] }, { color: '#ffd54a', rects: [[-1, 0, 4, 2], [13, 0, 4, 2]] }],
+    gloves: '#111111',
+  },
+  mg_gunner: {
+    head: [{ color: '#55663f', rects: [[-1, -1, 12, 5], [-2, 3, 14, 2]] }, { color: '#2b2f36', rects: [[4, 4, 7, 2]], frontOnly: true }],
+    torso: [{ color: '#c9a227', rects: [[1, 2, 2, 2], [3, 4, 2, 2], [5, 6, 2, 2], [7, 8, 2, 2], [9, 10, 2, 2], [11, 12, 2, 2]] }],
+    gloves: '#2b2f20',
+  },
   commander: {
     head: [{ color: '#7a1a1a', rects: [[0, -1, 11, 3], [8, 0, 4, 2]] }, { color: '#ffd54a', rects: [[2, 0, 2, 2]] }], // beret + badge
     torso: [{ color: '#ffd54a', rects: [[-1, 0, 4, 2], [13, 0, 4, 2], [4, 6, 2, 2]] }], // epaulettes, medal
@@ -560,6 +570,47 @@ export interface Corpse {
 export const CORPSE_LIFE = 8;
 
 /** A body that topples over (pivoting at the feet), bleeds a little, then fades away. */
+/**
+ * The rescue hostage: kneeling, blindfolded, hands tied behind the back, trembling a little.
+ * `progress` (0..1) draws a green ring while you free them.
+ */
+export function drawHostage(ctx: CanvasRenderingContext2D, x: number, y: number, time: number, progress: number) {
+  const j = Math.round(Math.sin(time * 23) * 0.6); // nervous tremble
+  const fx = Math.round(x) + j;
+  const fy = Math.round(y);
+  ctx.fillStyle = 'rgba(0,0,0,.18)';
+  ctx.beginPath();
+  ctx.ellipse(fx, fy, 13, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  const R = (rx: number, ry: number, w: number, h: number, c: string) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(fx + rx, fy + ry, w, h);
+  };
+  R(-8, -8, 16, 6, '#2b2f3a'); // folded legs
+  R(-9, -4, 6, 3, '#1c1c1c'); // shoes
+  R(3, -4, 6, 3, '#1c1c1c');
+  R(-7, -24, 14, 16, '#e9e6dc'); // white shirt
+  R(-1, -24, 2, 9, '#a52a2a'); // tie
+  R(-7, -17, 14, 2, '#8a6a3c'); // rope
+  R(-7, -12, 14, 2, '#8a6a3c');
+  R(-3, -26, 6, 3, '#d9b38c'); // neck
+  R(-5, -36, 10, 10, '#d9b38c'); // head
+  R(-5, -36, 10, 3, '#3d2b1f'); // hair
+  R(-6, -32, 12, 3, '#1a1a1a'); // blindfold
+  if (progress > 0) {
+    ctx.strokeStyle = 'rgba(0,0,0,.4)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(fx, fy - 18, 26, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#69db7c';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(fx, fy - 18, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+    ctx.stroke();
+  }
+}
+
 export function drawCorpse(ctx: CanvasRenderingContext2D, k: Corpse) {
   const t = Math.min(1, k.age / 0.28);
   const ease = 1 - (1 - t) * (1 - t) * (1 - t);

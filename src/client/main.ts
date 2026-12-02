@@ -9,7 +9,9 @@ import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, pickupR
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
 import { LocalInput, STICK_R } from './input';
-import { drawCorpse, drawHuman } from './render/human';
+import { drawCorpse, drawHostage, drawHuman } from './render/human';
+import { LEASH_RADIUS, MISSIONS, RESCUE_HOLD } from '../shared/missions';
+import type { Mission } from '../shared/types';
 import { drawTank, drawWreck } from './render/tank';
 import { debrisColor, drawCanopies, drawGround, drawObstacle, visible } from './render/level';
 import { drawPickups } from './render/pickups';
@@ -384,6 +386,7 @@ function render() {
   }
   for (const k of effects.corpses) drawCorpse(ctx, k);
   for (const wr of effects.wrecks) drawWreck(ctx, wr.x, wr.y, wr.age, wr.side, WRECK_LIFE);
+  drawMissionSites(w);
   drawPickups(ctx, w.pickups, view, w.time);
 
   // bullet shadows on the ground show how high the shots fly
@@ -423,9 +426,11 @@ function render() {
   effects.draw(ctx);
   drawCanopies(ctx, level, [me], view);
   drawTargetBrackets(w); // on top of canopies, so you can see the target under a tree
+  drawMissionIcons(w);
   ctx.restore();
 
   drawOffscreenMarkers(humans);
+  drawOffscreenMissions(w);
   drawHurtMarks();
   if (effects.flash) {
     const f = effects.flash;
@@ -446,6 +451,113 @@ function render() {
   viewH = fullH;
   ctx.restore();
   if (!overlay.isOpen && !input.touchMode && aimMode === 'manual') drawCrosshair();
+}
+
+// --- missions ---------------------------------------------------------------------------------
+
+const MISSION_ICON: Record<Mission['kind'], string> = { hvt: '◎', cargo: '▣', nest: '⌖', rescue: '✚' };
+
+/** A faint dashed gold ring marking each site's zone, and the hostage (ground layer). */
+function drawMissionSites(w: World) {
+  for (const m of w.missions) {
+    if (m.state !== 'active') continue;
+    ctx.save();
+    ctx.setLineDash([6, 8]);
+    ctx.strokeStyle = 'rgba(255,213,74,.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(m.x, m.y, LEASH_RADIUS + 30, (LEASH_RADIUS + 30) * 0.75, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    if (m.vip) drawHostage(ctx, m.vip.x, m.vip.y, w.time, Math.min(1, m.vip.progress / RESCUE_HOLD));
+  }
+}
+
+/** A floating gold marker above each active site (drawn on top of everything in the world). */
+function drawMissionIcons(w: World) {
+  for (const m of w.missions) {
+    if (m.state !== 'active') continue;
+    const bob = Math.sin(w.time * 3 + m.id) * 4;
+    missionBadge(m.x, m.y - (m.kind === 'nest' || m.kind === 'cargo' ? 90 : 110) + bob, MISSION_ICON[m.kind], 1);
+  }
+}
+
+function missionBadge(x: number, y: number, icon: string, scale: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  ctx.fillRect(-13, -13, 26, 26);
+  ctx.fillStyle = '#ffd54a';
+  ctx.fillRect(-11, -11, 22, 22);
+  ctx.rotate(-Math.PI / 4);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(icon, 0, 1);
+  ctx.textBaseline = 'alphabetic';
+  ctx.restore();
+}
+
+/** Edge markers for sites off screen, with distance, so you know where to head. */
+function drawOffscreenMissions(w: World) {
+  const cx = viewW / 2;
+  const cy = viewH / 2;
+  const pad = 30;
+  const mf = foot(me);
+  for (const m of w.missions) {
+    if (m.state !== 'active') continue;
+    const sx = (m.x - camera.x) * zoom;
+    const sy = (m.y - 60 - camera.y) * zoom;
+    if (sx >= 0 && sx <= viewW && sy >= 0 && sy <= viewH) continue;
+    const a = Math.atan2(sy - cy, sx - cx);
+    const t = Math.min(Math.abs((cx - pad) / Math.cos(a)), Math.abs((cy - pad) / Math.sin(a)));
+    const ex = cx + Math.cos(a) * t;
+    const ey = cy + Math.sin(a) * t;
+    missionBadge(ex, ey, MISSION_ICON[m.kind], 1);
+    // a little pointer past the badge, and the distance
+    ctx.save();
+    ctx.translate(ex, ey);
+    ctx.rotate(a);
+    ctx.fillStyle = '#ffd54a';
+    ctx.beginPath();
+    ctx.moveTo(24, 0);
+    ctx.lineTo(17, -6);
+    ctx.lineTo(17, 6);
+    ctx.fill();
+    ctx.restore();
+    const dist = Math.round(Math.hypot(m.x - mf.x, m.y - mf.y) / 10);
+    text(`${dist}m`, ex, ey + 30, 11, 'center', '#ffd54a');
+  }
+}
+
+/** The mission list under the kill count: what, progress, time left (results linger briefly). */
+function drawMissionList(w: World) {
+  if (!w.missions.length) return;
+  let y = input.touchMode ? 116 : 66;
+  for (const m of w.missions) {
+    const info = MISSIONS[m.kind];
+    let status: string;
+    let color = '#ffd54a';
+    if (m.state === 'complete') {
+      status = '✔ Complete';
+      color = '#8ce99a';
+    } else if (m.state === 'failed') {
+      status = '✖ Failed';
+      color = '#ff8a80';
+    } else {
+      const left = Math.max(0, m.expiresAt - w.runTime);
+      const progress =
+        m.kind === 'cargo' ? `cargo ${m.cargoTotal - m.cargoIds.length}/${m.cargoTotal}` : m.kind === 'rescue' && m.vip && m.vip.progress > 0 ? `freeing ${Math.round((m.vip.progress / RESCUE_HOLD) * 100)}%` : info.goal.toLowerCase();
+      status = `${progress} · ${clock(left)}`;
+      if (left < 20) color = '#ff8a80';
+    }
+    text(`${MISSION_ICON[m.kind]} ${info.name}`, viewW - 16, y, 13, 'right', '#fff');
+    text(status, viewW - 16, y + 15, 11, 'right', color);
+    y += 36;
+  }
 }
 
 /** Subtle corner brackets on the enemy auto-aim has picked (when you're not aiming by hand). */
@@ -623,6 +735,7 @@ function drawHud(w: World) {
   if (assault) text(`FINAL ASSAULT  +${clock(w.runTime - RUN_LENGTH)}`, viewW / 2, 64, 13, 'center', '#ff6b6b');
   else if (left < 60) text(`Final assault in ${Math.ceil(left)}s`, viewW / 2, 64, 13, 'center', '#ffd54a');
   text(`☠ ${w.kills}`, viewW - 16, 40, 16, 'right');
+  drawMissionList(w);
 
   // weapons (top-left) with level and reload state
   let y = 36;

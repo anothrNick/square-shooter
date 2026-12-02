@@ -37,6 +37,13 @@ export function newBrain(w: World, e: Human): Brain {
     unstuckY: 0,
     agility: e.kind === 'tank' ? 0 : roleOf(e).dodge,
     dodgeCheck: nextRandom(w.rng) * 0.2,
+    leashX: 0,
+    leashY: 0,
+    leashR: 0,
+    aggroR: 0,
+    alert: 0,
+    postX: 0,
+    postY: 0,
   };
 }
 
@@ -63,7 +70,7 @@ export function updateBrain(w: World, h: Human, dt: number) {
   // pushing but not moving for a moment → sidestep briefly and repath
   const wanted = Math.hypot(inp.moveX, inp.moveY) > 0.3;
   const moved = Math.hypot(h.x - b.lastX, h.y - b.lastY);
-  b.stuckTime = wanted && moved < 0.25 && b.unstuck <= 0 && !h.ghost ? b.stuckTime + dt : 0;
+  b.stuckTime = wanted && moved < 0.25 && b.unstuck <= 0 && !h.ghost && h.speed > 0 ? b.stuckTime + dt : 0;
   if (b.stuckTime > 0.3) {
     const s = nextRandom(w.rng) < 0.5 ? 1 : -1;
     b.unstuck = 0.3 + nextRandom(w.rng) * 0.2;
@@ -119,6 +126,15 @@ function think(w: World, h: Human, dt: number) {
   const me = foot(h);
 
   if (h.kind === 'tank') return tankThink(w, h, target, dt);
+
+  // mission guards: on watch at their post until you come near their site (or shoot them)
+  if (b.leashR > 0) {
+    const nearSite = Math.hypot(tf.x - b.leashX, tf.y - b.leashY) < b.aggroR;
+    b.alert = nearSite || b.hurt > 0 ? 5 : Math.max(0, b.alert - dt);
+    if (b.alert <= 0) return guardPost(w, h, tp, dt);
+  }
+  // dug-in machine gunners never move: they just traverse and fire
+  if (h.speed === 0) return gunnerThink(w, h, target, dt);
   if (isMelee(h)) {
     inp.aimX = tp.x;
     inp.aimY = tp.y + 20;
@@ -163,7 +179,7 @@ function think(w: World, h: Human, dt: number) {
       inp.sprint = true;
       return;
     }
-  } else if (role.aggression >= 0.8 && fresh && d > role.maxD * 1.3 && d < 420 && b.mode !== 'advance') {
+  } else if (!b.leashR && role.aggression >= 0.8 && fresh && d > role.maxD * 1.3 && d < 420 && b.mode !== 'advance') {
     const g = target.guns[0];
     const opening = (g && g.reloadTimer > 0) || target.hp < target.maxHp * 0.4;
     if (opening) {
@@ -176,8 +192,19 @@ function think(w: World, h: Human, dt: number) {
     }
   }
 
+  // --- leashed guards never leave their site: back to it if they've strayed
+  if (b.leashR > 0 && Math.hypot(me.x - b.leashX, me.y - b.leashY) > b.leashR * 1.3) {
+    goTo(w, h, { x: b.postX, y: b.postY }, dt);
+    shootLogic(w, h, role, canShoot, true, dt);
+    b.mode = 'move';
+    b.hasGoal = true;
+    b.goalX = b.postX;
+    b.goalY = b.postY;
+    return;
+  }
+
   // --- far away: close in (aggressive types sprint; everyone sprints when very far)
-  if (d > role.maxD + 260 || (b.mode === 'advance' && d > role.maxD + 140)) {
+  if (!b.leashR && (d > role.maxD + 260 || (b.mode === 'advance' && d > role.maxD + 140))) {
     b.mode = 'advance';
     b.hasGoal = false;
     chaseFlow(w, h, tf, dt);
@@ -348,7 +375,7 @@ function pickSpot(w: World, h: Human, role: EnemyRole, target: Human): Vec {
   // cap the work: a random sample if there are lots of candidates
   while (list.length > 60) list.splice(Math.floor(nextRandom(w.rng) * list.length), 1);
 
-  let best: Vec = desired;
+  let best: Vec = b.leashR > 0 ? { x: b.postX, y: b.postY } : desired;
   let bestS = -Infinity;
   for (const c of list) {
     if (c.x < 20 || c.y < 70 || c.x > w.width - 20 || c.y > w.height - 12) continue;
@@ -357,6 +384,7 @@ function pickSpot(w: World, h: Human, role: EnemyRole, target: Human): Vec {
     if (!w.reach[ci]) continue;
     const dc = dist(c, tf);
     if (dc < 36) continue;
+    if (b.leashR > 0 && Math.hypot(c.x - b.leashX, c.y - b.leashY) > b.leashR) continue; // guards stay at their site
     let s = 0;
     if (dc < role.minD) s -= (role.minD - dc) * 0.25;
     if (dc > role.maxD) s -= (dc - role.maxD) * 0.15;
@@ -564,4 +592,44 @@ function maybeDodge(w: World, h: Human, dt: number) {
     const d = Math.hypot(tf.x - f.x, tf.y - f.y);
     if (d > 140 && d < 320 && nextRandom(w.rng) < b.agility * 0.35) roll(tf.x - f.x, tf.y - f.y);
   }
+}
+
+/** A guard on watch: back to its post, eyes outward toward you, not firing. */
+function guardPost(w: World, h: Human, tp: Vec, dt: number) {
+  const b = h.brain!;
+  const inp = h.input;
+  const me = foot(h);
+  const post = { x: b.postX, y: b.postY };
+  if (Math.hypot(me.x - post.x, me.y - post.y) > 10) goTo(w, h, post, dt);
+  else stop(inp);
+  // look roughly your way, lazily
+  const k = Math.min(1, dt * 1.5);
+  b.aimX += (tp.x - b.aimX) * k;
+  b.aimY += (tp.y + 12 - b.aimY) * k;
+  inp.aimX = b.aimX;
+  inp.aimY = b.aimY;
+  b.burst = 0;
+  b.charge = 0;
+  b.mode = 'hold';
+  b.reaction = Math.max(b.reaction, 0.4); // takes a beat to react once you show up
+}
+
+/** Stationary machine gunner: slow traverse, long bursts when it has a shot. */
+function gunnerThink(w: World, h: Human, target: Human, dt: number) {
+  const b = h.brain!;
+  const inp = h.input;
+  const role = roleOf(h);
+  stop(inp);
+  const tp = pivot(target);
+  const tf = foot(target);
+  const d = Math.hypot(tf.x - foot(h).x, tf.y - foot(h).y);
+  const wobble = (20 + d * 0.08) * role.wobble;
+  const k = Math.min(1, dt * 2.2);
+  b.aimX += (tp.x + (nextRandom(w.rng) - 0.5) * wobble - b.aimX) * k;
+  b.aimY += (tp.y + 12 + (nextRandom(w.rng) - 0.5) * wobble - b.aimY) * k;
+  inp.aimX = b.aimX;
+  inp.aimY = b.aimY;
+  const gun = statsFor(h, h.guns[0]);
+  const canShoot = d < Math.min(gun.range * 0.95, role.maxD) && clearShot(w, chestAt(foot(h)), tf, true);
+  shootLogic(w, h, role, canShoot, false, dt);
 }

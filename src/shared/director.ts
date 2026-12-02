@@ -116,7 +116,16 @@ export const ELITE: EnemyDef = {
   id: 'commander', name: 'Commander', hp: 700, speed: 0.55, xp: 50, gun: 'rifle', shirt: '#c9a227', pants: '#3a2f0a', knockResist: 0.9, from: 0, weight: 0,
   role: role({ minD: 250, maxD: 450, aggression: 0.3, flank: 0.2, peek: [1.5, 2.5], hide: [1, 2], wobble: 0.5, fireRate: 1, charge: 0.5, dodge: 0.6 }),
 };
-export const ENEMY_BY_ID: Record<string, EnemyDef> = Object.fromEntries([...ENEMIES, ELITE].map((e) => [e.id, e]));
+/** Mission bosses: a tough officer with a strong rifle, and a dug-in machine gunner who never moves. */
+export const WARLORD: EnemyDef = {
+  id: 'warlord', name: 'Warlord', hp: 1000, speed: 0.55, xp: 40, gun: 'rifle', shirt: '#3a1414', pants: '#1a0d0d', knockResist: 0.8, from: 0, weight: 0,
+  role: role({ minD: 200, maxD: 420, aggression: 0.2, flank: 0.1, peek: [1.5, 2.5], hide: [1, 2], wobble: 0.45, fireRate: 1.1, charge: 0.45, dodge: 0.4 }),
+};
+export const MG_GUNNER: EnemyDef = {
+  id: 'mg_gunner', name: 'Machine gunner', hp: 320, speed: 0, xp: 12, gun: 'mg', shirt: '#4b5320', pants: '#2b2f20', knockResist: 1, from: 0, weight: 0,
+  role: role({ minD: 0, maxD: 620, aggression: 0, flank: 0, burst: [1.1, 1.8], wobble: 1, fireRate: 1.1 }),
+};
+export const ENEMY_BY_ID: Record<string, EnemyDef> = Object.fromEntries([...ENEMIES, ELITE, WARLORD, MG_GUNNER].map((e) => [e.id, e]));
 export const DEFAULT_ROLE = ENEMIES[0].role;
 
 const minute = (w: World) => w.runTime / 60;
@@ -143,7 +152,8 @@ export function updateDirector(w: World) {
   }
   const over = d.assault ? (w.runTime - RUN_LENGTH) / 60 : 0;
 
-  const alive = w.humans.reduce((n, h) => n + (h.team === 'enemy' && h.alive ? 1 : 0), 0);
+  // mission guards on watch at their sites don't count: they aren't coming for you
+  const alive = w.humans.reduce((n, h) => n + (h.team === 'enemy' && h.alive && !h.brain?.leashR ? 1 : 0), 0);
   const target = d.assault ? assaultTarget(over) : targetAlive(m);
   if (alive < target) {
     const rate = d.assault ? 5 + over * 2 : (0.6 + m * 0.08) * (alive < target / 2 ? 2 : 1); // per second
@@ -207,7 +217,7 @@ export function spawnTank(w: World, near: Vec, m = minute(w)): Human | null {
   return null;
 }
 
-function pickEnemy(w: World, m: number): EnemyDef {
+export function pickEnemy(w: World, m: number): EnemyDef {
   const pool = ENEMIES.filter((e) => m >= e.from && (e.until === undefined || m < e.until));
   let roll = nextRandom(w.rng) * pool.reduce((s, e) => s + e.weight, 0);
   for (const e of pool) if ((roll -= e.weight) < 0) return e;
