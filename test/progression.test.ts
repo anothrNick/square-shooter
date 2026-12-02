@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { spawnEnemy, ENEMIES } from '../src/shared/director';
 import { MAX_GUN_LEVEL } from '../src/shared/guns';
 import { emptyLevel } from '../src/shared/level';
-import { applyChoice, choicePool, chooseUpgrade, gunStats, MAX_GUNS, rerollChoices, rollChoices, xpForLevel } from '../src/shared/progression';
+import { applyChoice, banishChoice, choiceKey, choicePool, chooseUpgrade, gunStats, MAX_GUNS, rerollChoices, rollChoices, skipLevelUp, skipRefund, xpForLevel } from '../src/shared/progression';
 import { emptyInput } from '../src/shared/types';
 import { createWorld, foot, MAX_GEMS, placeAtFoot, spawnHuman, spawnPickup, step } from '../src/shared/world';
 
@@ -128,6 +128,58 @@ describe('choices', () => {
     chooseUpgrade(w, p, 0);
     expect(p.guns[0].evolved).toBe(true);
     expect(gunStats(p.guns[0], p.prog!.passives).name).toBe('Twin Fang');
+  });
+
+  it('skipping refunds part of the XP that level cost', () => {
+    const { w, p } = arena();
+    const f = foot(p);
+    spawnPickup(w, 'xp', f.x + 20, f.y, xpForLevel(1) + xpForLevel(2) - 1); // level 2, one XP short of 3
+    for (let i = 0; i < 30 && w.phase === 'playing'; i++) step(w);
+    expect(w.phase).toBe('levelup');
+    const before = p.prog!.xp;
+    const level0 = p.prog!.level;
+    const refund = skipRefund(p);
+    expect(refund).toBeGreaterThan(0);
+    expect(skipLevelUp(w, p)).toBe(true);
+    // the refund lands on your XP bar; here it tips you straight into the next level-up
+    let total = p.prog!.xp;
+    for (let l = level0; l < p.prog!.level; l++) total += xpForLevel(l);
+    expect(total).toBeCloseTo(before + refund, 5);
+    expect(p.prog!.level).toBe(3);
+    expect(w.phase).toBe('levelup');
+  });
+
+  it('banishing removes an item for the run, replaces the card, and runs out', () => {
+    const { w, p } = arena();
+    p.prog!.pending = 1;
+    w.phase = 'levelup';
+    p.prog!.choices = rollChoices(p, rand(3));
+    let used = 0;
+    for (let tries = 0; tries < 20 && used < 5; tries++) {
+      const cs = p.prog!.choices!;
+      const i = cs.findIndex((c) => c.kind === 'newGun' || c.kind === 'newPassive');
+      if (i < 0) {
+        rerollChoices(w, p);
+        continue;
+      }
+      const key = choiceKey(cs[i]);
+      const ok = banishChoice(w, p, i);
+      if (!ok) break;
+      used++;
+      expect(p.prog!.banished).toContain(key);
+      expect(p.prog!.choices!.some((c) => choiceKey(c) === key)).toBe(false);
+      expect(choicePool(p).some((x) => choiceKey(x.c) === key)).toBe(false);
+    }
+    expect(used).toBe(3);
+    expect(p.prog!.banishes).toBe(0);
+  });
+
+  it("can't banish levels for something you already own", () => {
+    const { w, p } = arena();
+    p.prog!.pending = 1;
+    w.phase = 'levelup';
+    p.prog!.choices = [{ kind: 'gunLevel', gun: 'pistol', name: '', desc: '', level: 2, maxLevel: 8 }];
+    expect(banishChoice(w, p, 0)).toBe(false);
   });
 
   it('rerolls are limited', () => {

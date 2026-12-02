@@ -24,6 +24,9 @@ export const PASSIVE_ORDER = Object.keys(PASSIVES) as PassiveId[];
 export const MAX_GUNS = 4;
 export const MAX_PASSIVES = 5;
 export const START_REROLLS = 3;
+export const START_BANISHES = 3;
+/** skipping a level-up refunds this share of the XP that level cost */
+export const SKIP_REFUND = 0.4;
 
 export const passiveLevel = (h: Human, id: PassiveId) => h.prog?.passives[id] ?? 0;
 
@@ -33,7 +36,7 @@ export const passiveLevel = (h: Human, id: PassiveId) => h.prog?.passives[id] ??
 export const xpForLevel = (level: number) => Math.round(5 + (level - 1) * 4 + Math.pow(level - 1, 2) * 0.2);
 
 export function newProgression(): Progression {
-  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, choices: null, rerolls: START_REROLLS };
+  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [] };
 }
 
 /** Adds XP (Growth applied); returns how many levels were gained. */
@@ -117,7 +120,18 @@ export function evolvableGuns(h: Human): GunId[] {
  * - an item's evolution partner gets a boost once you own the other half
  * - a ready evolution is the most likely card of all
  */
+/** What a card is about (a gun or a passive), for banishing. */
+export const choiceKey = (c: Choice) => (c.gun ? `gun:${c.gun}` : c.passive ? `passive:${c.passive}` : `misc:${c.kind}`);
+
+/** Only things you don't own yet can be banished (banishing your own gun's levels would just lock it). */
+export const canBanish = (c: Choice) => c.kind === 'newGun' || c.kind === 'newPassive';
+
 export function choicePool(h: Human): { c: Choice; weight: number }[] {
+  const banished = new Set(h.prog?.banished ?? []);
+  return rawChoicePool(h).filter((x) => !banished.has(choiceKey(x.c)));
+}
+
+function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
   const out: { c: Choice; weight: number }[] = [];
   const owned = new Set(h.guns.map((g) => g.id));
   const passives = h.prog?.passives ?? {};
@@ -163,8 +177,9 @@ const FILLERS: Choice[] = [
 ];
 
 /** 3 weighted-random distinct cards (sometimes 4 with Luck). */
-export function rollChoices(h: Human, rand: () => number): Choice[] {
-  const pool = choicePool(h);
+export function rollChoices(h: Human, rand: () => number, exclude: Choice[] = []): Choice[] {
+  const skip = new Set(exclude.map(choiceKey));
+  const pool = choicePool(h).filter((x) => !skip.has(choiceKey(x.c)));
   const count = 3 + (rand() < 0.1 * passiveLevel(h, 'luck') ? 1 : 0);
   const out: Choice[] = [];
   while (out.length < count && pool.length) {
@@ -256,9 +271,44 @@ export function rerollChoices(w: World, h: Human): boolean {
   return true;
 }
 
+/** XP you get back for skipping the level-up currently on screen. */
+export function skipRefund(h: Human): number {
+  const p = h.prog;
+  if (!p) return 0;
+  const level = p.level - p.pending + 1; // the level whose cards are showing
+  return Math.max(1, Math.round(xpForLevel(level - 1) * SKIP_REFUND));
+}
+
+/** Skip: no card, but part of the level's XP comes back (it can carry you straight into another level-up). */
 export function skipLevelUp(w: World, h: Human): boolean {
   if (w.phase !== 'levelup' || !h.prog?.choices) return false;
+  const p = h.prog;
+  p.xp += skipRefund(h);
+  while (p.xp >= p.xpNext) {
+    p.xp -= p.xpNext;
+    p.level++;
+    p.xpNext = xpForLevel(p.level);
+    p.pending++;
+  }
   closeOrNext(w, h);
+  return true;
+}
+
+/**
+ * Banish a card's operator or passive for the rest of the run, and replace that card with a fresh
+ * one (not repeating what's already on screen). Limited uses per run.
+ */
+export function banishChoice(w: World, h: Human, index: number): boolean {
+  const p = h.prog;
+  const c = p?.choices?.[index];
+  if (w.phase !== 'levelup' || !p || !c || p.banishes <= 0 || !canBanish(c)) return false;
+  p.banishes--;
+  p.banished.push(choiceKey(c));
+  const others = p.choices!.filter((_, i) => i !== index);
+  const [next] = rollChoices(h, () => nextRandom(w.rng), others).filter((x) => !others.some((o) => choiceKey(o) === choiceKey(x)));
+  if (next && (next.kind !== 'heal' && next.kind !== 'armor' ? true : !others.some((o) => o.kind === next.kind))) p.choices![index] = next;
+  else p.choices!.splice(index, 1);
+  if (p.choices!.length === 0) p.choices = rollChoices(h, () => nextRandom(w.rng));
   return true;
 }
 

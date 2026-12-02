@@ -3,7 +3,7 @@ import { EVOLUTIONS, GUNS } from '../shared/guns';
 import type { Obstacle } from '../shared/level';
 import { OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
-import { chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
+import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import type { Human, World } from '../shared/types';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
@@ -79,6 +79,10 @@ const overlay = new Overlay({
     if (world) rerollChoices(world, me);
   },
   skip: () => world && skipLevelUp(world, me),
+  banish: (i) => {
+    audio.click();
+    if (world) banishChoice(world, me, i);
+  },
   audio: () => ({ music: audio.musicOn, sfx: audio.sfxOn }),
   toggleMusic: () => audio.setMusic(!audio.musicOn),
   toggleSfx: () => audio.setSfx(!audio.sfxOn),

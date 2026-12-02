@@ -216,6 +216,45 @@
         font-weight: 800;
         opacity: 0.5;
       }
+      /* banish: a small ✕ in the card's bottom-right, and a red "pick one" mode */
+      #overlay .card .banish {
+        position: absolute;
+        right: 6px;
+        bottom: 6px;
+        width: 26px;
+        height: 26px;
+        line-height: 26px;
+        text-align: center;
+        font-size: 13px;
+        color: #ff8a80;
+        background: rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 138, 128, 0.4);
+      }
+      #overlay .card .banish:hover {
+        background: #b71c1c;
+        color: #fff;
+      }
+      #overlay .card.banish-target {
+        border-color: #e53935;
+        box-shadow: inset 0 0 0 2px rgba(229, 57, 53, 0.6);
+      }
+      #overlay .card.dim {
+        opacity: 0.35;
+        cursor: default;
+      }
+      #overlay .ghost.on {
+        background: #b71c1c;
+      }
+      #overlay .banish-hint {
+        color: #ff8a80;
+      }
+      @media (pointer: coarse) {
+        #overlay .card .banish {
+          width: 36px;
+          height: 36px;
+          line-height: 36px;
+        }
+      }
       #overlay .card .tagline {
         font-size: 11px;
         text-transform: uppercase;

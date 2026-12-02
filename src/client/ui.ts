@@ -2,7 +2,7 @@ import { RUN_LENGTH } from '../shared/director';
 import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { OPERATORS } from '../shared/operators';
-import { PASSIVE_ORDER, PASSIVES, type Choice } from '../shared/progression';
+import { canBanish, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice } from '../shared/progression';
 import type { Human, World } from '../shared/types';
 
 export type OverlayMode = 'none' | 'title' | 'levelup' | 'pause' | 'gameover';
@@ -12,6 +12,7 @@ export interface OverlayActions {
   choose(i: number): void;
   reroll(): void;
   skip(): void;
+  banish(i: number): void;
   resume(): void;
   toTitle(): void;
   audio(): { music: boolean; sfx: boolean };
@@ -68,6 +69,8 @@ export class Overlay {
   mode: OverlayMode = 'none';
   private key = '';
   private selected = 0;
+  /** level-up screen: the next card picked gets banished instead of chosen */
+  private banishMode = false;
   private keys: Record<string, () => void> = {};
 
   constructor(private actions: OverlayActions) {
@@ -101,7 +104,20 @@ export class Overlay {
       case 'start':
         return a.start(arg ?? this.selected);
       case 'choose':
+        if (this.banishMode) {
+          this.banishMode = false;
+          this.key = '';
+          return a.banish(arg!);
+        }
         return a.choose(arg!);
+      case 'banish':
+        this.banishMode = false;
+        this.key = '';
+        return a.banish(arg!);
+      case 'banishMode':
+        this.banishMode = !this.banishMode;
+        this.key = '';
+        return;
       case 'reroll':
         return a.reroll();
       case 'skip':
@@ -128,8 +144,9 @@ export class Overlay {
   /** Show the right overlay for the current state; re-renders only when something changed. */
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
-    const key = `${mode}|${this.selected}|${mode === 'pause' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending : ''}`;
+    const key = `${mode}|${this.selected}|${mode === 'pause' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
+    if (mode !== 'levelup') this.banishMode = false;
     this.mode = mode;
     this.key = key;
     this.root.hidden = mode === 'none';
@@ -179,8 +196,12 @@ export class Overlay {
       .map((c, i) => {
         const [tag, cls] = c.passive === 'regen' ? [c.kind === 'newPassive' ? 'New operator' : 'Operator', 'gun'] : TAGS[c.kind];
         const lvl = c.kind === 'gunLevel' || c.kind === 'passiveLevel' ? `<span class="lvl">Lv ${c.level}</span>` : '';
-        return `<button class="card ${cls}" data-act="choose:${i}">
+        const banishable = canBanish(c) && p.banishes > 0;
+        const dim = this.banishMode && !canBanish(c) ? ' dim' : '';
+        const target = this.banishMode && canBanish(c) ? ' banish-target' : '';
+        return `<button class="card ${cls}${dim}${target}" data-act="${this.banishMode && !canBanish(c) ? 'noop' : 'choose'}:${i}">
           <span class="key">${i + 1}</span>
+          ${banishable && !this.banishMode ? `<span class="banish" data-act="banish:${i}" title="Banish: never offer this again this run">✕</span>` : ''}
           <span class="tagline">${tag}</span>
           <span class="name">${esc(c.name)} ${lvl}</span>
           ${c.maxLevel > 1 && c.kind !== 'evolve' ? pips(c.level, c.maxLevel) : ''}
@@ -192,14 +213,18 @@ export class Overlay {
     const more = p.pending > 1 ? ` <small>(${p.pending - 1} more)</small>` : '';
     this.root.innerHTML = `<div class="panel levelup">
       <h1>Level ${p.level - p.pending + 1}!${more}</h1>
+      ${this.banishMode ? '<p class="tag banish-hint">Pick a card to banish for the rest of the run. It will be replaced.</p>' : ''}
       <div class="cards">${cards}</div>
       <div class="row">
-        <button class="ghost" data-act="reroll" ${p.rerolls ? '' : 'disabled'}>Reroll (${p.rerolls}) <kbd>R</kbd></button>
-        <button class="ghost" data-act="skip">Skip <kbd>X</kbd></button>
+        <button class="ghost" data-act="reroll" ${p.rerolls && !this.banishMode ? '' : 'disabled'}>Reroll (${p.rerolls}) <kbd>R</kbd></button>
+        <button class="ghost ${this.banishMode ? 'on' : ''}" data-act="banishMode" ${p.banishes || this.banishMode ? '' : 'disabled'}>${this.banishMode ? 'Cancel banish' : `Banish (${p.banishes})`} <kbd>B</kbd></button>
+        <button class="ghost" data-act="skip" ${this.banishMode ? 'disabled' : ''}>Skip (+${skipRefund(me)} XP) <kbd>X</kbd></button>
       </div>
       ${buildHtml(me)}
     </div>`;
-    this.keys = { KeyR: () => this.run('reroll'), KeyX: () => this.run('skip') };
+    this.keys = this.banishMode
+      ? { KeyB: () => this.run('banishMode'), Escape: () => this.run('banishMode') }
+      : { KeyR: () => this.run('reroll'), KeyX: () => this.run('skip'), KeyB: () => p.banishes > 0 && this.run('banishMode') };
     choices.forEach((_, i) => (this.keys[`Digit${i + 1}`] = () => this.run('choose', i)));
   }
 

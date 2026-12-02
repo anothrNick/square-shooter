@@ -108,6 +108,9 @@ export interface Progression {
   /** the cards on offer while the level-up screen is open */
   choices: Choice[] | null;
   rerolls: number;
+  /** banishes left this run, and what's been banished (choiceKey()s, never offered again) */
+  banishes: number;
+  banished: string[];
 }
 
 export interface Human {
