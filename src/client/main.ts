@@ -646,15 +646,12 @@ function drawHud(w: World) {
     }
     y += 18;
   });
-  if ((p.passives.regen ?? 0) > 0) {
-    text(`Doc · Medic  Lv${p.passives.regen}`, 16, y, 13, 'left', '#8ce99a');
+  if (p.medic) {
+    text(`Doc · ${p.medic.evolved ? 'Combat Surgeon' : 'Medic'}  Lv${p.medic.level}`, 16, y, 13, 'left', p.medic.evolved ? '#ffd54a' : '#8ce99a');
     y += 18;
   }
   const passives = PASSIVE_ORDER.filter((id) => (p.passives[id] ?? 0) > 0);
-  if (passives.length) {
-    const shown = passives.filter((id) => id !== 'regen');
-    if (shown.length) text(shown.map((id) => `${PASSIVES[id].name} ${p.passives[id]}`).join(' · '), 16, y + 2, 11, 'left', 'rgba(255,255,255,.75)');
-  }
+  if (passives.length) text(passives.map((id) => `${PASSIVES[id].name} ${p.passives[id]}`).join(' · '), 16, y + 2, 11, 'left', 'rgba(255,255,255,.75)');
 
   // armor (above) + health, bottom-left
   ctx.fillStyle = 'rgba(0,0,0,.45)';

@@ -5,7 +5,7 @@ import type { GunState, Human, Progression, World } from './types';
 
 // --- passives -----------------------------------------------------------------------------------
 
-export type PassiveId = 'might' | 'haste' | 'quickhands' | 'vitality' | 'plating' | 'swiftness' | 'magnet' | 'growth' | 'regen' | 'luck';
+export type PassiveId = 'might' | 'haste' | 'quickhands' | 'vitality' | 'plating' | 'swiftness' | 'magnet' | 'growth' | 'luck';
 
 export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: number }> = {
   might: { name: 'Might', desc: '+10% damage for all guns', max: 5 },
@@ -16,12 +16,53 @@ export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: numb
   swiftness: { name: 'Swiftness', desc: '+8% move speed', max: 5 },
   magnet: { name: 'Magnet', desc: '+35% pickup radius', max: 5 },
   growth: { name: 'Growth', desc: '+10% XP', max: 5 },
-  regen: { name: 'Medic', desc: 'Doc joins your squad and patches you up: +0.4 health per second per level', max: 5 },
   luck: { name: 'Luck', desc: '+20% drop chance, sometimes a 4th choice', max: 5 },
 };
 export const PASSIVE_ORDER = Object.keys(PASSIVES) as PassiveId[];
 
-export const MAX_GUNS = 4;
+/** Squad size: you plus three operators (gun carriers and the Medic share the slots). */
+export const MAX_SQUAD = 4;
+/** @deprecated use MAX_SQUAD (kept for old call sites/tests) */
+export const MAX_GUNS = MAX_SQUAD;
+
+// --- the Medic ----------------------------------------------------------------------------------
+
+export const MEDIC_MAX_LEVEL = 8;
+/** What each Medic level adds; index 0 is level 2. */
+export const MEDIC_LEVELS = [
+  '+0.3 health per second',
+  '+0.3 health per second',
+  'Patches your armor too: +0.4 armor per second',
+  '+0.35 health per second',
+  'Emergency aid: triple healing while you are under 30% health',
+  '+0.4 health per second',
+  '+0.5 health per second, +0.4 armor per second',
+];
+/** Max the Medic while holding this passive and he can evolve. */
+export const MEDIC_EVOLUTION = {
+  name: 'Combat Surgeon',
+  passive: 'vitality' as PassiveId,
+  desc: 'Double healing and armor repair; emergency aid heals four times as fast',
+};
+
+/** Healing per second the Medic gives at his current level (null if you don't have him). */
+export function medicStats(p: Progression | undefined): { hps: number; aps: number; emergency: number } | null {
+  const m = p?.medic;
+  if (!m) return null;
+  const L = m.level;
+  let hps = 0.6 + 0.3 * Math.min(L - 1, 2) + (L >= 5 ? 0.35 : 0) + (L >= 7 ? 0.4 : 0) + (L >= 8 ? 0.5 : 0);
+  let aps = (L >= 4 ? 0.4 : 0) + (L >= 8 ? 0.4 : 0);
+  let emergency = L >= 6 ? 3 : 1;
+  if (m.evolved) {
+    hps *= 2;
+    aps = Math.max(aps, 0.4) * 2;
+    emergency = 4;
+  }
+  return { hps, aps, emergency };
+}
+
+export const squadSize = (h: Human) => h.guns.length + (h.prog?.medic ? 1 : 0);
+export const medicCanEvolve = (h: Human) => !!h.prog?.medic && !h.prog.medic.evolved && h.prog.medic.level >= MEDIC_MAX_LEVEL && passiveLevel(h, MEDIC_EVOLUTION.passive) > 0;
 export const MAX_PASSIVES = 5;
 export const START_REROLLS = 3;
 export const START_BANISHES = 3;
@@ -36,7 +77,7 @@ export const passiveLevel = (h: Human, id: PassiveId) => h.prog?.passives[id] ??
 export const xpForLevel = (level: number) => Math.round(5 + (level - 1) * 4 + Math.pow(level - 1, 2) * 0.2);
 
 export function newProgression(): Progression {
-  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [] };
+  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [], medic: null };
 }
 
 /** Adds XP (Growth applied); returns how many levels were gained. */
@@ -95,12 +136,14 @@ export function newGunState(id: GunId): GunState {
 
 // --- level-up choices ---------------------------------------------------------------------------
 
-export type ChoiceKind = 'newGun' | 'gunLevel' | 'evolve' | 'newPassive' | 'passiveLevel' | 'heal' | 'armor';
+export type ChoiceKind = 'newGun' | 'gunLevel' | 'evolve' | 'newPassive' | 'passiveLevel' | 'newMedic' | 'medicLevel' | 'heal' | 'armor';
 
 export interface Choice {
   kind: ChoiceKind;
   gun?: GunId;
   passive?: PassiveId;
+  /** the card is about the Medic (new, level, or evolution) */
+  medic?: boolean;
   name: string;
   desc: string;
   /** the level you'd be at after picking it (1 for new things) */
@@ -121,10 +164,10 @@ export function evolvableGuns(h: Human): GunId[] {
  * - a ready evolution is the most likely card of all
  */
 /** What a card is about (a gun or a passive), for banishing. */
-export const choiceKey = (c: Choice) => (c.gun ? `gun:${c.gun}` : c.passive ? `passive:${c.passive}` : `misc:${c.kind}`);
+export const choiceKey = (c: Choice) => (c.medic ? 'medic' : c.gun ? `gun:${c.gun}` : c.passive ? `passive:${c.passive}` : `misc:${c.kind}`);
 
 /** Only things you don't own yet can be banished (banishing your own gun's levels would just lock it). */
-export const canBanish = (c: Choice) => c.kind === 'newGun' || c.kind === 'newPassive';
+export const canBanish = (c: Choice) => c.kind === 'newGun' || c.kind === 'newPassive' || c.kind === 'newMedic';
 
 export function choicePool(h: Human): { c: Choice; weight: number }[] {
   const banished = new Set(h.prog?.banished ?? []);
@@ -136,7 +179,21 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
   const owned = new Set(h.guns.map((g) => g.id));
   const passives = h.prog?.passives ?? {};
   const ownedPassives = PASSIVE_ORDER.filter((p) => (passives[p] ?? 0) > 0);
-  const pairedWithOwnedGun = (p: PassiveId) => h.guns.some((g) => EVOLUTIONS[g.id].passive === p);
+  const medic = h.prog?.medic ?? null;
+  const pairedWithOwnedGun = (p: PassiveId) => h.guns.some((g) => EVOLUTIONS[g.id].passive === p) || (!!medic && MEDIC_EVOLUTION.passive === p);
+  const hpLost = 1 - h.hp / h.maxHp;
+
+  // the Medic: an operator like the gun carriers (takes a squad slot, levels, evolves)
+  if (medicCanEvolve(h)) {
+    out.push({ c: { kind: 'evolve', medic: true, name: `Doc: Medic → ${MEDIC_EVOLUTION.name}`, desc: MEDIC_EVOLUTION.desc, level: MEDIC_MAX_LEVEL, maxLevel: MEDIC_MAX_LEVEL }, weight: 12 });
+  }
+  if (medic && medic.level < MEDIC_MAX_LEVEL) {
+    out.push({ c: { kind: 'medicLevel', medic: true, name: `Doc · ${medic.evolved ? MEDIC_EVOLUTION.name : 'Medic'}`, desc: MEDIC_LEVELS[medic.level - 1], level: medic.level + 1, maxLevel: MEDIC_MAX_LEVEL }, weight: 3 + hpLost * 2 });
+  }
+  if (!medic && squadSize(h) < MAX_SQUAD) {
+    const partner = (passives[MEDIC_EVOLUTION.passive] ?? 0) > 0;
+    out.push({ c: { kind: 'newMedic', medic: true, name: 'Medic · Med kit', desc: 'Doc joins your squad and heals you over time (+0.6 health per second).', level: 1, maxLevel: MEDIC_MAX_LEVEL }, weight: (partner ? 2.4 : 1.2) + hpLost * 1.5 });
+  }
 
   for (const id of evolvableGuns(h)) {
     const e = EVOLUTIONS[id];
@@ -148,7 +205,7 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
     const name = `${OPERATORS[g.id].callsign} · ${gunName}`;
     out.push({ c: { kind: 'gunLevel', gun: g.id, name, desc: GUN_LEVELS[g.id][g.level - 1].desc, level: g.level + 1, maxLevel: MAX_GUN_LEVEL }, weight: 3 });
   }
-  if (h.guns.length < MAX_GUNS) {
+  if (squadSize(h) < MAX_SQUAD) {
     for (const id of GUN_ORDER) {
       if (owned.has(id)) continue;
       const partner = (passives[EVOLUTIONS[id].passive] ?? 0) > 0;
@@ -168,7 +225,6 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
     }
   }
   // patch-up cards: a portion back, likelier the more you're hurting, never when you're nearly full
-  const hpLost = 1 - h.hp / h.maxHp;
   if (hpLost > 0.1) out.push({ c: healCard(h), weight: 0.4 + hpLost * 5 });
   if (h.maxArmor > 0) {
     const armorLost = 1 - h.armor / h.maxArmor;
@@ -215,7 +271,13 @@ export function applyChoice(h: Human, c: Choice) {
   const p = h.prog!;
   switch (c.kind) {
     case 'newGun':
-      if (h.guns.length < MAX_GUNS && !h.guns.some((g) => g.id === c.gun)) h.guns.push(newGunState(c.gun!));
+      if (squadSize(h) < MAX_SQUAD && !h.guns.some((g) => g.id === c.gun)) h.guns.push(newGunState(c.gun!));
+      break;
+    case 'newMedic':
+      if (!p.medic && squadSize(h) < MAX_SQUAD) p.medic = { level: 1, evolved: false };
+      break;
+    case 'medicLevel':
+      if (p.medic && p.medic.level < MEDIC_MAX_LEVEL) p.medic.level++;
       break;
     case 'gunLevel': {
       const g = h.guns.find((x) => x.id === c.gun);
@@ -223,6 +285,10 @@ export function applyChoice(h: Human, c: Choice) {
       break;
     }
     case 'evolve': {
+      if (c.medic) {
+        if (p.medic) p.medic.evolved = true;
+        break;
+      }
       const g = h.guns.find((x) => x.id === c.gun);
       if (g) g.evolved = true;
       break;
@@ -276,7 +342,7 @@ export function chooseUpgrade(w: World, h: Human, index: number): boolean {
   const c = h.prog?.choices?.[index];
   if (w.phase !== 'levelup' || !c) return false;
   applyChoice(h, c);
-  if (c.kind === 'evolve') w.queued.push({ type: 'evolve', id: h.id, gun: c.gun!, name: EVOLUTIONS[c.gun!].name });
+  if (c.kind === 'evolve') w.queued.push(c.medic ? { type: 'evolve', id: h.id, name: MEDIC_EVOLUTION.name } : { type: 'evolve', id: h.id, gun: c.gun!, name: EVOLUTIONS[c.gun!].name });
   closeOrNext(w, h);
   return true;
 }
@@ -332,10 +398,15 @@ export function banishChoice(w: World, h: Human, index: number): boolean {
 
 /** Chests evolve a gun if one qualifies, otherwise they're a free level-up. */
 export function openChest(w: World, h: Human) {
-  const ready = evolvableGuns(h);
+  const ready: (GunId | 'medic')[] = [...evolvableGuns(h), ...(medicCanEvolve(h) ? ['medic' as const] : [])];
   if (ready.length) {
     const id = ready[Math.floor(nextRandom(w.rng) * ready.length)];
-    h.guns.find((g) => g.id === id)!.evolved = true;
-    w.events.push({ type: 'evolve', id: h.id, gun: id, name: EVOLUTIONS[id].name });
+    if (id === 'medic') {
+      h.prog!.medic!.evolved = true;
+      w.events.push({ type: 'evolve', id: h.id, name: MEDIC_EVOLUTION.name });
+    } else {
+      h.guns.find((g) => g.id === id)!.evolved = true;
+      w.events.push({ type: 'evolve', id: h.id, gun: id, name: EVOLUTIONS[id].name });
+    }
   } else if (h.prog) h.prog.pending++;
 }

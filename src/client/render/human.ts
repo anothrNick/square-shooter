@@ -1,6 +1,6 @@
 import { GUNS, type GunDef, type GunId } from '../../shared/guns';
 import type { Vec } from '../../shared/math';
-import type { Facing, Human } from '../../shared/types';
+import type { Facing, Human, Operator } from '../../shared/types';
 import { DODGE_TIME, gunMount, isMelee } from '../../shared/world';
 
 /**
@@ -503,7 +503,7 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     }
   }
   // an evolved gun earns its carrier a gold shoulder patch
-  if (h.team === 'player' && gun?.evolved) R(11, 2, 4, 3, c('#ffd54a'));
+  if (h.team === 'player' && (gun?.evolved || (h as Partial<Operator>).supportEvolved)) R(11, 2, 4, 3, c('#ffd54a'));
   R(0, 18, 16, 3, c(BELT));
   if (!back) R(9, 18, 3, 3, c('#b8a26a'));
 

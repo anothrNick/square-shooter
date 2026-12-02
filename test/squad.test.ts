@@ -84,9 +84,9 @@ describe('squad', () => {
     expect(foot(op).x).toBeGreaterThan(912);
   });
 
-  it('the Medic joins when you take the Medic upgrade, with no gun', () => {
+  it('the Medic joins when you pick him, with a med kit instead of a gun', () => {
     const { w, p } = arena();
-    applyChoice(p, { kind: 'newPassive', passive: 'regen', name: '', desc: '', level: 1, maxLevel: 5 });
+    applyChoice(p, { kind: 'newMedic', medic: true, name: '', desc: '', level: 1, maxLevel: 8 });
     step(w);
     const medic = squadOf(w, p.id).find((o) => o.role === 'medic')!;
     expect(medic).toBeDefined();

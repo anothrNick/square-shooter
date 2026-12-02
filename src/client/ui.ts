@@ -2,7 +2,7 @@ import { RUN_LENGTH } from '../shared/director';
 import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { OPERATORS } from '../shared/operators';
-import { canBanish, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice } from '../shared/progression';
+import { canBanish, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice } from '../shared/progression';
 import type { Human, World } from '../shared/types';
 
 export type OverlayMode = 'none' | 'title' | 'levelup' | 'pause' | 'gameover';
@@ -31,6 +31,8 @@ const pips = (n: number, max: number) => `<span class="pips">${'■'.repeat(n)}$
 const TAGS: Record<Choice['kind'], [string, string]> = {
   newGun: ['New operator', 'gun'],
   gunLevel: ['Operator', 'gun'],
+  newMedic: ['New operator', 'gun'],
+  medicLevel: ['Operator', 'gun'],
   evolve: ['Evolution', 'evo'],
   newPassive: ['New passive', 'passive'],
   passiveLevel: ['Passive', 'passive'],
@@ -46,10 +48,12 @@ function buildHtml(me: Human): string {
       return `<li class="${g.evolved ? 'evo' : ''}"><b>${OPERATORS[g.id].callsign} · ${esc(name)}</b>${pips(g.level, MAX_GUN_LEVEL)}</li>`;
     })
     .join('');
+  const m = me.prog?.medic;
+  const doc = m ? `<li class="${m.evolved ? 'evo' : ''}"><b>Doc · ${m.evolved ? MEDIC_EVOLUTION.name : 'Medic'}</b>${pips(m.level, MEDIC_MAX_LEVEL)}</li>` : '';
   const passives = PASSIVE_ORDER.filter((p) => (me.prog?.passives[p] ?? 0) > 0)
     .map((p) => `<li><b>${PASSIVES[p].name}</b>${pips(me.prog!.passives[p]!, PASSIVES[p].max)}</li>`)
     .join('');
-  return `<div class="build"><div><h3>Squad</h3><ul>${guns}</ul></div><div><h3>Passives</h3><ul>${passives || '<li class="muted">none yet</li>'}</ul></div></div>`;
+  return `<div class="build"><div><h3>Squad</h3><ul>${guns}${doc}</ul></div><div><h3>Passives</h3><ul>${passives || '<li class="muted">none yet</li>'}</ul></div></div>`;
 }
 
 /** Hint about evolution partners on a card. */
@@ -59,9 +63,15 @@ function synergy(me: Human, c: Choice): string {
     const has = (me.prog?.passives[e.passive] ?? 0) > 0;
     return `<div class="syn ${has ? 'on' : ''}">Evolves with ${PASSIVES[e.passive].name}${has ? ' ✓' : ''}</div>`;
   }
+  if (c.kind === 'newMedic' || c.kind === 'medicLevel') {
+    const has = (me.prog?.passives[MEDIC_EVOLUTION.passive] ?? 0) > 0;
+    return `<div class="syn ${has ? 'on' : ''}">Evolves with ${PASSIVES[MEDIC_EVOLUTION.passive].name}${has ? ' ✓' : ''}</div>`;
+  }
   if (c.kind === 'newPassive' || c.kind === 'passiveLevel') {
     const g = me.guns.find((x) => EVOLUTIONS[x.id].passive === c.passive && !x.evolved);
     if (g) return `<div class="syn on">Evolves your ${GUNS[g.id].name} at Lv ${MAX_GUN_LEVEL}</div>`;
+    const m = me.prog?.medic;
+    if (m && !m.evolved && c.passive === MEDIC_EVOLUTION.passive) return `<div class="syn on">Evolves your Medic at Lv ${MEDIC_MAX_LEVEL}</div>`;
   }
   return '';
 }
@@ -156,7 +166,7 @@ export class Overlay {
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
     const set = this.actions.settings();
-    const key = `${mode}|${this.selected}|${mode === 'pause' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.banishes + this.banishMode : ''}`;
+    const key = `${mode}|${this.selected}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
     this.mode = mode;
@@ -172,28 +182,36 @@ export class Overlay {
   }
 
   private title() {
+    const set = this.actions.settings();
     const stages = BIOME_ORDER.map((b, i) => {
       const info = areaInfo(i);
       return `<button class="stage ${b} ${i === this.selected ? 'sel' : ''}" data-act="stage:${i}">
         <span class="num">${i + 1}</span><b>${info.name}</b><span>${BIOME_BLURBS[b]}</span></button>`;
     }).join('');
+    const touch =
+      set.aim === 'auto'
+        ? `<span><b>Move</b> drag anywhere</span><span><b>Sprint</b> push past the ring</span><span><b>Roll</b> tap</span><span><b>Aim</b> automatic</span>`
+        : `<span><b>Move</b> left thumb</span><span><b>Aim</b> right thumb</span><span><b>Roll</b> tap right side</span><span><b>Sprint</b> push past the ring</span>`;
     this.root.innerHTML = `<div class="panel title">
       <h1>Square Shooter</h1>
-      <p class="tag">Survive ${RUN_LENGTH / 60} minutes. Then the final assault begins.</p>
+      <p class="tag">Lead your squad through ${RUN_LENGTH / 60} minutes of firefights, then hold out against the final assault.</p>
+      <h3 class="section">Choose a stage</h3>
       <div class="stages">${stages}</div>
+      <div class="start"><button class="btn primary big" data-act="start">Start <kbd>Enter</kbd></button></div>
+      <h3 class="section how-h">How it works</h3>
       <div class="how">
-        <div><b>Kill</b> things and pick up the <span class="gem">◆</span> XP they drop. Each level up, choose a new weapon, a weapon level or a passive.</div>
-        <div><b>Every new gun is a new operator</b> who joins your squad and fires with you. Max out a gun while holding its partner passive and it can <b>evolve</b>.</div>
-        <div>Grab <span class="hp">♥</span> hearts and <span class="ar">▼</span> shields. Elites drop chests.</div>
+        <div><span class="ico gem">◆</span><span><b>Level up.</b> Kills drop XP. Each level, pick one upgrade from a few cards.</span></div>
+        <div><span class="ico op">✚</span><span><b>Grow your squad.</b> Every new gun brings an operator who carries it. Max one out with its partner perk to evolve it.</span></div>
+        <div><span class="ico hp">♥</span><span><b>Stay alive.</b> Use cover, roll through fire, grab <span class="hp">♥</span> hearts and <span class="ar">▼</span> shields.</span></div>
       </div>
-      <div class="controls keys-only">WASD move · Space / right-click / Alt dodge roll · Shift sprint · mouse aim · F toggle auto-fire (on) · hold click to fire when it's off · R reload · Esc pause · M music · N sound</div>
-      <div class="controls touch-only">${
-        this.actions.settings().aim === 'auto'
-          ? 'One-handed: drag anywhere to move (push past the ring to sprint), tap to dodge-roll · your squad aims and fires for you · ❚❚ to pause.'
-          : 'Left thumb: move (push past the ring to sprint) · Right thumb: aim, quick tap to dodge-roll · your squad fires automatically and auto-aims when you let go · ❚❚ to pause. Best in landscape.'
-      }</div>
-      ${this.settingsRow()}
-      <button class="go" data-act="start">Start <kbd>Enter</kbd></button>
+      <h3 class="section">Controls</h3>
+      <div class="keys keys-only">
+        <span><kbd>WASD</kbd> Move</span><span><kbd>Mouse</kbd> Aim</span><span><kbd>Space</kbd> Roll</span><span><kbd>Shift</kbd> Sprint</span>
+        <span><kbd>F</kbd> Auto-fire</span><span><kbd>R</kbd> Reload</span><span><kbd>Esc</kbd> Pause</span>
+      </div>
+      <div class="keys touch-only">${touch}</div>
+      <h3 class="section">Settings</h3>
+      ${this.settingsGrid()}
     </div>`;
     this.keys = {
       Enter: () => this.run('start'),
@@ -211,8 +229,8 @@ export class Overlay {
     const choices = p.choices ?? [];
     const cards = choices
       .map((c, i) => {
-        const [tag, cls] = c.passive === 'regen' ? [c.kind === 'newPassive' ? 'New operator' : 'Operator', 'gun'] : TAGS[c.kind];
-        const lvl = c.kind === 'gunLevel' || c.kind === 'passiveLevel' ? `<span class="lvl">Lv ${c.level}</span>` : '';
+        const [tag, cls] = TAGS[c.kind];
+        const lvl = c.kind === 'gunLevel' || c.kind === 'passiveLevel' || c.kind === 'medicLevel' ? `<span class="lvl">Lv ${c.level}</span>` : '';
         const banishable = canBanish(c) && p.banishes > 0;
         const dim = this.banishMode && !canBanish(c) ? ' dim' : '';
         const target = this.banishMode && canBanish(c) ? ' banish-target' : '';
@@ -232,10 +250,10 @@ export class Overlay {
       <h1>Level ${p.level - p.pending + 1}!${more}</h1>
       ${this.banishMode ? '<p class="tag banish-hint">Pick a card to banish for the rest of the run. It will be replaced.</p>' : ''}
       <div class="cards">${cards}</div>
-      <div class="row">
-        <button class="ghost" data-act="reroll" ${p.rerolls && !this.banishMode ? '' : 'disabled'}>Reroll (${p.rerolls}) <kbd>R</kbd></button>
-        <button class="ghost ${this.banishMode ? 'on' : ''}" data-act="banishMode" ${p.banishes || this.banishMode ? '' : 'disabled'}>${this.banishMode ? 'Cancel banish' : `Banish (${p.banishes})`} <kbd>B</kbd></button>
-        <button class="ghost" data-act="skip" ${this.banishMode ? 'disabled' : ''}>Skip (+${skipRefund(me)} XP) <kbd>X</kbd></button>
+      <div class="actions three">
+        <button class="btn" data-act="reroll" ${p.rerolls && !this.banishMode ? '' : 'disabled'}>Reroll · ${p.rerolls} <kbd>R</kbd></button>
+        <button class="btn ${this.banishMode ? 'on' : ''}" data-act="banishMode" ${p.banishes || this.banishMode ? '' : 'disabled'}>${this.banishMode ? 'Cancel' : `Banish · ${p.banishes}`} <kbd>B</kbd></button>
+        <button class="btn" data-act="skip" ${this.banishMode ? 'disabled' : ''}>Skip · +${skipRefund(me)} XP <kbd>X</kbd></button>
       </div>
       ${buildHtml(me)}
     </div>`;
@@ -245,14 +263,24 @@ export class Overlay {
     choices.forEach((_, i) => (this.keys[`Digit${i + 1}`] = () => this.run('choose', i)));
   }
 
-  /** Aim mode and fullscreen (title screen and pause menu). */
-  private settingsRow(): string {
+  /** Aim mode, fullscreen, music and sound: the same toggles on the title screen and pause menu. */
+  private settingsGrid(): string {
     const set = this.actions.settings();
-    const aim = `<button class="ghost" data-act="aim" title="Auto: one-handed play, the squad aims for you">Aim: ${set.aim === 'auto' ? 'Auto (one-handed)' : 'Manual'}</button>`;
-    let fs = '';
-    if (set.fullscreen !== 'unsupported') fs = `<button class="ghost" data-act="fullscreen">${set.fullscreen === 'on' ? 'Exit fullscreen' : 'Fullscreen'}</button>`;
-    else if (set.touch && !set.standalone) fs = '<span class="hint">For fullscreen: Share → Add to Home Screen</span>';
-    return `<div class="row settings">${aim}${fs}</div>`;
+    const snd = this.actions.audio();
+    const t = (act: string, label: string, val: string, title = '') =>
+      `<button class="btn toggle" data-act="${act}"${title ? ` title="${title}"` : ''}><span>${label}</span><span class="val">${val}</span></button>`;
+    const fs =
+      set.fullscreen === 'unsupported'
+        ? set.touch && !set.standalone
+          ? '<div class="settings-note">Fullscreen on iPhone: Share → Add to Home Screen.</div>'
+          : ''
+        : '';
+    return `<div class="settings">
+        ${t('aim', 'Aim', set.aim === 'auto' ? 'Auto · one hand' : 'Manual', 'Auto: one-handed play, your squad aims for you')}
+        ${set.fullscreen !== 'unsupported' ? t('fullscreen', 'Fullscreen', set.fullscreen === 'on' ? 'On' : 'Off') : ''}
+        ${t('music', 'Music', snd.music ? 'On' : 'Off')}
+        ${t('sfx', 'Sound', snd.sfx ? 'On' : 'Off')}
+      </div>${fs}`;
   }
 
   private stats(world: World): string {
@@ -262,12 +290,12 @@ export class Overlay {
   private pause(world: World, me: Human) {
     this.root.innerHTML = `<div class="panel small">
       <h1>Paused</h1>${this.stats(world)}${buildHtml(me)}
-      <div class="row"><button class="go" data-act="resume">Resume <kbd>Esc</kbd></button><button class="ghost" data-act="title">Quit to title</button></div>
-      ${this.settingsRow()}
-      <div class="row">
-        <button class="ghost" data-act="music">Music: ${this.actions.audio().music ? 'on' : 'off'} <kbd>M</kbd></button>
-        <button class="ghost" data-act="sfx">Sound: ${this.actions.audio().sfx ? 'on' : 'off'} <kbd>N</kbd></button>
+      <div class="actions">
+        <button class="btn primary" data-act="resume">Resume <kbd>Esc</kbd></button>
+        <button class="btn" data-act="title">Quit to title</button>
       </div>
+      <h3 class="section">Settings</h3>
+      ${this.settingsGrid()}
     </div>`;
     this.keys = { Escape: () => this.run('resume'), KeyP: () => this.run('resume') };
   }
@@ -278,7 +306,10 @@ export class Overlay {
       <h1>${overrun ? 'Overrun' : 'You died'}</h1>
       <p class="tag">${overrun ? `You held out ${clock(world.runTime - RUN_LENGTH)} into the final assault.` : `${world.level.name} · level ${me.prog?.level ?? 1}`}</p>
       ${this.stats(world)}${buildHtml(me)}
-      <div class="row"><button class="go" data-act="start">Play again <kbd>Enter</kbd></button><button class="ghost" data-act="title">Change stage <kbd>T</kbd></button></div>
+      <div class="actions">
+        <button class="btn primary" data-act="start">Play again <kbd>Enter</kbd></button>
+        <button class="btn" data-act="title">Change stage <kbd>T</kbd></button>
+      </div>
     </div>`;
     this.keys = { Enter: () => this.run('start'), KeyT: () => this.run('title') };
   }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { spawnEnemy, ENEMIES } from '../src/shared/director';
 import { MAX_GUN_LEVEL } from '../src/shared/guns';
 import { emptyLevel } from '../src/shared/level';
-import { applyChoice, banishChoice, choiceKey, choicePool, chooseUpgrade, gunStats, MAX_GUNS, rerollChoices, rollChoices, skipLevelUp, skipRefund, xpForLevel } from '../src/shared/progression';
+import { applyChoice, banishChoice, choiceKey, choicePool, chooseUpgrade, gunStats, MAX_GUNS, MEDIC_MAX_LEVEL, medicStats, PASSIVE_ORDER, rerollChoices, rollChoices, skipLevelUp, skipRefund, xpForLevel } from '../src/shared/progression';
 import { emptyInput } from '../src/shared/types';
 import { createWorld, foot, MAX_GEMS, placeAtFoot, spawnHuman, spawnPickup, step } from '../src/shared/world';
 
@@ -201,6 +201,47 @@ describe('choices', () => {
     const plates = choicePool(p).find((x) => x.c.kind === 'armor')!;
     applyChoice(p, plates.c);
     expect(p.armor).toBeCloseTo(p.maxArmor * 0.5, 5);
+  });
+
+  it('the Medic is a squad operator: takes a slot, levels up, and evolves with Vitality', () => {
+    const { w, p } = arena();
+    expect(PASSIVE_ORDER).not.toContain('regen'); // he's no longer a passive
+    const join = choicePool(p).find((x) => x.c.kind === 'newMedic')!;
+    expect(join).toBeDefined();
+    applyChoice(p, join.c);
+    expect(p.prog!.medic).toEqual({ level: 1, evolved: false });
+    // you + 2 gun operators + Doc = a full squad: no more new guns on offer
+    for (const gun of ['smg', 'shotgun'] as const) applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
+    expect(choicePool(p).some((x) => x.c.kind === 'newGun')).toBe(false);
+    applyChoice(p, { kind: 'newGun', gun: 'rifle', name: '', desc: '', level: 1, maxLevel: 8 });
+    expect(p.guns.length).toBe(3);
+    // levels make him heal faster (and repair armor later on)
+    const lv1 = medicStats(p.prog)!;
+    p.prog!.medic!.level = MEDIC_MAX_LEVEL;
+    const lv8 = medicStats(p.prog)!;
+    expect(lv8.hps).toBeGreaterThan(lv1.hps * 2);
+    expect(lv8.aps).toBeGreaterThan(0);
+    // max level + Vitality: the evolution card shows up, and taking it doubles his healing
+    expect(choicePool(p).some((x) => x.c.kind === 'evolve' && x.c.medic)).toBe(false);
+    applyChoice(p, { kind: 'newPassive', passive: 'vitality', name: '', desc: '', level: 1, maxLevel: 5 });
+    const evo = choicePool(p).find((x) => x.c.kind === 'evolve' && x.c.medic)!;
+    expect(evo).toBeDefined();
+    w.phase = 'levelup';
+    p.prog!.pending = 1;
+    p.prog!.choices = [evo.c];
+    chooseUpgrade(w, p, 0);
+    expect(p.prog!.medic!.evolved).toBe(true);
+    expect(medicStats(p.prog)!.hps).toBeCloseTo(lv8.hps * 2, 5);
+  });
+
+  it('a chest can evolve a ready Medic', () => {
+    const { w, p } = arena();
+    p.prog!.medic = { level: MEDIC_MAX_LEVEL, evolved: false };
+    applyChoice(p, { kind: 'newPassive', passive: 'vitality', name: '', desc: '', level: 1, maxLevel: 5 });
+    const f = foot(p);
+    spawnPickup(w, 'chest', f.x + 10, f.y, 1);
+    for (let i = 0; i < 10; i++) step(w);
+    expect(p.prog!.medic!.evolved).toBe(true);
   });
 
   it('rerolls are limited', () => {

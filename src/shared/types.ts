@@ -117,6 +117,8 @@ export interface Progression {
   /** banishes left this run, and what's been banished (choiceKey()s, never offered again) */
   banishes: number;
   banished: string[];
+  /** Doc the Medic, if he's in your squad (he levels and evolves like the gun operators) */
+  medic: { level: number; evolved: boolean } | null;
 }
 
 export interface Human {
@@ -192,6 +194,8 @@ export interface Operator extends Human {
   heading: number;
   /** per-operator randomness (drift, lag) */
   seed: number;
+  /** the Medic has evolved (gold patch) */
+  supportEvolved: boolean;
 }
 
 /** Bullet positions are on the ground plane (see BULLET_Z). */
@@ -259,7 +263,7 @@ export type GameEvent =
   | { type: 'explosion'; x: number; y: number; r: number }
   | { type: 'pickup'; id: number; kind: PickupKind; x: number; y: number; value: number }
   | { type: 'levelup'; id: number; level: number }
-  | { type: 'evolve'; id: number; gun: GunId; name: string }
+  | { type: 'evolve'; id: number; /** undefined = the Medic */ gun?: GunId; name: string }
   | { type: 'elite'; x: number; y: number }
   | { type: 'squad'; x: number; y: number }
   | { type: 'operator'; ownerId: number; id: number; role: OperatorRole }

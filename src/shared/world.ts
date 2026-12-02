@@ -6,7 +6,7 @@ import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
-import { addXp, gunStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
+import { addXp, gunStats, medicStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
 import type { Bullet, GunState, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
@@ -292,8 +292,13 @@ export function step(w: World): void {
     return;
   }
   for (const p of players(w)) {
-    const regen = 0.4 * passiveLevel(p, 'regen');
-    if (regen > 0) p.hp = Math.min(p.maxHp, p.hp + regen * DT);
+    // Doc the Medic patches you up (armor too at higher levels; much faster when you're in trouble)
+    const med = medicStats(p.prog);
+    if (med) {
+      const hps = med.hps * (p.hp < p.maxHp * 0.3 ? med.emergency : 1);
+      p.hp = Math.min(p.maxHp, p.hp + hps * DT);
+      p.armor = Math.min(p.maxArmor, p.armor + med.aps * DT);
+    }
     if (p.prog && p.prog.pending > 0 && w.phase === 'playing') openLevelUp(w, p);
   }
 }

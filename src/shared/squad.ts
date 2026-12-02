@@ -25,7 +25,7 @@ const REGROUP = 450;
 /** The roles a player's squad should have right now: one per extra gun, plus the Medic. */
 export function wantedRoles(p: Human): OperatorRole[] {
   const roles: OperatorRole[] = p.guns.slice(1).map((g) => g.id);
-  if (passiveLevel(p, 'regen') > 0) roles.push('medic');
+  if (p.prog?.medic) roles.push('medic');
   return roles;
 }
 
@@ -51,6 +51,7 @@ export function syncSquad(w: World) {
       if (o.role === 'medic') {
         o.slot = MEDIC_SLOT;
         o.guns = [];
+        o.supportEvolved = !!p.prog?.medic?.evolved;
       } else {
         o.slot = GUN_SLOTS[g++ % GUN_SLOTS.length];
         const gun = p.guns.find((x) => x.id === o.role);
@@ -63,7 +64,7 @@ export function syncSquad(w: World) {
 function recruit(w: World, p: Human, role: OperatorRole): Operator {
   const info = OPERATORS[role];
   const base = makeHuman(w, { team: 'player', kind: role === 'medic' ? 'medic' : `op_${role}`, name: info.callsign, x: 0, y: 0, guns: [], shirt: info.shirt, pants: info.pants });
-  const op: Operator = { ...base, ownerId: p.id, role, slot: 0, heading: 0, seed: nextRandom(w.rng) * 1000 };
+  const op: Operator = { ...base, ownerId: p.id, role, slot: 0, heading: 0, seed: nextRandom(w.rng) * 1000, supportEvolved: false };
   delete op.prog;
   op.armor = op.maxArmor = 0;
   op.invulnerable = true;

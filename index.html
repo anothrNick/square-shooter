@@ -85,54 +85,113 @@
       #overlay .muted {
         color: #777;
       }
+      /* ---- buttons: one system everywhere ---- */
       #overlay button {
         font: inherit;
         color: inherit;
         cursor: pointer;
       }
-      #overlay kbd {
-        font-size: 11px;
-        background: rgba(0, 0, 0, 0.2);
-        padding: 1px 5px;
-        margin-left: 6px;
-      }
-      #overlay .row {
-        display: flex;
-        gap: 10px;
+      #overlay .btn {
+        display: inline-flex;
+        align-items: center;
         justify-content: center;
-        margin: 16px 0 4px;
-        flex-wrap: wrap;
-      }
-      #overlay .go {
-        background: #ffd54a;
-        color: #000;
-        border: 3px solid #000;
-        font-weight: 800;
-        font-size: 17px;
-        padding: 10px 22px;
-        margin-top: 8px;
-      }
-      #overlay .ghost {
+        gap: 8px;
+        min-height: 44px;
+        padding: 0 18px;
         background: #2a3128;
         border: 2px solid #000;
-        padding: 8px 14px;
+        box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+        font-size: 15px;
         font-weight: 700;
+        white-space: nowrap;
       }
-      #overlay .ghost:disabled {
+      #overlay .btn:hover:not(:disabled) {
+        background: #36402f;
+      }
+      #overlay .btn:active:not(:disabled) {
+        transform: translateY(2px);
+        box-shadow: 0 1px 0 rgba(0, 0, 0, 0.45);
+      }
+      #overlay .btn:disabled {
         opacity: 0.4;
         cursor: default;
       }
+      #overlay .btn.primary {
+        background: #ffd54a;
+        color: #111;
+      }
+      #overlay .btn.primary:hover:not(:disabled) {
+        background: #ffe07a;
+      }
+      #overlay .btn.big {
+        min-height: 54px;
+        min-width: min(280px, 100%);
+        font-size: 18px;
+        padding: 0 32px;
+      }
+      #overlay .btn.on {
+        background: #b71c1c;
+      }
+      /* settings toggles: a quiet label and a bright value */
+      #overlay .btn.toggle {
+        justify-content: space-between;
+        font-weight: 600;
+        font-size: 14px;
+        background: #22281f;
+      }
+      #overlay .btn.toggle .val {
+        color: #ffd54a;
+        font-weight: 800;
+      }
+      #overlay kbd {
+        font: 700 11px system-ui, sans-serif;
+        background: rgba(0, 0, 0, 0.22);
+        border-radius: 3px;
+        padding: 2px 6px;
+        opacity: 0.8;
+      }
+      /* a row of equal-width actions (pause, level-up, game over) */
+      #overlay .actions {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        gap: 10px;
+        margin: 16px auto 0;
+        max-width: 560px;
+      }
+      #overlay .settings {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 8px;
+        margin-top: 8px;
+      }
+      #overlay .settings-note {
+        margin-top: 6px;
+        font-size: 12px;
+        color: #9c9;
+      }
+      #overlay .section {
+        margin: 18px 0 8px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #9c9;
+        text-align: left;
+      }
 
-      /* title */
+      /* ---- title screen ---- */
       #overlay .title h1 {
         font-size: 44px;
         letter-spacing: 0.02em;
+      }
+      #overlay .title .tag {
+        color: #cfd8c8;
+        margin-bottom: 0;
       }
       #overlay .stages {
         display: grid;
         grid-template-columns: repeat(4, 1fr);
         gap: 10px;
-        margin-bottom: 16px;
       }
       #overlay .stage {
         position: relative;
@@ -142,9 +201,9 @@
         text-align: left;
         border: 3px solid #000;
         padding: 12px;
-        min-height: 110px;
+        min-height: 96px;
         font-size: 12px;
-        opacity: 0.7;
+        opacity: 0.65;
       }
       #overlay .stage b {
         font-size: 16px;
@@ -165,14 +224,32 @@
       #overlay .stage.desert { background: #8c6d3f; }
       #overlay .stage.snow { background: #6f8796; }
       #overlay .stage.city { background: #4a4d52; }
+      #overlay .title .start {
+        display: flex;
+        justify-content: center;
+        margin: 18px 0 4px;
+      }
       #overlay .how {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 12px;
+        gap: 14px;
+        text-align: left;
         font-size: 13px;
         color: #bbb;
-        text-align: left;
-        margin-bottom: 12px;
+      }
+      #overlay .how div {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+      }
+      #overlay .how .ico {
+        flex: none;
+        width: 26px;
+        height: 26px;
+        line-height: 26px;
+        text-align: center;
+        background: rgba(0, 0, 0, 0.3);
+        font-size: 14px;
       }
       #overlay .how b {
         color: #fff;
@@ -180,9 +257,23 @@
       #overlay .gem { color: #74c0fc; }
       #overlay .hp { color: #ff6b6b; }
       #overlay .ar { color: #4dabf7; }
-      #overlay .controls {
-        font-size: 12px;
-        color: #888;
+      #overlay .op { color: #ffa94d; }
+      #overlay .keys {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 16px;
+        font-size: 13px;
+        color: #bbb;
+      }
+      #overlay .keys span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #overlay .keys kbd {
+        opacity: 1;
+        background: #0f120e;
+        color: #eee;
       }
 
       /* level-up cards */
@@ -241,9 +332,6 @@
       #overlay .card.dim {
         opacity: 0.35;
         cursor: default;
-      }
-      #overlay .ghost.on {
-        background: #b71c1c;
       }
       #overlay .banish-hint {
         color: #ff8a80;
@@ -351,13 +439,11 @@
         }
       }
 
-      #overlay .settings {
-        margin-top: 4px;
-        align-items: center;
-      }
-      #overlay .settings .hint {
-        font-size: 12px;
-        color: #9c9;
+      @media (max-width: 480px) {
+        #overlay .build {
+          grid-template-columns: 1fr !important;
+          gap: 8px;
+        }
       }
       /* ---- touch devices ---- */
       #overlay .touch-only {
@@ -370,6 +456,9 @@
         }
         #overlay .touch-only {
           display: block;
+        }
+        #overlay .keys.touch-only {
+          display: flex;
         }
         #overlay button {
           min-height: 44px;
@@ -425,13 +514,32 @@
         #overlay .stats b {
           font-size: 20px;
         }
+        #overlay .settings {
+          grid-template-columns: 1fr 1fr;
+        }
+        #overlay .actions {
+          grid-auto-flow: row;
+          grid-template-columns: 1fr 1fr;
+        }
+        #overlay .actions .btn {
+          padding: 0 10px;
+          font-size: 14px;
+        }
+        #overlay .actions.three {
+          grid-template-columns: repeat(3, 1fr);
+        }
+        #overlay .actions.three .btn {
+          padding: 0 6px;
+          font-size: 13px;
+        }
       }
       @media (max-height: 520px) {
         /* landscape phone: stages in a row, skip the long explanations */
         #overlay .stages {
           grid-template-columns: repeat(4, 1fr);
         }
-        #overlay .how {
+        #overlay .how,
+        #overlay .how-h {
           display: none;
         }
         #overlay .cards {
