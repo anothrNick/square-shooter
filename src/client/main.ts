@@ -46,8 +46,8 @@ const store = {
   },
 };
 let autoFire = store.get('autoFire') !== '0';
-/** 'manual' twin-stick / mouse aim, or 'auto' (one-handed: the squad aims for you) */
-let aimMode: 'manual' | 'auto' = store.get('aimMode') === 'auto' ? 'auto' : 'manual';
+/** 'auto' (the default: the squad aims for you, one-handed on touch) or 'manual' twin-stick / mouse aim */
+let aimMode: 'manual' | 'auto' = store.get('aimMode') === 'manual' ? 'manual' : 'auto';
 input.aimMode = aimMode;
 
 // --- fullscreen (Android / desktop; iPhone Safari doesn't allow it for pages: Add to Home Screen instead)

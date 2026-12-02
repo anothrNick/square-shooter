@@ -206,7 +206,7 @@ export class Overlay {
       </div>
       <h3 class="section">Controls</h3>
       <div class="keys keys-only">
-        <span><kbd>WASD</kbd> Move</span><span><kbd>Mouse</kbd> Aim</span><span><kbd>Space</kbd> Roll</span><span><kbd>Shift</kbd> Sprint</span>
+        <span><kbd>WASD</kbd> Move</span>${set.aim === 'auto' ? '<span><kbd>Auto</kbd> Aim (switch below)</span>' : '<span><kbd>Mouse</kbd> Aim</span>'}<span><kbd>Space</kbd> Roll</span><span><kbd>Shift</kbd> Sprint</span>
         <span><kbd>F</kbd> Auto-fire</span><span><kbd>R</kbd> Reload</span><span><kbd>Esc</kbd> Pause</span>
       </div>
       <div class="keys touch-only">${touch}</div>
