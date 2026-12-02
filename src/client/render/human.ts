@@ -13,8 +13,10 @@ import { DODGE_TIME, gunMount, isMelee } from '../../shared/world';
  */
 
 /**
- * Mid dodge roll: a full forward tumble when rolling sideways, a squash-and-hop when rolling
- * up/down the screen (a tumble there would read as a cartwheel). The shadow stays on the ground.
+ * Mid dodge roll. Sideways: tuck into a ball and tumble through a full turn. Up/down the screen
+ * (toward/away from the camera): a forward somersault, the tucked body flipping end over end so
+ * it's upside-down at the midpoint (a plain rotation there would read as a cartwheel). The shadow
+ * stays on the ground.
  */
 function drawRolling(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
   const t = 1 - h.dodgeTime / DODGE_TIME; // 0 → 1 through the roll
@@ -33,8 +35,12 @@ function drawRolling(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
     ctx.rotate((h.dodgeX > 0 ? 1 : -1) * t * Math.PI * 2);
     ctx.scale(0.85 - 0.15 * arc, 1 - 0.5 * arc);
   } else {
-    ctx.translate(cx, cy - arc * 7); // a little hop
-    ctx.scale(1, 1 - 0.38 * arc);
+    // flip over the horizontal axis: 1 → edge-on → upside-down → edge-on → 1, tucked throughout,
+    // drifting a little along the roll (down the screen when rolling toward the camera)
+    const flip = Math.cos(t * Math.PI * 2);
+    const thick = Math.sign(flip || 1) * Math.max(0.22, Math.abs(flip)); // never vanishes edge-on
+    ctx.translate(cx, cy + 10 + arc * 3 + Math.sign(h.dodgeY) * arc * 4);
+    ctx.scale(0.88 - 0.1 * arc, thick * (1 - 0.4 * arc));
   }
   ctx.translate(-cx, -cy);
   drawHuman(ctx, { ...h, sprinting: true, moving: false }, { ...o, noShadow: true });

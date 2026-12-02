@@ -46,6 +46,25 @@ const store = {
   },
 };
 let autoFire = store.get('autoFire') !== '0';
+/** 'manual' twin-stick / mouse aim, or 'auto' (one-handed: the squad aims for you) */
+let aimMode: 'manual' | 'auto' = store.get('aimMode') === 'auto' ? 'auto' : 'manual';
+input.aimMode = aimMode;
+
+// --- fullscreen (Android / desktop; iPhone Safari doesn't allow it for pages: Add to Home Screen instead)
+type FsDoc = Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
+type FsEl = HTMLElement & { webkitRequestFullscreen?: () => void };
+const fsRoot = document.documentElement as FsEl;
+const fsSupported = !!(fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen);
+const isFullscreen = () => !!(document.fullscreenElement || (document as FsDoc).webkitFullscreenElement);
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+function toggleFullscreen() {
+  const d = document as FsDoc;
+  if (isFullscreen()) {
+    if (document.exitFullscreen) void document.exitFullscreen();
+    else d.webkitExitFullscreen?.();
+  } else if (fsRoot.requestFullscreen) void fsRoot.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  else fsRoot.webkitRequestFullscreen?.();
+}
 
 function newGame(area: number) {
   stage = area;
@@ -86,6 +105,19 @@ const overlay = new Overlay({
   audio: () => ({ music: audio.musicOn, sfx: audio.sfxOn }),
   toggleMusic: () => audio.setMusic(!audio.musicOn),
   toggleSfx: () => audio.setSfx(!audio.sfxOn),
+  settings: () => ({
+    aim: aimMode,
+    fullscreen: fsSupported ? (isFullscreen() ? 'on' : 'off') : 'unsupported',
+    touch: input.touchMode || window.matchMedia('(pointer: coarse)').matches,
+    standalone: isStandalone(),
+  }),
+  toggleAim: () => {
+    aimMode = aimMode === 'auto' ? 'manual' : 'auto';
+    input.aimMode = aimMode;
+    input.left = input.right = null;
+    store.set('aimMode', aimMode);
+  },
+  toggleFullscreen,
   resume: () => (paused = false),
   toTitle: () => {
     onTitle = true;
@@ -135,7 +167,7 @@ function updateCamera(w: World) {
 let autoTargetId = -1;
 let autoTargetCheck = 0;
 function autoTarget(w: World) {
-  if (!input.touchMode) return null;
+  if (!input.touchMode && aimMode !== 'auto') return null;
   if (--autoTargetCheck <= 0) {
     autoTargetCheck = 6;
     autoTargetId = -1;
@@ -390,6 +422,7 @@ function render() {
   drawBullets(w);
   effects.draw(ctx);
   drawCanopies(ctx, level, [me], view);
+  drawTargetBrackets(w); // on top of canopies, so you can see the target under a tree
   ctx.restore();
 
   drawOffscreenMarkers(humans);
@@ -412,7 +445,30 @@ function render() {
   viewW = fullW;
   viewH = fullH;
   ctx.restore();
-  if (!overlay.isOpen && !input.touchMode) drawCrosshair();
+  if (!overlay.isOpen && !input.touchMode && aimMode === 'manual') drawCrosshair();
+}
+
+/** Subtle corner brackets on the enemy auto-aim has picked (when you're not aiming by hand). */
+function drawTargetBrackets(w: World) {
+  const auto = aimMode === 'auto' || (input.touchMode && !input.right);
+  if (!auto || autoTargetId < 0) return;
+  const t = w.humans.find((h) => h.id === autoTargetId && h.alive);
+  if (!t) return;
+  const big = !!t.box;
+  const x0 = big ? t.x + 8 - 42 : t.x - 8;
+  const y0 = big ? t.y + 51 - 52 : t.y - 16;
+  const x1 = big ? t.x + 8 + 42 : t.x + 24;
+  const y1 = big ? t.y + 51 + 14 : t.y + 58;
+  const L = 6;
+  ctx.strokeStyle = 'rgba(255,255,255,.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (const [x, y, dx, dy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) {
+    ctx.moveTo(x + dx * L, y);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x, y + dy * L);
+  }
+  ctx.stroke();
 }
 
 /** The on-screen sticks (where your thumbs are) and the pause button. */
@@ -451,8 +507,13 @@ function drawTouchControls() {
     ctx.fill();
     if (!s && world && world.runTime < 12) text(label, ox, oy + STICK_R + 18, 12, 'center', 'rgba(255,255,255,.5)');
   };
-  stick(input.left, 'MOVE · push past the ring to sprint', 110, viewH - 120, true);
-  stick(input.right, 'AIM · tap to dodge-roll', viewW - 110, viewH - 120, false);
+  if (aimMode === 'auto') {
+    // one-handed: a single stick, wherever either thumb lands
+    stick(input.left, 'DRAG ANYWHERE TO MOVE · push past the ring to sprint · tap to roll', viewW / 2, viewH - 120, true);
+  } else {
+    stick(input.left, 'MOVE · push past the ring to sprint', 110, viewH - 120, true);
+    stick(input.right, 'AIM · tap to dodge-roll', viewW - 110, viewH - 120, false);
+  }
 
   // pause button, under the kill count
   const bx = viewW - 52;

@@ -16,6 +16,9 @@ export interface OverlayActions {
   resume(): void;
   toTitle(): void;
   audio(): { music: boolean; sfx: boolean };
+  settings(): { aim: 'manual' | 'auto'; fullscreen: 'on' | 'off' | 'unsupported'; touch: boolean; standalone: boolean };
+  toggleAim(): void;
+  toggleFullscreen(): void;
   toggleMusic(): void;
   toggleSfx(): void;
 }
@@ -130,6 +133,14 @@ export class Overlay {
         a.toggleMusic();
         this.key = '';
         return;
+      case 'aim':
+        a.toggleAim();
+        this.key = '';
+        return;
+      case 'fullscreen':
+        a.toggleFullscreen();
+        this.key = '';
+        return;
       case 'sfx':
         a.toggleSfx();
         this.key = '';
@@ -144,7 +155,8 @@ export class Overlay {
   /** Show the right overlay for the current state; re-renders only when something changed. */
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
-    const key = `${mode}|${this.selected}|${mode === 'pause' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.banishes + this.banishMode : ''}`;
+    const set = this.actions.settings();
+    const key = `${mode}|${this.selected}|${mode === 'pause' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
     this.mode = mode;
@@ -175,7 +187,12 @@ export class Overlay {
         <div>Grab <span class="hp">♥</span> hearts and <span class="ar">▼</span> shields. Elites drop chests.</div>
       </div>
       <div class="controls keys-only">WASD move · Space / right-click / Alt dodge roll · Shift sprint · mouse aim · F toggle auto-fire (on) · hold click to fire when it's off · R reload · Esc pause · M music · N sound</div>
-      <div class="controls touch-only">Left thumb: move (push past the ring to sprint) · Right thumb: aim, quick tap to dodge-roll · your squad fires automatically and auto-aims when you let go · ❚❚ to pause. Best in landscape.</div>
+      <div class="controls touch-only">${
+        this.actions.settings().aim === 'auto'
+          ? 'One-handed: drag anywhere to move (push past the ring to sprint), tap to dodge-roll · your squad aims and fires for you · ❚❚ to pause.'
+          : 'Left thumb: move (push past the ring to sprint) · Right thumb: aim, quick tap to dodge-roll · your squad fires automatically and auto-aims when you let go · ❚❚ to pause. Best in landscape.'
+      }</div>
+      ${this.settingsRow()}
       <button class="go" data-act="start">Start <kbd>Enter</kbd></button>
     </div>`;
     this.keys = {
@@ -228,6 +245,16 @@ export class Overlay {
     choices.forEach((_, i) => (this.keys[`Digit${i + 1}`] = () => this.run('choose', i)));
   }
 
+  /** Aim mode and fullscreen (title screen and pause menu). */
+  private settingsRow(): string {
+    const set = this.actions.settings();
+    const aim = `<button class="ghost" data-act="aim" title="Auto: one-handed play, the squad aims for you">Aim: ${set.aim === 'auto' ? 'Auto (one-handed)' : 'Manual'}</button>`;
+    let fs = '';
+    if (set.fullscreen !== 'unsupported') fs = `<button class="ghost" data-act="fullscreen">${set.fullscreen === 'on' ? 'Exit fullscreen' : 'Fullscreen'}</button>`;
+    else if (set.touch && !set.standalone) fs = '<span class="hint">For fullscreen: Share → Add to Home Screen</span>';
+    return `<div class="row settings">${aim}${fs}</div>`;
+  }
+
   private stats(world: World): string {
     return `<div class="stats"><div><b>${clock(world.runTime)}</b>survived</div><div><b>${world.kills}</b>kills</div></div>`;
   }
@@ -236,6 +263,7 @@ export class Overlay {
     this.root.innerHTML = `<div class="panel small">
       <h1>Paused</h1>${this.stats(world)}${buildHtml(me)}
       <div class="row"><button class="go" data-act="resume">Resume <kbd>Esc</kbd></button><button class="ghost" data-act="title">Quit to title</button></div>
+      ${this.settingsRow()}
       <div class="row">
         <button class="ghost" data-act="music">Music: ${this.actions.audio().music ? 'on' : 'off'} <kbd>M</kbd></button>
         <button class="ghost" data-act="sfx">Sound: ${this.actions.audio().sfx ? 'on' : 'off'} <kbd>N</kbd></button>

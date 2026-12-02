@@ -46,6 +46,12 @@ export class LocalInput {
   private pauseTapped = false;
   private dodgeQueued = false;
   private aimDir: Vec = { x: 1, y: 0 };
+  /**
+   * 'manual': twin-stick on touch, mouse aim on desktop.
+   * 'auto': one-handed: on touch any thumb anywhere is the move stick (tap to roll); the squad
+   * aims for you (nearest visible enemy, else the way you're moving). Desktop ignores the mouse.
+   */
+  aimMode: 'manual' | 'auto' = 'manual';
 
   constructor(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
@@ -92,7 +98,9 @@ export class LocalInput {
             continue;
           }
           const stick = { id: t.identifier, ox: x, oy: y, x, y, t0: performance.now(), maxMove: 0 };
-          if (x < window.innerWidth / 2 && !this.left) this.left = stick;
+          if (this.aimMode === 'auto') {
+            if (!this.left) this.left = stick; // one stick, wherever your thumb lands
+          } else if (x < window.innerWidth / 2 && !this.left) this.left = stick;
           else if (!this.right) this.right = stick;
         }
       },
@@ -123,7 +131,11 @@ export class LocalInput {
     );
     const end = (e: TouchEvent) => {
       for (const t of Array.from(e.changedTouches)) {
-        if (this.left?.id === t.identifier) this.left = null;
+        if (this.left?.id === t.identifier) {
+          // one-handed mode: a quick tap (no drag) on the move stick is the dodge roll
+          if (this.aimMode === 'auto' && performance.now() - this.left.t0 < TAP_MS && this.left.maxMove < TAP_PX) this.dodgeQueued = true;
+          this.left = null;
+        }
         if (this.right?.id === t.identifier) {
           // a quick tap with the right thumb (no drag) is a dodge roll
           if (performance.now() - this.right.t0 < TAP_MS && this.right.maxMove < TAP_PX) this.dodgeQueued = true;
@@ -162,9 +174,23 @@ export class LocalInput {
    * @param zoom     screen px per world px
    * @param autoFire keyboard/mouse auto-fire setting (touch always auto-fires)
    * @param from     your gun pivot in world px (touch aims relative to it)
-   * @param autoTarget where to aim when the touch aim stick isn't held (nearest visible enemy)
+   * @param autoTarget where to aim when not aiming by hand (nearest visible enemy)
    */
   sample(camera: Vec, zoom: number, autoFire: boolean, from: Vec, autoTarget: Vec | null): InputState {
+    const auto = this.aimMode === 'auto';
+    /** auto aim: the target, else keep facing the way you last moved */
+    const autoAim = (mx: number, my: number): Vec => {
+      if (autoTarget) {
+        const dx = autoTarget.x - from.x;
+        const dy = autoTarget.y - from.y;
+        const d = Math.hypot(dx, dy) || 1;
+        this.aimDir = { x: dx / d, y: dy / d };
+        return autoTarget;
+      }
+      const ml = Math.hypot(mx, my);
+      if (ml > 0.2) this.aimDir = { x: mx / ml, y: my / ml };
+      return { x: from.x + this.aimDir.x * AIM_REACH, y: from.y + this.aimDir.y * AIM_REACH };
+    };
     if (this.touchMode) {
       let moveX = 0;
       let moveY = 0;
@@ -179,8 +205,9 @@ export class LocalInput {
         }
       }
       let aim: Vec;
-      const r = this.right ? LocalInput.stickVector(this.right) : null;
-      if (r && r.amount > 0.18) {
+      const r = this.right && !auto ? LocalInput.stickVector(this.right) : null;
+      if (auto) aim = autoAim(moveX, moveY);
+      else if (r && r.amount > 0.18) {
         this.aimDir = { x: r.x, y: r.y };
         aim = { x: from.x + r.x * AIM_REACH, y: from.y + r.y * AIM_REACH };
       } else if (autoTarget) {
@@ -193,11 +220,14 @@ export class LocalInput {
       return { moveX, moveY, aimX: aim.x, aimY: aim.y, fire: true, reload: false, sprint, dodge: this.takeDodge() };
     }
     const k = (...codes: string[]) => codes.some((c) => this.keys.has(c));
+    const moveX = (k('KeyD', 'ArrowRight') ? 1 : 0) - (k('KeyA', 'ArrowLeft') ? 1 : 0);
+    const moveY = (k('KeyS', 'ArrowDown') ? 1 : 0) - (k('KeyW', 'ArrowUp') ? 1 : 0);
+    const aim = auto ? autoAim(moveX, moveY) : { x: this.mouseScreen.x / zoom + camera.x, y: this.mouseScreen.y / zoom + camera.y };
     return {
-      moveX: (k('KeyD', 'ArrowRight') ? 1 : 0) - (k('KeyA', 'ArrowLeft') ? 1 : 0),
-      moveY: (k('KeyS', 'ArrowDown') ? 1 : 0) - (k('KeyW', 'ArrowUp') ? 1 : 0),
-      aimX: this.mouseScreen.x / zoom + camera.x,
-      aimY: this.mouseScreen.y / zoom + camera.y,
+      moveX,
+      moveY,
+      aimX: aim.x,
+      aimY: aim.y,
       fire: autoFire || this.mouseDown,
       reload: this.consumePress('KeyR'),
       sprint: k('ShiftLeft', 'ShiftRight'),
