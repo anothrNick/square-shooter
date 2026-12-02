@@ -174,8 +174,8 @@ export class Overlay {
         <div><b>Every new gun is a new operator</b> who joins your squad and fires with you. Max out a gun while holding its partner passive and it can <b>evolve</b>.</div>
         <div>Grab <span class="hp">♥</span> hearts and <span class="ar">▼</span> shields. Elites drop chests.</div>
       </div>
-      <div class="controls keys-only">WASD move · Shift sprint (can't shoot while sprinting) · mouse aim · F toggle auto-fire (on) · hold click to fire when it's off · R reload · Esc pause · M music · N sound</div>
-      <div class="controls touch-only">Left thumb: move (push past the ring to sprint) · Right thumb: aim · your squad fires automatically and auto-aims when you let go · ❚❚ to pause. Best in landscape.</div>
+      <div class="controls keys-only">WASD move · Space / right-click / Alt dodge roll · Shift sprint · mouse aim · F toggle auto-fire (on) · hold click to fire when it's off · R reload · Esc pause · M music · N sound</div>
+      <div class="controls touch-only">Left thumb: move (push past the ring to sprint) · Right thumb: aim, quick tap to dodge-roll · your squad fires automatically and auto-aims when you let go · ❚❚ to pause. Best in landscape.</div>
       <button class="go" data-act="start">Start <kbd>Enter</kbd></button>
     </div>`;
     this.keys = {

@@ -3,7 +3,7 @@ import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { OPERATORS, type OperatorRole } from './operators';
 import { passiveLevel } from './progression';
 import type { Human, Operator, World } from './types';
-import { DT, foot, makeHuman, moveAxis, MOVE_SPEED, pivot, placeAtFoot, players, SPRINT_SPEED } from './world';
+import { DODGE_SPEED, DODGE_TIME, DT, foot, makeHuman, moveAxis, MOVE_SPEED, pivot, placeAtFoot, players, SPRINT_SPEED } from './world';
 
 /**
  * Formation slots behind the leader, in the leader's frame: x = forward along the direction of
@@ -141,6 +141,17 @@ export function stepSquad(w: World) {
     const behind = d > 90;
     let speed = d < 5 ? 0 : Math.min(d * (3 + k), ownerSpeed * (behind ? 1.35 : 1.1) + (behind ? 30 : 0));
     if (speed < 12) speed = 0;
+    // when you roll, the squad rolls too (each a beat apart)
+    const lag = (op.seed % 1) * 0.1;
+    if (owner.dodgeTime > 0 && owner.dodgeTime <= DODGE_TIME - lag && owner.dodgeTime > DODGE_TIME - lag - DT * 1.5 && op.dodgeTime <= 0) {
+      op.dodgeTime = DODGE_TIME;
+      op.dodgeX = owner.dodgeX;
+      op.dodgeY = owner.dodgeY;
+    }
+    if (op.dodgeTime > 0) {
+      op.dodgeTime = Math.max(0, op.dodgeTime - DT);
+      speed = Math.max(speed, Math.min(MOVE_SPEED * DODGE_SPEED * 0.9, d * 8)); // quick, without overshooting the slot
+    }
     op.sprinting = speed > 0 && (owner.sprinting || behind);
     moveAxis(w, op, (dx / dl) * speed * DT, 0);
     moveAxis(w, op, 0, (dy / dl) * speed * DT);

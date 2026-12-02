@@ -239,6 +239,7 @@ function frame(now: number) {
   const elapsed = Math.min(0.25, (now - last) / 1000); // clamp after tab switches
   last = now;
 
+  if (!world || onTitle) input.takeDodge();
   // M / N toggle music / sound anywhere (checked before the sim loop, which clears key presses)
   if (input.consumePress('KeyM')) audio.setMusic(!audio.musicOn);
   if (input.consumePress('KeyN')) audio.setSfx(!audio.sfxOn);
@@ -268,6 +269,7 @@ function frame(now: number) {
       }
     }
     const live = !paused && world.phase === 'playing';
+    if (!live) input.takeDodge(); // a Space press in a menu shouldn't roll you on resume
     if (live) {
       for (const h of world.humans) if (h.kind === 'tank' && h.alive && h.hp < h.maxHp * 0.5 && Math.random() < elapsed * 8) effects.smoke(h.x + 8, h.y + 20);
       kickUpDust(world, elapsed);
@@ -311,7 +313,13 @@ function medicPulse(w: World, dt: number) {
 function kickUpDust(w: World, dt: number) {
   const color = DUST[w.level.biome] ?? DUST.meadow;
   for (const h of [...w.humans, ...w.squad]) {
-    if (!h.alive || !h.sprinting) continue;
+    if (!h.alive) continue;
+    if (h.dodgeTime > 0) {
+      // a roll kicks up a puff with every frame
+      if (Math.random() < dt * 40) effects.dust(h.x + 8 - h.dodgeX * 6, h.y + 53, color);
+      continue;
+    }
+    if (!h.sprinting) continue;
     if (Math.random() < dt * 14) effects.dust(h.x + 8 - Math.sign(h.input.moveX) * 6, h.y + 53, color);
   }
 }
@@ -444,7 +452,7 @@ function drawTouchControls() {
     if (!s && world && world.runTime < 12) text(label, ox, oy + STICK_R + 18, 12, 'center', 'rgba(255,255,255,.5)');
   };
   stick(input.left, 'MOVE · push past the ring to sprint', 110, viewH - 120, true);
-  stick(input.right, 'AIM (auto-aims when you let go)', viewW - 110, viewH - 120, false);
+  stick(input.right, 'AIM · tap to dodge-roll', viewW - 110, viewH - 120, false);
 
   // pause button, under the kill count
   const bx = viewW - 52;

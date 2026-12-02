@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newBrain } from '../src/shared/ai';
-import { ENEMIES, spawnEnemy } from '../src/shared/director';
+import { ENEMIES, spawnEnemy, SQUAD_AGILITY, SQUAD_EVERY } from '../src/shared/director';
 import { BIOME_ORDER, emptyLevel, generateLevel, OBSTACLE_PROPS, type Level, type ObstacleKind } from '../src/shared/level';
 import { rectsOverlap } from '../src/shared/math';
 import { buildNav, findPath, isWalkable } from '../src/shared/nav';
@@ -190,12 +190,17 @@ describe('tactics', () => {
   }
 
   it('settles in behind low cover and shoots over it, where your shots mostly cannot reach', () => {
-    const { w, p, e, modes, shots } = duel([['sandbags', 600, 470, 14, 70]], 12);
+    // over the last few seconds, count the moments it's holding there with a shot while you have none
+    let advantage = 0;
+    const { e, modes, shots } = duel([['sandbags', 600, 470, 14, 70]], 12, (w, p, i) => {
+      const en = w.humans.find((h) => h.team === 'enemy');
+      if (i < 60 * 8 || !en) return;
+      if (en.brain!.mode === 'hold' && hasLineOfSight(w, en, p) && !hasLineOfSight(w, p, en)) advantage++;
+    });
     expect(modes.has('hold')).toBe(true);
     expect(shots).toBeGreaterThan(1);
     expect(foot(e).x).toBeGreaterThan(614); // on the far side of the sandbags
-    expect(hasLineOfSight(w, e, p)).toBe(true);
-    expect(hasLineOfSight(w, p, e)).toBe(false);
+    expect(advantage).toBeGreaterThan(60); // more than a second of the last four
   });
 
   it('hides behind tall cover and peeks out to shoot', () => {
@@ -260,5 +265,44 @@ describe('sprinting enemies', () => {
       rushed = (e.brain!.mode as string) === 'rush' && e.sprinting;
     }
     expect(rushed).toBe(true);
+  });
+});
+
+describe('rolling enemies', () => {
+  function underFire(kind: 'scout' | 'grunt') {
+    const w = createWorld(6, levelWith());
+    w.spawning = false;
+    const p = spawnHuman(w, { team: 'player', name: 'P', x: 0, y: 0, guns: ['rifle'] });
+    placeAtFoot(p, { x: 300, y: 500 });
+    p.hp = p.maxHp = 1e9;
+    const def = ENEMIES.find((e) => e.id === kind)!;
+    const e = spawnEnemy(w, def, { x: 650, y: 500 });
+    e.hp = e.maxHp = 1e6;
+    let rolls = 0;
+    for (let i = 0; i < 60 * 6; i++) {
+      const t = pivot(e);
+      p.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
+      step(w);
+      if (w.events.some((ev) => ev.type === 'dodge' && ev.id === e.id)) rolls++;
+    }
+    return rolls;
+  }
+
+  it('agile types roll out of incoming fire; grunts never do', () => {
+    expect(underFire('scout')).toBeGreaterThan(0);
+    expect(underFire('grunt')).toBe(0);
+  });
+
+  it('enemies who arrive in a squad are trained to roll, whatever their type', () => {
+    const w = createWorld(8, undefined, 0);
+    const p = spawnHuman(w, { team: 'player', name: 'P', x: 0, y: 0, guns: ['pistol'] });
+    placeAtFoot(p, w.level.playerSpawn);
+    p.hp = p.maxHp = 1e9;
+    w.runTime = SQUAD_EVERY - 0.5;
+    const before = new Set(w.humans.map((h) => h.id));
+    for (let i = 0; i < 60; i++) step(w);
+    const squad = w.humans.filter((h) => h.team === 'enemy' && !before.has(h.id) && w.runTime > SQUAD_EVERY);
+    expect(squad.length).toBeGreaterThan(0);
+    expect(squad.some((h) => h.brain!.agility >= SQUAD_AGILITY)).toBe(true);
   });
 });

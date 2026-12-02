@@ -1,7 +1,7 @@
 import { GUNS, type GunDef, type GunId } from '../../shared/guns';
 import type { Vec } from '../../shared/math';
 import type { Facing, Human } from '../../shared/types';
-import { gunMount, isMelee } from '../../shared/world';
+import { DODGE_TIME, gunMount, isMelee } from '../../shared/world';
 
 /**
  * The rectangle people, now with joints. Everything is still flat-colored blocks, but limbs are
@@ -12,7 +12,38 @@ import { gunMount, isMelee } from '../../shared/world';
  * y + 53. Torso parts are authored facing right ("local x") and mirrored when facing left.
  */
 
+/**
+ * Mid dodge roll: a full forward tumble when rolling sideways, a squash-and-hop when rolling
+ * up/down the screen (a tumble there would read as a cartwheel). The shadow stays on the ground.
+ */
+function drawRolling(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
+  const t = 1 - h.dodgeTime / DODGE_TIME; // 0 → 1 through the roll
+  const cx = h.x + 8;
+  const cy = h.y + 26; // roughly the body's middle
+  ctx.fillStyle = 'rgba(0,0,0,.16)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h.y + 53, 13, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  const sideways = Math.abs(h.dodgeX) > 0.4;
+  const arc = Math.sin(t * Math.PI);
+  if (sideways) {
+    // tuck into a ball (squashed in the body's own frame) and tumble through a full turn
+    ctx.translate(cx, cy + 10 + arc * 4);
+    ctx.rotate((h.dodgeX > 0 ? 1 : -1) * t * Math.PI * 2);
+    ctx.scale(0.85 - 0.15 * arc, 1 - 0.5 * arc);
+  } else {
+    ctx.translate(cx, cy - arc * 7); // a little hop
+    ctx.scale(1, 1 - 0.38 * arc);
+  }
+  ctx.translate(-cx, -cy);
+  drawHuman(ctx, { ...h, sprinting: true, moving: false }, { ...o, noShadow: true });
+  ctx.restore();
+}
+
 export interface DrawOpts {
+  /** skip the ground shadow (the roll draws its own, untransformed) */
+  noShadow?: boolean;
   /** 0..1 white hit flash */
   flash: number;
   /** 0..1 recoil kick, right after a shot */
@@ -262,6 +293,7 @@ const UPPER_ARM = 8;
 const FOREARM = 9;
 
 export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
+  if (h.dodgeTime > 0 && !o.noShadow) return drawRolling(ctx, h, o);
   const side = h.facing[0] === 'l' ? -1 : 1;
   const back = h.facing[1] === 'b';
   const w = o.flash;
@@ -332,10 +364,12 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
   };
 
   // shadow
-  ctx.fillStyle = 'rgba(0,0,0,.16)';
-  ctx.beginPath();
-  ctx.ellipse(cx, ground, 12, 4, 0, 0, Math.PI * 2);
-  ctx.fill();
+  if (!o.noShadow) {
+    ctx.fillStyle = 'rgba(0,0,0,.16)';
+    ctx.beginPath();
+    ctx.ellipse(cx, ground, 12, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // elite ring
   if (h.elite) {

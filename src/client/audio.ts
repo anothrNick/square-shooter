@@ -408,6 +408,11 @@ export class GameAudio {
           [67, 72, 76, 79, 84, 88].forEach((n, i) => this.tone(midi(n), t + i * 0.07, 0.5, { type: 'triangle', vol: 0.2 }));
           this.noise(t + 0.4, 0.6, { vol: 0.08, type: 'highpass', freq: 6000 });
           break;
+        case 'dodge': {
+          if (e.id !== meId || !this.gate('dodge', 0.1)) break;
+          this.noise(t, 0.22, { vol: 0.12, type: 'bandpass', freq: 500, freqTo: 2200, q: 1.2, attack: 0.03 });
+          break;
+        }
         case 'operator': {
           if (e.ownerId !== meId) break;
           // radio click, then a two-tone chirp

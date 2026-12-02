@@ -23,6 +23,8 @@ export interface InputState {
   reload: boolean;
   /** run faster, can't shoot (uses stamina) */
   sprint: boolean;
+  /** start a dodge roll this tick (edge-triggered) */
+  dodge: boolean;
 }
 
 export const emptyInput = (): InputState => ({
@@ -33,6 +35,7 @@ export const emptyInput = (): InputState => ({
   fire: false,
   reload: false,
   sprint: false,
+  dodge: false,
 });
 
 export interface GunState {
@@ -94,6 +97,9 @@ export interface Brain {
   unstuck: number;
   unstuckX: number;
   unstuckY: number;
+  /** how readily it dodge-rolls (from its role; squads are trained), and when it next looks for a reason */
+  agility: number;
+  dodgeCheck: number;
 }
 
 /** Level, XP and passive items of a player. */
@@ -158,6 +164,11 @@ export interface Human {
   staminaDelay: number;
   /** sprinting this tick (renderer + AI read it) */
   sprinting: boolean;
+  /** seconds left of a dodge roll (0 = not rolling), its direction, and the cooldown before the next */
+  dodgeTime: number;
+  dodgeX: number;
+  dodgeY: number;
+  dodgeCooldown: number;
   guns: GunState[];
   /** a bigger body than a person (tanks): footprint for movement, and ground area bullets hit */
   box: { fw: number; fh: number; hw: number; hh: number } | null;
@@ -253,6 +264,7 @@ export type GameEvent =
   | { type: 'squad'; x: number; y: number }
   | { type: 'operator'; ownerId: number; id: number; role: OperatorRole }
   | { type: 'assault' }
+  | { type: 'dodge'; id: number; x: number; y: number }
   | { type: 'tank'; x: number; y: number }
   | { type: 'area'; area: number; name: string; biome: BiomeId };
 

@@ -29,6 +29,17 @@ export const STAMINA_REGEN = 24;
 export const STAMINA_DELAY = 0.5;
 /** after running dry, stamina must refill to this before you can sprint again */
 export const STAMINA_RECOVER = 30;
+/** Dodge roll: a quick burst of movement that bullets, blasts and bites pass through. */
+export const DODGE_TIME = 0.32;
+/** invulnerable for this much of the roll (from its start) */
+export const DODGE_IFRAMES = 0.26;
+/** × MOVE_SPEED during the roll (≈110px total) */
+export const DODGE_SPEED = 2.65;
+export const DODGE_COST = 25;
+/** after a roll ends, before the next can start */
+export const DODGE_COOLDOWN = 0.45;
+/** mid-roll and still inside the invulnerable window */
+export const dodging = (h: Human) => h.dodgeTime > DODGE_TIME - DODGE_IFRAMES;
 
 /**
  * Bullets fly at chest height. The sim tracks them on the ground plane (so they collide with
@@ -223,6 +234,10 @@ export function makeHuman(w: World, opts: SpawnOpts): Human {
     winded: false,
     staminaDelay: 0,
     sprinting: false,
+    dodgeTime: 0,
+    dodgeX: 0,
+    dodgeY: 0,
+    dodgeCooldown: 0,
     xpValue: opts.xpValue ?? 0,
     kx: 0,
     ky: 0,
@@ -328,8 +343,31 @@ function stepHuman(w: World, h: Human, inp: InputState) {
     mx /= ml;
     my /= ml;
   }
+  // dodge roll: costs stamina, short cooldown; rolls where you're moving (or toward your aim if standing)
+  if (h.dodgeCooldown > 0) h.dodgeCooldown -= DT;
+  if (inp.dodge && h.dodgeTime <= 0 && h.dodgeCooldown <= 0 && h.stamina >= DODGE_COST * 0.8 && !h.box && !h.ghost) {
+    let dx = mx;
+    let dy = my;
+    if (ml < 0.1) {
+      const p0 = pivot(h);
+      dx = inp.aimX - p0.x;
+      dy = inp.aimY - p0.y;
+    }
+    const dl = Math.hypot(dx, dy) || 1;
+    h.dodgeX = dx / dl;
+    h.dodgeY = dy / dl;
+    h.dodgeTime = DODGE_TIME;
+    h.dodgeCooldown = DODGE_TIME + DODGE_COOLDOWN;
+    h.stamina = Math.max(0, h.stamina - DODGE_COST);
+    h.staminaDelay = STAMINA_DELAY;
+    const f = foot(h);
+    w.events.push({ type: 'dodge', id: h.id, x: f.x, y: f.y });
+  }
+  const rolling = h.dodgeTime > 0;
+  if (rolling) h.dodgeTime = Math.max(0, h.dodgeTime - DT);
+
   // sprint: faster, burns stamina, no shooting
-  h.sprinting = inp.sprint && ml > 0.1 && !h.winded && h.stamina > 0 && !h.ghost;
+  h.sprinting = !rolling && inp.sprint && ml > 0.1 && !h.winded && h.stamina > 0 && !h.ghost;
   if (h.sprinting) {
     h.stamina -= STAMINA_DRAIN * DT;
     h.staminaDelay = STAMINA_DELAY;
@@ -338,17 +376,23 @@ function stepHuman(w: World, h: Human, inp: InputState) {
       h.winded = true;
     }
   } else if (h.staminaDelay > 0) h.staminaDelay -= DT;
-  else {
+  else if (!rolling) {
     h.stamina = Math.min(STAMINA_MAX, h.stamina + STAMINA_REGEN * DT);
     if (h.winded && h.stamina >= STAMINA_RECOVER) h.winded = false;
   }
   const speed = MOVE_SPEED * h.speed * (1 + 0.08 * passiveLevel(h, 'swiftness')) * (h.sprinting ? SPRINT_SPEED : 1);
-  moveAxis(w, h, (mx * speed + h.kx) * DT, 0);
-  moveAxis(w, h, 0, (my * speed + h.ky) * DT);
+  if (rolling) {
+    const rs = MOVE_SPEED * DODGE_SPEED * (1 + 0.08 * passiveLevel(h, 'swiftness'));
+    moveAxis(w, h, h.dodgeX * rs * DT, 0);
+    moveAxis(w, h, 0, h.dodgeY * rs * DT);
+  } else {
+    moveAxis(w, h, (mx * speed + h.kx) * DT, 0);
+    moveAxis(w, h, 0, (my * speed + h.ky) * DT);
+  }
   const decay = Math.pow(0.0005, DT); // knockback fades in a fraction of a second
   h.kx *= decay;
   h.ky *= decay;
-  h.moving = ml > 0.01;
+  h.moving = rolling || ml > 0.01;
   h.animTime = h.moving ? h.animTime + DT * (h.sprinting ? 1.45 : 1) : 0; // quicker steps when sprinting
   if (h.touchCooldown > 0) h.touchCooldown -= DT;
 
@@ -371,7 +415,7 @@ function stepHuman(w: World, h: Human, inp: InputState) {
       }
     }
     if (inp.reload && g.reloadTimer <= 0 && g.ammo < def.clip && !def.noReload) g.reloadTimer = def.reloadTime;
-    if (inp.fire && !h.sprinting && g.cooldown <= 0 && g.reloadTimer <= 0) {
+    if (inp.fire && !h.sprinting && !rolling && g.cooldown <= 0 && g.reloadTimer <= 0) {
       if (g.ammo > 0 || def.noReload) fire(w, h, i);
       else g.reloadTimer = def.reloadTime;
     }
@@ -465,7 +509,7 @@ function contactDamage(w: World) {
   for (const p of players(w)) {
     const hb = hitbox(p);
     for (const e of w.humanGrid.query(hb)) {
-      if (e.team === p.team || !e.alive || e.touchDamage <= 0 || e.touchCooldown > 0) continue;
+      if (e.team === p.team || !e.alive || e.touchDamage <= 0 || e.touchCooldown > 0 || dodging(p)) continue;
       if (!rectsOverlap(hitbox(e), hb)) continue;
       e.touchCooldown = 0.75;
       const f = foot(p);
@@ -571,7 +615,7 @@ function stepBullets(w: World) {
     // everyone this tick's path crosses before the wall, nearest first
     const hits: { h: Human; t: number }[] = [];
     for (const h of w.humanGrid.query(segBox(b.x, b.y, nx, ny))) {
-      if (!h.alive || h.team === b.team || b.hits.includes(h.id)) continue;
+      if (!h.alive || h.team === b.team || b.hits.includes(h.id) || dodging(h)) continue; // rounds pass through a roll
       const t = segmentRectHit(b.x, b.y, nx, ny, hitbox(h));
       if (t >= 0 && t < wallT) hits.push({ h, t });
     }
@@ -620,7 +664,7 @@ function explode(w: World, x: number, y: number, b: Bullet) {
   const r = b.blast;
   const area = { x: x - r, y: y - r - 30, w: r * 2, h: r * 2 + 30 };
   for (const h of w.humanGrid.query(area)) {
-    if (!h.alive || h.team === b.team) continue;
+    if (!h.alive || h.team === b.team || dodging(h)) continue;
     const f = foot(h);
     const cx = f.x;
     const cy = f.y - 12;
@@ -662,6 +706,7 @@ const luckOfPlayers = (w: World) => Math.max(0, ...players(w).map((p) => passive
  */
 export function damage(w: World, h: Human, amount: number, ownerId: number, x: number, y: number, knock: Vec | null = null, trueDamage = false) {
   if (!h.alive) return;
+  if (dodging(h)) return;
   if (h.brain) h.brain.hurt = 0.6;
   if (h.invulnerable) {
     w.events.push({ type: 'hit', targetId: h.id, ownerId, x, y, damage: 0 });

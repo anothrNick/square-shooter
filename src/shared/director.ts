@@ -14,6 +14,8 @@ import { DT, foot, footbox, placeAtFoot, players, spawnHuman } from './world';
 export const RUN_LENGTH = 15 * 60;
 export const ELITE_EVERY = 180;
 export const SQUAD_EVERY = 150;
+/** minimum dodge-roll eagerness for enemies who arrive as part of a squad */
+export const SQUAD_AGILITY = 0.55;
 /** first tank at 6:00, then one every TANK_EVERY seconds (every TANK_EVERY_ASSAULT during the final assault) */
 export const TANK_FROM = 360;
 export const TANK_EVERY = 150;
@@ -42,6 +44,8 @@ export interface EnemyRole {
   fireRate: number;
   /** seconds of visible aiming before each shot (marksmen) */
   charge: number;
+  /** 0 = never dodge-rolls, 1 = rolls whenever it sees a reason to */
+  dodge: number;
 }
 
 export interface EnemyDef {
@@ -74,6 +78,7 @@ const role = (r: Partial<EnemyRole>): EnemyRole => ({
   wobble: 1,
   fireRate: 1,
   charge: 0,
+  dodge: 0,
   ...r,
 });
 
@@ -84,15 +89,15 @@ export const ENEMIES: EnemyDef[] = [
   },
   {
     id: 'scout', name: 'Scout', hp: 32, speed: 0.85, xp: 4, gun: 'smg', shirt: '#8a6d2c', pants: '#3a2f1a', knockResist: 0, from: 2.5, weight: 5,
-    role: role({ minD: 150, maxD: 320, aggression: 0.5, flank: 1, peek: [0.8, 1.5], hide: [0.6, 1.4], burst: [0.3, 0.6], wobble: 1.3, fireRate: 1.1 }),
+    role: role({ minD: 150, maxD: 320, aggression: 0.5, flank: 1, peek: [0.8, 1.5], hide: [0.6, 1.4], burst: [0.3, 0.6], wobble: 1.3, fireRate: 1.1, dodge: 0.9 }),
   },
   {
     id: 'shotgunner', name: 'Shotgunner', hp: 70, speed: 0.72, xp: 5, gun: 'shotgun', shirt: '#7a2e2e', pants: '#2a1414', knockResist: 0.2, from: 3, weight: 4,
-    role: role({ minD: 50, maxD: 170, aggression: 0.9, flank: 0.5, peek: [0.8, 1.4], hide: [0.4, 1], wobble: 0.8, fireRate: 1.4 }),
+    role: role({ minD: 50, maxD: 170, aggression: 0.9, flank: 0.5, peek: [0.8, 1.4], hide: [0.4, 1], wobble: 0.8, fireRate: 1.4, dodge: 0.6 }),
   },
   {
     id: 'marksman', name: 'Marksman', hp: 50, speed: 0.55, xp: 7, gun: 'rifle', shirt: '#2f5a3a', pants: '#1a2a1e', knockResist: 0.2, from: 5, weight: 2.5,
-    role: role({ minD: 380, maxD: 600, aggression: 0, flank: 0.4, peek: [1.6, 2.6], hide: [1.5, 3], wobble: 0.3, fireRate: 0.8, charge: 0.9 }),
+    role: role({ minD: 380, maxD: 600, aggression: 0, flank: 0.4, peek: [1.6, 2.6], hide: [1.5, 3], wobble: 0.3, fireRate: 0.8, charge: 0.9, dodge: 0.25 }),
   },
   {
     id: 'heavy', name: 'Heavy', hp: 160, speed: 0.45, xp: 9, gun: 'smg', shirt: '#4a5a6e', pants: '#22272e', knockResist: 0.6, from: 7, weight: 2.5,
@@ -100,16 +105,16 @@ export const ENEMIES: EnemyDef[] = [
   },
   {
     id: 'grenadier', name: 'Grenadier', hp: 60, speed: 0.55, xp: 8, gun: 'launcher', shirt: '#5a2e7a', pants: '#1e1426', knockResist: 0.2, from: 9, weight: 2,
-    role: role({ minD: 260, maxD: 460, aggression: 0.2, peek: [1, 1.6], hide: [1.5, 2.5], wobble: 0.8, fireRate: 0.9 }),
+    role: role({ minD: 260, maxD: 460, aggression: 0.2, peek: [1, 1.6], hide: [1.5, 2.5], wobble: 0.8, fireRate: 0.9, dodge: 0.2 }),
   },
   {
     id: 'pyro', name: 'Pyro', hp: 90, speed: 0.8, xp: 7, gun: 'flamer', shirt: '#b5541c', pants: '#2a1a10', knockResist: 0.3, from: 11, weight: 2.5,
-    role: role({ minD: 30, maxD: 130, aggression: 1, flank: 0.6, peek: [1.2, 2], hide: [0.3, 0.8], burst: [0.8, 1.5], wobble: 0.6, fireRate: 2 }),
+    role: role({ minD: 30, maxD: 130, aggression: 1, flank: 0.6, peek: [1.2, 2], hide: [0.3, 0.8], burst: [0.8, 1.5], wobble: 0.6, fireRate: 2, dodge: 0.5 }),
   },
 ];
 export const ELITE: EnemyDef = {
   id: 'commander', name: 'Commander', hp: 700, speed: 0.55, xp: 50, gun: 'rifle', shirt: '#c9a227', pants: '#3a2f0a', knockResist: 0.9, from: 0, weight: 0,
-  role: role({ minD: 250, maxD: 450, aggression: 0.3, flank: 0.2, peek: [1.5, 2.5], hide: [1, 2], wobble: 0.5, fireRate: 1, charge: 0.5 }),
+  role: role({ minD: 250, maxD: 450, aggression: 0.3, flank: 0.2, peek: [1.5, 2.5], hide: [1, 2], wobble: 0.5, fireRate: 1, charge: 0.5, dodge: 0.6 }),
 };
 export const ENEMY_BY_ID: Record<string, EnemyDef> = Object.fromEntries([...ENEMIES, ELITE].map((e) => [e.id, e]));
 export const DEFAULT_ROLE = ENEMIES[0].role;
@@ -267,7 +272,9 @@ function squad(w: World, p: Human, m: number) {
     const at = spawnSpotNear(w, c, 640, 760, angle);
     if (!at) continue;
     first ??= at;
-    spawnEnemy(w, pickEnemy(w, m), at, m);
+    const e = spawnEnemy(w, pickEnemy(w, m), at, m);
+    // squads are trained: everyone in one can dodge-roll, whatever their type
+    e.brain!.agility = Math.max(e.brain!.agility, SQUAD_AGILITY);
   }
   if (first) w.events.push({ type: 'squad', x: first.x, y: first.y });
 }

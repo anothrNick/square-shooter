@@ -3,7 +3,7 @@ import { GUNS } from '../src/shared/guns';
 import { emptyLevel } from '../src/shared/level';
 import { segmentRectHit } from '../src/shared/math';
 import { emptyInput } from '../src/shared/types';
-import { createWorld, DT, MOVE_SPEED, pivot, spawnHuman, SPRINT_SPEED, STAMINA_RECOVER, step } from '../src/shared/world';
+import { createWorld, DODGE_COST, DODGE_SPEED, DODGE_TIME, DT, MOVE_SPEED, pivot, spawnHuman, SPRINT_SPEED, STAMINA_MAX, STAMINA_RECOVER, step } from '../src/shared/world';
 
 function arena(guns: ('pistol' | 'shotgun' | 'rifle' | 'launcher')[] = ['pistol']) {
   const w = createWorld(42, emptyLevel());
@@ -139,6 +139,53 @@ describe('simulation', () => {
     for (let j = 0; j < 60 * 3; j++) step(w);
     expect(p.winded).toBe(false);
     expect(p.stamina).toBeGreaterThanOrEqual(STAMINA_RECOVER);
+  });
+
+  it('dodge roll: a fast burst that costs stamina, with a cooldown, and no shooting mid-roll', () => {
+    const { w, p } = arena();
+    const x0 = p.x;
+    p.input = { ...emptyInput(), moveX: 1, aimX: 900, aimY: 300, fire: true, dodge: true };
+    step(w);
+    expect(p.dodgeTime).toBeGreaterThan(0);
+    expect(p.stamina).toBe(STAMINA_MAX - DODGE_COST);
+    expect(w.events.some((e) => e.type === 'dodge')).toBe(true);
+    let shots = 0;
+    p.input = { ...p.input, dodge: false };
+    const rollTicks = Math.ceil(DODGE_TIME / DT);
+    for (let i = 1; i < rollTicks; i++) {
+      step(w);
+      shots += w.events.filter((e) => e.type === 'shot').length;
+    }
+    expect(shots).toBe(0);
+    expect(p.x - x0).toBeGreaterThan(MOVE_SPEED * DODGE_SPEED * DODGE_TIME * 0.85);
+    // pressing again right away does nothing (cooldown)
+    p.input = { ...p.input, dodge: true };
+    step(w);
+    expect(p.dodgeTime).toBe(0);
+  });
+
+  it('bullets pass through you mid-roll (and the same shot hits if you just walk)', () => {
+    const run = (roll: boolean) => {
+      const { w, p } = arena();
+      p.armor = 0;
+      const e = spawnHuman(w, { team: 'enemy', name: 'E', x: 100, y: 120, guns: ['rifle'] });
+      e.knockResist = 1;
+      // a round already in the air, about to arrive, while you move along its path
+      const t = pivot(p);
+      e.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
+      step(w);
+      e.input = { ...e.input, fire: false };
+      for (let i = 0; i < 8; i++) step(w);
+      p.input = { ...emptyInput(), moveY: 1, aimX: 900, aimY: 300, dodge: roll };
+      const hp0 = p.hp;
+      for (let i = 0; i < 12; i++) {
+        step(w);
+        p.input = { ...p.input, dodge: false };
+      }
+      return hp0 - p.hp;
+    };
+    expect(run(false)).toBeGreaterThan(0);
+    expect(run(true)).toBe(0);
   });
 
   it('is deterministic for a given seed', () => {

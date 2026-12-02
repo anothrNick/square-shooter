@@ -2,7 +2,7 @@ import { DEFAULT_ROLE, ENEMY_BY_ID, type EnemyRole } from './director';
 import { nextRandom, normalize, type Vec } from './math';
 import { findPath, flowTarget, isWalkable, lineWalkable } from './nav';
 import type { Brain, Human, World } from './types';
-import { BODY_WIDTH, chestAt, clearShot, exposure, foot, isMelee, pivot, statsFor } from './world';
+import { BODY_WIDTH, chestAt, clearShot, DODGE_COST, exposure, foot, isMelee, pivot, statsFor } from './world';
 
 export function newBrain(w: World, e: Human): Brain {
   return {
@@ -35,6 +35,8 @@ export function newBrain(w: World, e: Human): Brain {
     unstuck: 0,
     unstuckX: 0,
     unstuckY: 0,
+    agility: e.kind === 'tank' ? 0 : roleOf(e).dodge,
+    dodgeCheck: nextRandom(w.rng) * 0.2,
   };
 }
 
@@ -76,8 +78,9 @@ export function updateBrain(w: World, h: Human, dt: number) {
   b.lastY = h.y;
 
   think(w, h, dt);
+  maybeDodge(w, h, dt);
 
-  if (b.unstuck > 0) {
+  if (b.unstuck > 0 && !inp.dodge) {
     b.unstuck -= dt;
     inp.moveX = b.unstuckX;
     inp.moveY = b.unstuckY;
@@ -90,6 +93,7 @@ function think(w: World, h: Human, dt: number) {
   inp.fire = false;
   inp.reload = false;
   inp.sprint = false;
+  inp.dodge = false;
 
   // nearest living player
   let target: Human | null = null;
@@ -362,7 +366,11 @@ function pickSpot(w: World, h: Human, role: EnemyRole, target: Human): Vec {
     s += (1 - exp) * (30 + (b.hurt > 0 ? 20 : 0));
     const shoot = clearShot(w, chestAt(c), tf, true);
     if (shoot) s += 18;
-    if (shoot && exp <= 0.5) s += 10; // low cover: shoot over it while covered
+    if (shoot && exp <= 0.5) {
+      // low cover only really pays off when hugging it: then its own shots go over cleanly while
+      // yours mostly don't. Standing well back, the sandbags block both sides alike.
+      s += clearShot(w, chestAt(c), tf) ? 16 : 3;
+    }
     // hidden with no shot is only useful if it can lean out to fire
     if (!shoot) s += peekFrom(w, c, tf, b.strafeDir) ? 12 : -35;
     for (const o of others) {
@@ -494,4 +502,66 @@ function tankThink(w: World, h: Human, target: Human, dt: number) {
   const onTarget = Math.hypot(b.aimX - tp.x, b.aimY - tp.y - 14) < 40;
   const cannonReady = cannon.reloadTimer <= 0 && cannon.cooldown <= 0 && cannon.ammo > 0;
   inp.fire = burst || (onTarget && cannonReady);
+}
+
+/**
+ * Agile enemies dodge-roll like you do (same rules: invulnerable mid-roll, stamina, cooldown,
+ * no shooting). A few times a second they look for a reason:
+ * - one of your rounds is about to hit them (they roll out of its line),
+ * - they just got hit while out in the open (they roll on toward their cover, or sideways),
+ * - they're rushing you and have ground left to close (they roll in).
+ * The roll goes wherever `input.move` points, so this just sets the direction and presses dodge.
+ */
+function maybeDodge(w: World, h: Human, dt: number) {
+  const b = h.brain!;
+  const inp = h.input;
+  if (b.agility <= 0 || h.box || h.ghost || isMelee(h)) return;
+  if (h.dodgeTime > 0 || h.dodgeCooldown > 0 || h.stamina < DODGE_COST) return;
+  b.dodgeCheck -= dt;
+  if (b.dodgeCheck > 0) return;
+  b.dodgeCheck = 0.12 + nextRandom(w.rng) * 0.1;
+  const f = foot(h);
+  const cy = f.y - 2; // middle of the ground area bullets hit
+  const roll = (x: number, y: number) => {
+    const l = Math.hypot(x, y) || 1;
+    inp.moveX = x / l;
+    inp.moveY = y / l;
+    inp.dodge = true;
+    inp.fire = false;
+    b.burst = 0;
+    b.charge = 0;
+  };
+
+  // 1. a round on its way in
+  for (const bl of w.bullets) {
+    if (bl.team === h.team) continue;
+    const dx = f.x - bl.x;
+    const dy = cy - bl.y;
+    if (dx * dx + dy * dy > 170 * 170) continue;
+    const v = Math.hypot(bl.vx, bl.vy) || 1;
+    if ((dx * bl.vx + dy * bl.vy) / v <= 0) continue; // already past
+    const across = (dx * bl.vy - dy * bl.vx) / v; // which side of the line it's on
+    if (Math.abs(across) > 24) continue;
+    if (nextRandom(w.rng) > b.agility * 0.65) return;
+    const side = across >= 0 ? 1 : -1;
+    roll((bl.vy / v) * side, (-bl.vx / v) * side);
+    return;
+  }
+
+  // 2. just took a hit while exposed
+  const exposed = b.mode === 'move' || b.mode === 'advance' || b.mode === 'peek';
+  if (b.hurt > 0.5 && exposed && nextRandom(w.rng) < b.agility * 0.5) {
+    if (b.hasGoal && Math.hypot(b.goalX - f.x, b.goalY - f.y) > 40) roll(b.goalX - f.x, b.goalY - f.y);
+    else roll(-inp.moveY || 1, inp.moveX);
+    return;
+  }
+
+  // 3. rushing in
+  if (b.mode === 'rush') {
+    const t = w.humans.find((o) => o.id === b.targetId);
+    if (!t) return;
+    const tf = foot(t);
+    const d = Math.hypot(tf.x - f.x, tf.y - f.y);
+    if (d > 140 && d < 320 && nextRandom(w.rng) < b.agility * 0.35) roll(tf.x - f.x, tf.y - f.y);
+  }
 }

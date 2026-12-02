@@ -8,7 +8,14 @@ export interface Stick {
   oy: number;
   x: number;
   y: number;
+  /** when the thumb landed and how far it ever moved (to tell a tap from a drag) */
+  t0: number;
+  maxMove: number;
 }
+
+/** A right-thumb touch this short and still counts as a tap (dodge roll). */
+const TAP_MS = 220;
+const TAP_PX = 14;
 
 /** Stick radius in screen px; dragging past SPRINT_AT × radius sprints. */
 export const STICK_R = 56;
@@ -37,11 +44,14 @@ export class LocalInput {
   /** screen rect of the on-screen pause button (main sets it each frame) */
   pauseRect = { x: -1, y: -1, w: 0, h: 0 };
   private pauseTapped = false;
+  private dodgeQueued = false;
   private aimDir: Vec = { x: 1, y: 0 };
 
   constructor(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      // (Alt is swallowed so it doesn't pop open browser menus; it doubles as the dodge key)
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'AltLeft', 'AltRight'].includes(e.code)) e.preventDefault();
+      if (!e.repeat && (e.code === 'Space' || e.code === 'AltLeft' || e.code === 'AltRight')) this.dodgeQueued = true;
       if (!this.keys.has(e.code)) this.pressed.add(e.code);
       this.keys.add(e.code);
     });
@@ -59,6 +69,7 @@ export class LocalInput {
     });
     canvas.addEventListener('mousedown', (e) => {
       if (e.button === 0) this.mouseDown = true;
+      if (e.button === 2) this.dodgeQueued = true; // right click: dodge roll
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button === 0) this.mouseDown = false;
@@ -80,7 +91,7 @@ export class LocalInput {
             this.pauseTapped = true;
             continue;
           }
-          const stick = { id: t.identifier, ox: x, oy: y, x, y };
+          const stick = { id: t.identifier, ox: x, oy: y, x, y, t0: performance.now(), maxMove: 0 };
           if (x < window.innerWidth / 2 && !this.left) this.left = stick;
           else if (!this.right) this.right = stick;
         }
@@ -99,6 +110,7 @@ export class LocalInput {
             const dx = s.x - s.ox;
             const dy = s.y - s.oy;
             const d = Math.hypot(dx, dy);
+            s.maxMove = Math.max(s.maxMove, d);
             const max = STICK_R * FOLLOW_AT;
             if (d > max) {
               s.ox += (dx / d) * (d - max);
@@ -112,7 +124,11 @@ export class LocalInput {
     const end = (e: TouchEvent) => {
       for (const t of Array.from(e.changedTouches)) {
         if (this.left?.id === t.identifier) this.left = null;
-        if (this.right?.id === t.identifier) this.right = null;
+        if (this.right?.id === t.identifier) {
+          // a quick tap with the right thumb (no drag) is a dodge roll
+          if (performance.now() - this.right.t0 < TAP_MS && this.right.maxMove < TAP_PX) this.dodgeQueued = true;
+          this.right = null;
+        }
       }
     };
     canvas.addEventListener('touchend', end);
@@ -174,7 +190,7 @@ export class LocalInput {
         this.aimDir = { x: dx / d, y: dy / d };
         aim = autoTarget;
       } else aim = { x: from.x + this.aimDir.x * AIM_REACH, y: from.y + this.aimDir.y * AIM_REACH };
-      return { moveX, moveY, aimX: aim.x, aimY: aim.y, fire: true, reload: false, sprint };
+      return { moveX, moveY, aimX: aim.x, aimY: aim.y, fire: true, reload: false, sprint, dodge: this.takeDodge() };
     }
     const k = (...codes: string[]) => codes.some((c) => this.keys.has(c));
     return {
@@ -182,10 +198,18 @@ export class LocalInput {
       moveY: (k('KeyS', 'ArrowDown') ? 1 : 0) - (k('KeyW', 'ArrowUp') ? 1 : 0),
       aimX: this.mouseScreen.x / zoom + camera.x,
       aimY: this.mouseScreen.y / zoom + camera.y,
-      fire: autoFire || this.mouseDown || k('Space'),
+      fire: autoFire || this.mouseDown,
       reload: this.consumePress('KeyR'),
       sprint: k('ShiftLeft', 'ShiftRight'),
+      dodge: this.takeDodge(),
     };
+  }
+
+  /** A dodge press is delivered to exactly one sim tick (main also calls this to drop presses made in menus). */
+  takeDodge(): boolean {
+    const d = this.dodgeQueued;
+    this.dodgeQueued = false;
+    return d;
   }
 
   endFrame() {
