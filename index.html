@@ -2,7 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#1a2416" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Square Shooter" />
     <title>Square Shooter</title>
     <style>
       html,
@@ -12,14 +17,25 @@
         overflow: hidden;
         background: #000;
         font-family: system-ui, sans-serif;
+        /* phones: no pull-to-refresh, double-tap zoom, text selection or long-press callouts */
+        overscroll-behavior: none;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
       }
       canvas {
         display: block;
         cursor: none;
+        touch-action: none;
+        position: fixed;
+        inset: 0;
       }
 
       /* ---- overlays (title, level up, pause, game over) ---- */
       #overlay {
+        touch-action: pan-y; /* menus can scroll on small screens */
+        padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)) !important;
         position: fixed;
         inset: 0;
         display: flex;
@@ -295,8 +311,88 @@
           font-size: 32px;
         }
       }
+
+      /* ---- touch devices ---- */
+      #overlay .touch-only {
+        display: none;
+      }
+      @media (pointer: coarse) {
+        #overlay kbd,
+        #overlay .keys-only {
+          display: none;
+        }
+        #overlay .touch-only {
+          display: block;
+        }
+        #overlay button {
+          min-height: 44px;
+        }
+      }
+      /* ---- small screens (phones, either orientation) ---- */
+      @media (max-width: 720px), (max-height: 520px) {
+        #overlay {
+          align-items: flex-start;
+        }
+        #overlay .panel {
+          padding: 14px 14px 16px;
+          margin: auto;
+        }
+        #overlay h1 {
+          font-size: 22px;
+        }
+        #overlay .title h1 {
+          font-size: 28px;
+        }
+        #overlay .tag {
+          margin-bottom: 10px;
+          font-size: 14px;
+        }
+        #overlay .stage {
+          min-height: 0;
+          padding: 10px;
+        }
+        #overlay .stage span:not(.num) {
+          display: none;
+        }
+        #overlay .how {
+          grid-template-columns: 1fr;
+          gap: 6px;
+          font-size: 12px;
+        }
+        #overlay .cards {
+          gap: 8px;
+          margin-top: 10px;
+        }
+        #overlay .card {
+          min-height: 0;
+          padding: 10px 12px;
+        }
+        #overlay .card .name {
+          font-size: 16px;
+        }
+        #overlay .build {
+          font-size: 12px;
+          margin-top: 10px;
+          padding-top: 10px;
+        }
+        #overlay .stats b {
+          font-size: 20px;
+        }
+      }
+      @media (max-height: 520px) {
+        /* landscape phone: stages in a row, skip the long explanations */
+        #overlay .stages {
+          grid-template-columns: repeat(4, 1fr);
+        }
+        #overlay .how {
+          display: none;
+        }
+        #overlay .cards {
+          grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        }
+      }
     </style>
-    <script type="module" crossorigin src="./assets/index-BgJAdwfH.js"></script>
+    <script type="module" crossorigin src="./assets/index-B09sjet3.js"></script>
   </head>
   <body>
     <canvas id="canvas"></canvas>
