@@ -1,0 +1,563 @@
+import { GUNS, type GunDef, type GunId } from '../../shared/guns';
+import type { Vec } from '../../shared/math';
+import type { Facing, Human } from '../../shared/types';
+import { gunMount, isMelee } from '../../shared/world';
+
+/**
+ * The rectangle people, now with joints. Everything is still flat-colored blocks, but limbs are
+ * two-segment chains (hip → knee → boot, shoulder → elbow → hand) driven by a walk cycle and
+ * simple IK, so hands stay on the gun and feet plant on the ground.
+ *
+ * Coordinates: the sim's anchor (h.x, h.y) is the top-left of the torso; feet touch the ground at
+ * y + 53. Torso parts are authored facing right ("local x") and mirrored when facing left.
+ */
+
+export interface DrawOpts {
+  /** 0..1 white hit flash */
+  flash: number;
+  /** 0..1 recoil kick, right after a shot */
+  recoil: number;
+  /** seconds, for idle motion */
+  time: number;
+}
+
+// --- colors -------------------------------------------------------------------------------------
+
+const rgbCache = new Map<string, [number, number, number]>();
+function rgb(hex: string): [number, number, number] {
+  let c = rgbCache.get(hex);
+  if (!c) {
+    const h = hex.replace('#', '');
+    const n = parseInt(h.length === 3 ? h.split('').map((x) => x + x).join('') : h.slice(0, 6), 16);
+    c = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    rgbCache.set(hex, c);
+  }
+  return c;
+}
+const shadeCache = new Map<string, string>();
+/** k < 1 darkens, k > 1 lightens; `white` (0..1) blends toward white for the hit flash. */
+export function shade(hex: string, k: number, white = 0): string {
+  const key = `${hex}|${k}|${white}`;
+  let out = shadeCache.get(key);
+  if (!out) {
+    const [r, g, b] = rgb(hex);
+    const f = (v: number) => {
+      const s = k <= 1 ? v * k : v + (255 - v) * (k - 1);
+      return Math.round(s + (255 - s) * white);
+    };
+    out = `rgb(${f(r)},${f(g)},${f(b)})`;
+    shadeCache.set(key, out);
+  }
+  return out;
+}
+
+const HAIR = ['#2b1d0e', '#5a3a1a', '#c9a35a', '#1a1a1a', '#8a3b1a', '#3d2b1f'];
+const BOOTS = '#2a2420';
+const BELT = '#2a2218';
+
+// --- per-type gear ------------------------------------------------------------------------------
+
+type Rect4 = [number, number, number, number];
+interface Gear {
+  /** headgear rects (local x from the head's left edge, y from the head's top) */
+  head?: { color: string; rects: Rect4[]; backOnly?: boolean; frontOnly?: boolean }[];
+  /** drawn over the torso (local x from torso left, y from torso top) */
+  torso?: { color: string; rects: Rect4[]; frontOnly?: boolean; backOnly?: boolean }[];
+  /** something carried on the back (tank, pack), seen behind the body */
+  back?: { color: string; rects: Rect4[] };
+  gloves?: string;
+  hideHair?: boolean;
+}
+
+/** Every member of your squad wears the same red headband (tails flying out the back). */
+const HEADBAND = { color: '#c62828', rects: [[0, 2, 10, 2], [-3, 3, 3, 2], [-5, 4, 3, 2]] as Rect4[] };
+
+const GEAR: Record<string, Gear> = {
+  // --- your squad: one build per weapon, same headband ---
+  op_smg: {
+    // Runner: light chest rig, fingerless gloves
+    head: [HEADBAND],
+    torso: [{ color: '#5a4e34', rects: [[3, 4, 10, 6]] }, { color: '#463c28', rects: [[4, 6, 2, 3], [7, 6, 2, 3], [10, 6, 2, 3]] }],
+    gloves: '#2e2a22',
+  },
+  op_shotgun: {
+    // Breacher: heavy vest with shoulder pads, full beard
+    head: [HEADBAND, { color: '#3d2b1f', rects: [[4, 7, 6, 4]], frontOnly: true }],
+    torso: [{ color: '#2b3038', rects: [[0, 1, 16, 15], [-2, 0, 4, 6], [14, 0, 4, 6]] }, { color: '#1f242a', rects: [[2, 9, 12, 2]] }],
+    gloves: '#1a1d22',
+  },
+  op_rifle: {
+    // Marksman: shemagh scarf, ghillie strips on the shoulders
+    head: [HEADBAND],
+    torso: [{ color: '#b8a77a', rects: [[2, 0, 12, 4], [1, 3, 4, 3]] }, { color: '#55693f', rects: [[-1, 1, 3, 6], [14, 1, 3, 6]] }],
+    gloves: '#3a3a2a',
+  },
+  op_flamer: {
+    // Pyro: fireproof hood under the headband, goggles, fuel tank
+    head: [{ color: '#7a3a12', rects: [[-1, -1, 12, 12]] }, HEADBAND, { color: '#2a2a2a', rects: [[5, 5, 5, 3]], frontOnly: true }, { color: '#e8a33a', rects: [[6, 5, 3, 1]], frontOnly: true }],
+    back: { color: '#a82a1a', rects: [[-5, 1, 5, 14]] },
+    gloves: '#3a2a1a',
+    hideHair: true,
+  },
+  op_launcher: {
+    // Grenadier: grenade bandolier across the chest
+    head: [HEADBAND],
+    torso: [{ color: '#2e2a22', rects: [[1, 3, 14, 2], [3, 5, 2, 2], [6, 7, 2, 2], [9, 9, 2, 2]] }, { color: '#4b5320', rects: [[3, 6, 3, 3], [7, 8, 3, 3], [11, 10, 3, 3]] }],
+    back: { color: '#4b4a30', rects: [[-4, 2, 5, 10]] },
+  },
+  medic: {
+    // Medic: red-cross armband and back pack
+    head: [HEADBAND],
+    torso: [
+      { color: '#ffffff', rects: [[11, 3, 5, 5]], frontOnly: true },
+      { color: '#d32f2f', rects: [[13, 3, 1, 5], [11, 5, 5, 1]], frontOnly: true },
+      { color: '#ffffff', rects: [[4, 3, 8, 8]], backOnly: true },
+      { color: '#d32f2f', rects: [[7, 4, 2, 6], [5, 6, 6, 2]], backOnly: true },
+    ],
+    back: { color: '#3a5a7a', rects: [[-4, 2, 5, 11]] },
+    gloves: '#5b8fb9',
+  },
+  player: {
+    head: [HEADBAND],
+    torso: [{ color: '#3b4a5a', rects: [[2, 2, 12, 12]] }, { color: '#2c3845', rects: [[3, 5, 4, 3], [9, 5, 4, 3]] }], // plate carrier
+    gloves: '#3a2e24',
+  },
+  grunt: {
+    head: [{ color: '#55663f', rects: [[-1, -1, 12, 5], [-2, 3, 14, 2]] }], // helmet
+    gloves: '#3d3a2c',
+  },
+  scout: {
+    head: [{ color: '#c2a35a', rects: [[0, 0, 10, 3], [-4, 2, 5, 2]] }], // cap, worn backwards
+    back: { color: '#6b5a2e', rects: [[-4, 3, 5, 10]] },
+  },
+  shotgunner: {
+    head: [
+      { color: '#3a1a1a', rects: [[0, -1, 10, 4]] }, // beanie
+      { color: '#8b1e1e', rects: [[1, 7, 9, 4]], frontOnly: true }, // bandana over the face
+    ],
+    gloves: '#2a1a14',
+  },
+  marksman: {
+    head: [{ color: '#3f5a36', rects: [[-3, 1, 16, 2], [0, -2, 10, 4]] }], // boonie hat
+    torso: [{ color: '#4a6a3a', rects: [[0, 0, 16, 3]] }], // ghillie collar
+  },
+  heavy: {
+    head: [{ color: '#6b7480', rects: [[-1, -1, 12, 6], [-2, 4, 14, 2]] }, { color: '#2b2f36', rects: [[2, 6, 8, 2]], frontOnly: true }],
+    torso: [{ color: '#39424d', rects: [[0, 1, 16, 14], [-2, 0, 4, 5], [14, 0, 4, 5]] }, { color: '#2b323a', rects: [[2, 8, 3, 4], [6, 8, 3, 4], [11, 8, 3, 4]] }],
+    gloves: '#1f2328',
+  },
+  grenadier: {
+    head: [
+      { color: '#4a2a62', rects: [[0, -1, 11, 3], [8, 0, 4, 2]] }, // beret
+      { color: '#5c6166', rects: [[3, 6, 7, 5]], frontOnly: true }, // gas mask
+      { color: '#2a2d30', rects: [[7, 8, 4, 4]], frontOnly: true },
+    ],
+    torso: [{ color: '#2e2a22', rects: [[1, 3, 14, 2]] }, { color: '#4b5320', rects: [[3, 6, 3, 3], [7, 6, 3, 3], [11, 6, 3, 3]] }], // grenade bandolier
+  },
+  pyro: {
+    head: [{ color: '#7a3a12', rects: [[-1, -1, 12, 12]] }, { color: '#2a2a2a', rects: [[4, 4, 7, 6]], frontOnly: true }, { color: '#e8a33a', rects: [[6, 5, 4, 2]], frontOnly: true }],
+    back: { color: '#a82a1a', rects: [[-5, 1, 5, 14]] },
+    gloves: '#3a2a1a',
+    hideHair: true,
+  },
+  commander: {
+    head: [{ color: '#7a1a1a', rects: [[0, -1, 11, 3], [8, 0, 4, 2]] }, { color: '#ffd54a', rects: [[2, 0, 2, 2]] }], // beret + badge
+    torso: [{ color: '#ffd54a', rects: [[-1, 0, 4, 2], [13, 0, 4, 2], [4, 6, 2, 2]] }], // epaulettes, medal
+    gloves: '#1a1a1a',
+  },
+};
+
+// --- gun holds ----------------------------------------------------------------------------------
+
+/** Where the trigger hand and the support hand go, in gun-local coordinates (barrel along +x). */
+const GRIPS: Record<GunId, { rear: Vec; fore: Vec }> = {
+  pistol: { rear: { x: 21, y: 4 }, fore: { x: 19, y: 5 } },
+  smg: { rear: { x: 17, y: 6 }, fore: { x: 26, y: 3 } },
+  shotgun: { rear: { x: 12, y: 5 }, fore: { x: 25, y: 4 } },
+  rifle: { rear: { x: 21, y: 6 }, fore: { x: 33, y: 3 } },
+  flamer: { rear: { x: 9, y: 7 }, fore: { x: 24, y: 3 } },
+  launcher: { rear: { x: 14, y: 8 }, fore: { x: 27, y: 6 } },
+  cannon: { rear: { x: 10, y: 2 }, fore: { x: 20, y: 2 } },
+  mg: { rear: { x: 8, y: 1 }, fore: { x: 16, y: 1 } },
+};
+
+// --- drawing primitives -------------------------------------------------------------------------
+
+/** A limb segment: a rotated block from a to b. */
+function segment(ctx: CanvasRenderingContext2D, a: Vec, b: Vec, width: number, color: string) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  ctx.save();
+  ctx.translate(a.x, a.y);
+  ctx.rotate(Math.atan2(dy, dx));
+  ctx.fillStyle = color;
+  ctx.fillRect(-1, -width / 2, len + 2, width);
+  ctx.restore();
+}
+
+/** Two-bone IK: elbow/knee position for a limb from `root` reaching `target`, bending toward `bendDown`. */
+function solveJoint(root: Vec, target: Vec, upper: number, lower: number, bendSign: number): { joint: Vec; end: Vec } {
+  let dx = target.x - root.x;
+  let dy = target.y - root.y;
+  let d = Math.hypot(dx, dy);
+  const max = upper + lower - 0.01;
+  if (d > max) {
+    dx *= max / d;
+    dy *= max / d;
+    d = max;
+  }
+  d = Math.max(d, Math.abs(upper - lower) + 0.01);
+  const a = Math.atan2(dy, dx);
+  const cosB = (upper * upper + d * d - lower * lower) / (2 * upper * d);
+  const b = Math.acos(Math.max(-1, Math.min(1, cosB)));
+  const j1 = { x: root.x + Math.cos(a + b) * upper, y: root.y + Math.sin(a + b) * upper };
+  const j2 = { x: root.x + Math.cos(a - b) * upper, y: root.y + Math.sin(a - b) * upper };
+  // elbows hang down (larger y); bendSign flips the preference
+  const joint = (j1.y - j2.y) * bendSign > 0 ? j1 : j2;
+  return { joint, end: { x: root.x + dx, y: root.y + dy } };
+}
+
+/** Knee for a leg from `hip` to `foot`: same IK, but knees bend toward the way the body faces. */
+function solveKnee(hip: Vec, foot: Vec, upper: number, lower: number, side: number): { joint: Vec; end: Vec } {
+  const a = solveJoint(hip, foot, upper, lower, 1);
+  const b = solveJoint(hip, foot, upper, lower, -1);
+  return (a.joint.x - b.joint.x) * side >= 0 ? a : b;
+}
+
+export function drawGunAt(ctx: CanvasRenderingContext2D, def: GunDef, at: Vec, angle: number, scale: number, evolved: boolean, white = 0) {
+  ctx.save();
+  ctx.translate(at.x, at.y);
+  ctx.rotate(angle);
+  if (Math.cos(angle) < 0) ctx.scale(1, -1); // keep the gun upright when aiming left
+  ctx.scale(scale, scale);
+  const base = evolved ? '#6a4a10' : def.color;
+  const body = base.length === 4 && base === '#000' ? '#141414' : base;
+  ctx.fillStyle = shade(body, 1, white);
+  for (const r of def.rects) ctx.fillRect(r.x, r.y + def.yOffset, r.w, r.h);
+  // a thin highlight along the top edge gives the metal some form
+  ctx.fillStyle = shade(body, 1.35, white);
+  for (const r of def.rects) if (r.w > r.h) ctx.fillRect(r.x, r.y + def.yOffset, r.w, 1);
+  ctx.restore();
+}
+
+/** Gun-local point → screen, for a gun at `at` rotated by `angle` (mirrored when aiming left). */
+function gunPoint(def: GunDef, at: Vec, angle: number, p: Vec, kick: number): Vec {
+  const flip = Math.cos(angle) < 0 ? -1 : 1;
+  const lx = p.x - kick;
+  const ly = (p.y + def.yOffset) * flip;
+  return { x: at.x + lx * Math.cos(angle) - ly * Math.sin(angle), y: at.y + lx * Math.sin(angle) + ly * Math.cos(angle) };
+}
+
+// --- the person ---------------------------------------------------------------------------------
+
+/** foot travel each side of the hip, px; up/down the screen is foreshortened by the 3/4 view */
+const STRIDE = 10;
+const FORESHORTEN = 0.6;
+/** how high a swinging foot lifts, px */
+const LIFT = 4;
+const THIGH = 13;
+const SHIN = 13;
+const UPPER_ARM = 8;
+const FOREARM = 9;
+
+export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
+  const side = h.facing[0] === 'l' ? -1 : 1;
+  const back = h.facing[1] === 'b';
+  const w = o.flash;
+  const c = (hex: string, k = 1) => shade(hex, k, w);
+  const gear = GEAR[h.kind] ?? GEAR.grunt;
+  const hair = HAIR[h.id % HAIR.length];
+  const skin = h.colors.skin;
+  const cx = h.x + 8;
+  const ground = h.y + 53;
+
+  // --- motion: walk phase, body bob, idle breathing
+  // cadence tuned so planted feet roughly keep pace with the ground (less foot-skating)
+  const phase = h.animTime * 13 * Math.max(0.6, h.speed);
+
+  // --- legs: feet step along the direction of travel (not just left/right).
+  // In this 3/4 view, steps toward/away from the camera move the foot up/down the screen
+  // (foreshortened), and the foot lifts while it swings forward. Knees always point where the
+  // body faces, so strafing and backpedaling read correctly.
+  let mvx = h.input.moveX;
+  let mvy = h.input.moveY;
+  const ml = Math.hypot(mvx, mvy);
+  if (ml > 0) {
+    mvx /= ml;
+    mvy /= ml;
+  }
+  const run = h.sprinting ? 1.35 : 1; // longer, higher strides when sprinting
+  const stepDir = { x: mvx * STRIDE * run, y: mvy * STRIDE * FORESHORTEN * (h.sprinting ? 1.15 : 1) };
+  // feet sit slightly wider when stepping toward/away from the camera
+  const stance = 3 + Math.abs(mvy) * 1;
+  const legs = [
+    { side: -1, off: Math.PI, k: 0.75 },
+    { side: 1, off: 0, k: 1 },
+  ].map((leg) => {
+    const hipX = cx + stance * side * leg.side;
+    let foot: Vec;
+    if (h.moving && ml > 0) {
+      const p = phase + leg.off;
+      const stride = Math.sin(p); // -1 behind … +1 ahead
+      const lift = Math.max(0, Math.cos(p)) * LIFT * (h.sprinting ? 1.4 : 1); // only while swinging forward
+      foot = { x: hipX + stepDir.x * stride, y: ground - 2 + stepDir.y * stride - lift };
+      return { ...leg, hipX, foot, lift };
+    } else {
+      // relaxed stance: front foot a touch ahead
+      foot = { x: hipX + side * (leg.off ? -1.5 : 2), y: ground - 2 };
+    }
+    return { ...leg, hipX, foot, lift: 0 };
+  });
+
+  // Hips drop just enough for both feet to reach, judged on the sideways part of the stride only.
+  // A foot stepping toward/away from the camera moves up/down the screen; the leg just looks
+  // longer or shorter there, and the body must not bounce with it (that read as hopping).
+  const LEG = THIGH + SHIN - 0.6;
+  let hipY = Infinity;
+  for (const l of legs) {
+    const dx = l.foot.x - l.hipX;
+    // (a lifted foot doesn't hold the body up, so lift isn't counted here)
+    hipY = Math.min(hipY, ground - 2 - Math.sqrt(Math.max(0, LEG * LEG - dx * dx)));
+  }
+  // a gentle bob for walking up/down: lowest at full stride, highest as the legs pass
+  const vbob = h.moving ? Math.abs(Math.sin(phase)) * 1.2 * Math.abs(mvy) : 0;
+  const breathe = h.moving ? 0 : Math.round(Math.sin(o.time * 2.4 + h.id) * 0.6);
+  const top = Math.round(hipY - 24 + vbob) + breathe;
+
+  // local-right rect helper: x measured from the torso's left edge as if facing right
+  const R = (lx: number, ly: number, rw: number, rh: number, color: string, ox = h.x, oy = top, width = 16) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(side > 0 ? ox + lx : ox + width - lx - rw, oy + ly, rw, rh);
+  };
+
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,.16)';
+  ctx.beginPath();
+  ctx.ellipse(cx, ground, 12, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // elite ring
+  if (h.elite) {
+    const t = (o.time * 1.5) % 1;
+    ctx.strokeStyle = `rgba(255,213,74,${0.8 - t * 0.5})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, ground, 18 + t * 6, 7 + t * 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // --- legs (the one farther from the camera first, and darker)
+  const legHipY = top + 24;
+  const order = [...legs].sort((l1, l2) => l1.foot.y - l2.foot.y || l1.k - l2.k);
+  for (const leg of order) {
+    const hip = { x: leg.hipX, y: legHipY };
+    const ankle = leg.foot;
+    let knee: Vec;
+    if (Math.hypot(ankle.x - hip.x, ankle.y - hip.y) >= THIGH + SHIN - 0.5) {
+      // stretched toward the camera: a straight leg that simply looks longer on screen
+      const t = THIGH / (THIGH + SHIN);
+      knee = { x: hip.x + (ankle.x - hip.x) * t, y: hip.y + (ankle.y - hip.y) * t };
+    } else {
+      const ik = solveKnee(hip, ankle, THIGH, SHIN, side);
+      // A knee bending toward/away from the camera barely moves sideways on screen: the leg just
+      // looks shorter. So the more the motion is up/down the screen, the more the knee stays in line.
+      const sideways = 0.25 + 0.75 * Math.abs(mvx);
+      const midX = (hip.x + ankle.x) / 2;
+      knee = { x: midX + (ik.joint.x - midX) * (h.moving ? sideways : 1), y: ik.joint.y };
+    }
+    const pants = c(h.colors.pants, leg.k);
+    segment(ctx, hip, knee, 5, pants);
+    segment(ctx, knee, ankle, 4, pants);
+    const bx = Math.round(ankle.x - (side > 0 ? 2 : 5));
+    ctx.fillStyle = c(BOOTS, leg.k);
+    ctx.fillRect(bx, Math.round(ankle.y - 1), 7, 4);
+    ctx.fillStyle = c('#4a3f36', leg.k);
+    ctx.fillRect(bx, Math.round(ankle.y - 1), 7, 1);
+  }
+
+  // sprinting: the upper body leans into the run
+  const lean = h.sprinting ? Math.round(mvx * 2.5) : 0;
+  ctx.save();
+  ctx.translate(lean, h.sprinting ? 1 : 0);
+
+  // --- arms & gun setup
+  const gun = h.guns[0];
+  const def = gun ? GUNS[gun.id] : null;
+  let gunAt: Vec | null = null;
+  let angle = 0;
+  let hands: { rear: Vec; fore: Vec } | null = null;
+  if (def && gun) {
+    const m = gunMount(h);
+    angle = m.angle - o.recoil * 0.12 * (Math.cos(m.angle) < 0 ? -1 : 1); // muzzle climbs a touch
+    // sprinting: gun drops to a low-ready carry, muzzle down and forward
+    if (h.sprinting) angle = side > 0 ? 0.95 : Math.PI - 0.95;
+    gunAt = { x: cx, y: top + 3 };
+    const kick = o.recoil * 4;
+    const g = GRIPS[gun.id];
+    hands = { rear: gunPoint(def, gunAt, angle, g.rear, kick), fore: gunPoint(def, gunAt, angle, g.fore, kick) };
+    gunAt = gunPoint(def, gunAt, angle, { x: 0, y: -def.yOffset }, kick);
+  } else if (h.kind === 'medic') {
+    // the Medic carries a med kit in front of the chest, a hand on each side of it
+    hands = { rear: { x: cx + 10 * side, y: top + 15 }, fore: { x: cx - 1 * side, y: top + 15 } };
+  } else if (isMelee(h)) {
+    // reaching out with both hands
+    const a = Math.atan2(h.aimY - (top + 4), h.aimX - cx);
+    const reach = 15 + (h.moving ? Math.sin(phase * 1.5) * 2 : 0);
+    hands = {
+      rear: { x: cx + Math.cos(a) * reach, y: top + 5 + Math.sin(a) * reach },
+      fore: { x: cx + Math.cos(a) * (reach - 1), y: top + 9 + Math.sin(a) * (reach - 1) },
+    };
+  }
+  const nearShoulder = { x: cx + 5 * side, y: top + 4 };
+  const farShoulder = { x: cx - 5 * side, y: top + 3 };
+  const sleeve = h.colors.shirt;
+  const glove = gear.gloves ?? skin;
+  const arm = (shoulder: Vec, hand: Vec, k: number) => {
+    const { joint, end } = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, 1);
+    segment(ctx, shoulder, joint, 5, c(sleeve, k * 0.92));
+    segment(ctx, joint, end, 4, c(skin, k));
+    ctx.fillStyle = c(glove, k);
+    ctx.fillRect(Math.round(end.x - 2), Math.round(end.y - 2), 4, 4);
+  };
+  const drawGunNow = () => {
+    if (def && gunAt) drawGunAt(ctx, def, gunAt, angle, 1, gun!.evolved, w);
+    else if (h.kind === 'medic') {
+      const kx = Math.round(cx + (side > 0 ? 0 : -10));
+      const ky = Math.round(top + 12);
+      ctx.fillStyle = c('#f2f2ee');
+      ctx.fillRect(kx, ky, 10, 7);
+      ctx.fillStyle = c('#c9c9c0');
+      ctx.fillRect(kx, ky + 5, 10, 2);
+      ctx.fillStyle = c('#d32f2f');
+      ctx.fillRect(kx + 4, ky + 1, 2, 5);
+      ctx.fillRect(kx + 2, ky + 2, 6, 2);
+      // gloved hands on the handles
+      ctx.fillStyle = c(glove);
+      ctx.fillRect(kx - 2, ky + 2, 3, 3);
+      ctx.fillRect(kx + 9, ky + 2, 3, 3);
+    }
+  };
+
+  // facing away: gun and arms are in front of us, so they go behind the body
+  if (back && hands) {
+    arm(farShoulder, hands.fore, 0.8);
+    drawGunNow();
+    arm(nearShoulder, hands.rear, 0.9);
+  }
+
+  // things worn on the back peek out behind the torso
+  if (gear.back) for (const r of gear.back.rects) R(back ? r[0] + 6 : r[0], r[1], r[2], r[3], c(gear.back.color));
+
+  // --- torso
+  const shirt = h.colors.shirt;
+  R(0, 19, 16, 7, c(h.colors.pants)); // hips
+  R(0, 0, 16, 19, c(shirt));
+  R(0, 0, 3, 19, c(shirt, 0.78)); // back-side shading
+  R(12, 1, 3, 10, c(shirt, 1.15)); // chest highlight
+  if (!back) R(5, 0, 6, 2, c(shirt, 0.7)); // collar
+  if (gear.torso) {
+    for (const g of gear.torso) {
+      if ((g.frontOnly && back) || (g.backOnly && !back)) continue;
+      for (const r of g.rects) R(r[0], r[1], r[2], r[3], c(g.color));
+    }
+  }
+  // an evolved gun earns its carrier a gold shoulder patch
+  if (h.team === 'player' && gun?.evolved) R(11, 2, 4, 3, c('#ffd54a'));
+  R(0, 18, 16, 3, c(BELT));
+  if (!back) R(9, 18, 3, 3, c('#b8a26a'));
+
+  // --- head
+  const headX = h.x + 3 + side; // 10 wide, nudged toward the facing side
+  const headY = top - 12;
+  const H = (lx: number, ly: number, rw: number, rh: number, color: string) => R(lx, ly, rw, rh, color, headX, headY, 10);
+  R(6, -2, 4, 3, c(skin, 0.85)); // neck
+  H(0, 0, 10, 11, c(skin));
+  if (back) {
+    if (!gear.hideHair) H(0, 0, 10, 8, c(hair));
+  } else {
+    if (!gear.hideHair) {
+      H(0, 0, 10, 3, c(hair));
+      H(0, 0, 3, 7, c(hair)); // hair down the back of the head
+    }
+    H(3, 5, 2, 3, c(skin, 0.8)); // ear
+    H(6, 5, 2, 2, c('#1b1b1b')); // eyes
+    H(9, 5, 1, 2, c('#1b1b1b'));
+    H(6, 4, 3, 1, c(hair, 0.9)); // brow
+    H(7, 9, 2, 1, c(skin, 0.75)); // mouth
+  }
+  if (gear.head) {
+    for (const g of gear.head) {
+      if ((g.frontOnly && back) || (g.backOnly && !back)) continue;
+      for (const r of g.rects) H(r[0], r[1], r[2], r[3], c(g.color));
+    }
+  }
+
+  // --- facing us: far arm, gun, near arm on top of the body
+  if (!back && hands) {
+    arm(farShoulder, hands.fore, 0.8);
+    if (h.kind !== 'medic') drawGunNow();
+    arm(nearShoulder, hands.rear, 1);
+    if (h.kind === 'medic') drawGunNow(); // the kit is held out in front of both arms
+  }
+
+  ctx.restore();
+}
+
+// --- corpses ------------------------------------------------------------------------------------
+
+export interface Corpse {
+  x: number;
+  y: number;
+  colors: Human['colors'];
+  facing: Facing;
+  kind: string;
+  id: number;
+  fall: 1 | -1;
+  age: number;
+}
+
+export const CORPSE_LIFE = 8;
+
+/** A body that topples over (pivoting at the feet), bleeds a little, then fades away. */
+export function drawCorpse(ctx: CanvasRenderingContext2D, k: Corpse) {
+  const t = Math.min(1, k.age / 0.28);
+  const ease = 1 - (1 - t) * (1 - t) * (1 - t);
+  const angle = (Math.PI / 2) * ease * k.fall;
+  const alpha = k.age > CORPSE_LIFE - 1.5 ? Math.max(0, (CORPSE_LIFE - k.age) / 1.5) : 1;
+  const gear = GEAR[k.kind] ?? GEAR.grunt;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  // blood pool spreading under the torso once it's down
+  if (t >= 1) {
+    const r = Math.min(14, 4 + (k.age - 0.28) * 10);
+    ctx.fillStyle = 'rgba(110,0,0,.55)';
+    ctx.beginPath();
+    ctx.ellipse(k.x + k.fall * 30, k.y - 2, r * 1.4, r * 0.55, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.translate(k.x, k.y - 2);
+  ctx.rotate(angle);
+  // upright body relative to the feet; once rotated, local x is screen-vertical, so this flattens it
+  ctx.scale(1 - 0.3 * ease, 1);
+  const f = (x: number, y: number, w: number, h: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w, h);
+  };
+  f(-6, -26, 5, 26, shade(k.colors.pants, 0.8));
+  f(1, -26, 5, 26, k.colors.pants);
+  f(-6, -2, 6, 3, BOOTS);
+  f(1, -2, 6, 3, BOOTS);
+  f(-8, -32, 16, 7, k.colors.pants);
+  f(-8, -51, 16, 20, k.colors.shirt);
+  f(-8, -34, 16, 3, BELT);
+  f(-11, -50, 4, 16, shade(k.colors.shirt, 0.85)); // limp arms
+  f(7, -50, 4, 16, shade(k.colors.shirt, 0.85));
+  f(-5, -63, 10, 11, k.colors.skin);
+  if (!gear.hideHair) f(-5, -63, 10, 3, HAIR[k.id % HAIR.length]);
+  if (gear.head?.[0]) {
+    const g = gear.head[0];
+    for (const r of g.rects) f(-5 + r[0], -63 + r[1], r[2], r[3], g.color);
+  }
+  ctx.restore();
+}

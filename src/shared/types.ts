@@ -1,0 +1,308 @@
+import type { CoverSpot } from './cover';
+import type { GunId } from './guns';
+import type { OperatorRole } from './operators';
+import type { BiomeId, Level, Obstacle, ObstacleKind } from './level';
+import type { SpatialGrid, Vec } from './math';
+import type { NavGrid } from './nav';
+import type { Choice, PassiveId } from './progression';
+
+export type Team = 'player' | 'enemy';
+export type Facing = 'lf' | 'lb' | 'rf' | 'rb';
+
+/**
+ * Everything a human "wants" to do this tick. Keyboard/mouse and AI both produce this same
+ * shape, so the simulation never knows who is driving.
+ */
+export interface InputState {
+  moveX: number;
+  moveY: number;
+  /** world-space aim point */
+  aimX: number;
+  aimY: number;
+  fire: boolean;
+  reload: boolean;
+  /** run faster, can't shoot (uses stamina) */
+  sprint: boolean;
+}
+
+export const emptyInput = (): InputState => ({
+  moveX: 0,
+  moveY: 0,
+  aimX: 0,
+  aimY: 0,
+  fire: false,
+  reload: false,
+  sprint: false,
+});
+
+export interface GunState {
+  id: GunId;
+  /** 1..MAX_GUN_LEVEL */
+  level: number;
+  evolved: boolean;
+  ammo: number;
+  cooldown: number;
+  /** >0 while reloading, counts down to 0 */
+  reloadTimer: number;
+}
+
+/**
+ * advance: closing in from far away (flow field) · move: walking to a chosen spot ·
+ * hold: in cover that it can shoot from (low cover) · hide: behind tall cover, reloading ·
+ * peek: stepped out of tall cover to shoot
+ */
+export type BrainMode = 'advance' | 'move' | 'hold' | 'hide' | 'peek' | 'rush';
+
+export interface Brain {
+  targetId: number;
+  mode: BrainMode;
+  /** the cover spot it's fighting from */
+  goalX: number;
+  goalY: number;
+  hasGoal: boolean;
+  /** where it steps out to when peeking */
+  peekX: number;
+  peekY: number;
+  /** current walking target and the A* path to it */
+  path: Vec[];
+  pathToX: number;
+  pathToY: number;
+  repath: number;
+  /** counts down in each mode; rethink = when to look for a better spot */
+  modeTimer: number;
+  rethink: number;
+  /** re-check whether the current spot is still safe */
+  checkTimer: number;
+  /** seconds since a hit landed on it (decays) */
+  hurt: number;
+  strafeDir: 1 | -1;
+  reaction: number;
+  /** seconds left holding the trigger (bursts for automatic guns) */
+  burst: number;
+  /** marksmen aim (with a visible laser) for this long before the shot */
+  charge: number;
+  aimX: number;
+  aimY: number;
+  /** can walk straight at the target (re-checked every directTimer seconds) */
+  direct: boolean;
+  directTimer: number;
+  /** position last tick, to notice being stuck against something */
+  lastX: number;
+  lastY: number;
+  stuckTime: number;
+  /** seconds left of a sidestep to get unstuck, and its direction */
+  unstuck: number;
+  unstuckX: number;
+  unstuckY: number;
+}
+
+/** Level, XP and passive items of a player. */
+export interface Progression {
+  level: number;
+  xp: number;
+  /** xp needed to reach the next level */
+  xpNext: number;
+  passives: Partial<Record<PassiveId, number>>;
+  /** level-ups (or chests) still waiting for a choice */
+  pending: number;
+  /** the cards on offer while the level-up screen is open */
+  choices: Choice[] | null;
+  rerolls: number;
+}
+
+export interface Human {
+  id: number;
+  team: Team;
+  /** enemy type id ('grunt', 'tank'…) or 'player' */
+  kind: string;
+  name: string;
+  /** Anchor = top-left of the torso (head extends up, legs down). */
+  x: number;
+  y: number;
+  facing: Facing;
+  moving: boolean;
+  animTime: number;
+  aimX: number;
+  aimY: number;
+  hp: number;
+  maxHp: number;
+  /** Armor soaks most of each hit until it runs out. */
+  armor: number;
+  maxArmor: number;
+  alive: boolean;
+  /** multiplier of MOVE_SPEED */
+  speed: number;
+  /** melee damage per touch (0 = doesn't bite), and seconds until it can bite again */
+  touchDamage: number;
+  touchCooldown: number;
+  /** XP dropped on death */
+  xpValue: number;
+  /** knockback velocity, px/s; decays quickly */
+  kx: number;
+  ky: number;
+  /** 0 = full knockback, 1 = immovable */
+  knockResist: number;
+  /** walks through walls */
+  ghost: boolean;
+  invulnerable: boolean;
+  /** elites drop a chest */
+  elite: boolean;
+  /** sprint fuel, 0..STAMINA_MAX */
+  stamina: number;
+  /** ran dry: can't sprint again until stamina recovers a bit */
+  winded: boolean;
+  /** seconds before stamina starts coming back */
+  staminaDelay: number;
+  /** sprinting this tick (renderer + AI read it) */
+  sprinting: boolean;
+  guns: GunState[];
+  /** a bigger body than a person (tanks): footprint for movement, and ground area bullets hit */
+  box: { fw: number; fh: number; hw: number; hh: number } | null;
+  colors: { shirt: string; pants: string; skin: string };
+  input: InputState;
+  brain?: Brain;
+  prog?: Progression;
+}
+
+/**
+ * A squad member following the leader. Each carries one of the leader's guns (the same GunState
+ * object, so levels and evolutions apply), or is the Medic. Operators aren't in `World.humans`:
+ * enemies don't target them and bullets pass through them.
+ */
+export interface Operator extends Human {
+  ownerId: number;
+  role: OperatorRole;
+  /** formation slot behind the leader */
+  slot: number;
+  /** smoothed direction of travel the formation is laid out from */
+  heading: number;
+  /** per-operator randomness (drift, lag) */
+  seed: number;
+}
+
+/** Bullet positions are on the ground plane (see BULLET_Z). */
+export interface Bullet {
+  id: number;
+  ownerId: number;
+  team: Team;
+  gun: GunId;
+  x: number;
+  y: number;
+  /** where it was fired from (for shooting over low cover) */
+  ox: number;
+  oy: number;
+  vx: number;
+  vy: number;
+  /** px left before it expires, of maxRange */
+  range: number;
+  maxRange: number;
+  damage: number;
+  size: number;
+  color: string;
+  /** enemies it can still pass through */
+  pierce: number;
+  /** ids already hit (a piercing round hits each enemy once) */
+  hits: number[];
+  /** low cover it already sailed over */
+  passed: number[];
+  blast: number;
+  knockback: number;
+}
+
+export type PickupKind = 'xp' | 'heart' | 'shield' | 'magnet' | 'chest';
+
+/** Things on the ground you walk over: XP gems, hearts, shields, magnets, chests. */
+export interface Pickup {
+  id: number;
+  kind: PickupKind;
+  x: number;
+  y: number;
+  value: number;
+  /** being pulled toward the player */
+  pull: boolean;
+  speed: number;
+}
+
+export type GameEvent =
+  | { type: 'shot'; ownerId: number; /** who actually pulled the trigger (an operator, or the owner) */ by: number; x: number; y: number; gun: GunId }
+  | { type: 'hit'; targetId: number; ownerId: number; x: number; y: number; damage: number }
+  | {
+      type: 'death';
+      id: number;
+      killerId: number;
+      x: number;
+      y: number;
+      kind: string;
+      /** what the body looked like, and which way it falls (for the corpse) */
+      colors: Human['colors'];
+      facing: Facing;
+      fall: 1 | -1;
+      footX: number;
+      footY: number;
+    }
+  | { type: 'impact'; x: number; y: number; kind: ObstacleKind }
+  | { type: 'destroy'; x: number; y: number; w: number; h: number; kind: ObstacleKind }
+  | { type: 'explosion'; x: number; y: number; r: number }
+  | { type: 'pickup'; id: number; kind: PickupKind; x: number; y: number; value: number }
+  | { type: 'levelup'; id: number; level: number }
+  | { type: 'evolve'; id: number; gun: GunId; name: string }
+  | { type: 'elite'; x: number; y: number }
+  | { type: 'squad'; x: number; y: number }
+  | { type: 'operator'; ownerId: number; id: number; role: OperatorRole }
+  | { type: 'assault' }
+  | { type: 'tank'; x: number; y: number }
+  | { type: 'area'; area: number; name: string; biome: BiomeId };
+
+/** playing ⇄ levelup (choosing a card) … → gameover */
+export type Phase = 'playing' | 'levelup' | 'gameover';
+
+/** Spawning schedule state (see director.ts). */
+export interface DirectorState {
+  spawnAcc: number;
+  nextElite: number;
+  nextSwarm: number;
+  nextTank: number;
+  /** the final assault has begun (after RUN_LENGTH) */
+  assault: boolean;
+}
+
+export interface World {
+  tick: number;
+  /** seconds since creation (keeps running while the level-up screen is open) */
+  time: number;
+  /** seconds actually played: drives the spawn schedule and the final assault */
+  runTime: number;
+  width: number;
+  height: number;
+  humans: Human[];
+  /** the player's squad members */
+  squad: Operator[];
+  bullets: Bullet[];
+  pickups: Pickup[];
+  nextId: number;
+  rng: { seed: number };
+  levelSeed: number;
+  /** Events produced during the last step; consumers read then the next step clears them. */
+  events: GameEvent[];
+  /** events raised between steps, delivered with the next step */
+  queued: GameEvent[];
+  kills: number;
+  phase: Phase;
+  /** off in tests that want a quiet arena */
+  spawning: boolean;
+  director: DirectorState;
+  area: number;
+  level: Level;
+  // --- derived from `level` / positions (rebuild, don't serialize) ---
+  nav: NavGrid;
+  /** cells connected to the player spawn */
+  reach: Uint8Array;
+  spawnPoints: Vec[];
+  /** distance-to-player field over the nav grid that the horde follows */
+  flow: Int32Array;
+  flowTimer: number;
+  obsGrid: SpatialGrid<Obstacle>;
+  cover: CoverSpot[];
+  coverGrid: SpatialGrid<CoverSpot>;
+  humanGrid: SpatialGrid<Human>;
+}

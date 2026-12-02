@@ -1,2 +1,105 @@
 # square-shooter
-A js game made up of only shapes
+
+A top-down browser shooter where everything — people, guns, blood — is drawn from plain rectangles.
+
+```bash
+npm install
+npm run dev          # http://localhost:5173 (or the next free port)
+npm test             # simulation tests
+npm run sim          # a kiting bot (no cover use, so a pessimistic floor) plays every biome: survival, levels, damage by enemy type, tick cost
+npm run sim -- god   # same, invincible: checks the whole 15 minutes scales and stays fast
+npm run build        # typecheck + production bundle in dist/
+npm run deploy       # test, build and publish to the gh-pages branch
+```
+
+Play it at https://sjostrom.io/square-shooter/ (the original version lives on at https://sjostrom.io/square-shooter/legacy/).
+
+**Controls:** WASD / arrows move · Shift sprints (uses stamina; you can't shoot while sprinting) · mouse aims · auto-fire is on (F toggles it; when off, hold click or Space) · R reloads · Esc / P pauses · M toggles music, N toggles sound (also in the pause menu) · 1–4 pick a level-up card, R rerolls, X skips.
+
+## How a run works
+
+A survivors-style loop with a cover shooter's enemies. Pick a stage, then survive 15 minutes against armed squads that keep getting better.
+
+- **XP:** enemies drop gems. Walk near them to pull them in (Magnet widens the radius). Gems are blue, green, red and purple as they get more valuable; if too many pile up they merge.
+- **Level up:** the run pauses and you pick one of 3 cards (sometimes 4 with Luck): a new gun, a level for a gun you own, a new passive, or a passive level. You get 3 rerolls per run, and you can skip.
+- **Choices follow your build.** Cards for things you already own are much likelier than new ones, an item's evolution partner gets a boost once you own the other half, and a ready evolution is the most likely card of all.
+- **Your guns are your squad.** You carry the pistol; every new gun is a new **operator** who joins your squad carrying it, follows you in a loose formation (each with their own lag and drift, walking around walls to keep up) and fires at your aim point. That gun's levels and evolution are that operator's. Everyone wears your red headband, with a build per role: Viper the Runner (SMG), Tank the Breacher (shotgun), Hawk the Marksman (rifle), Torch the Pyro (flamethrower), Boom the Grenadier (grenade launcher). Taking the **Medic** upgrade adds Doc, who carries a med kit and heals you over time. Operators can't be hurt and don't block shots: your health bar is the squad's. 6 guns × 8 levels, 10 passives × 5 levels, with 4 gun slots (you + 3 operators) and 5 passive slots.
+- **Evolutions:** max a gun (Lv 8) while holding its partner passive and it can evolve: Pistol + Haste → Twin Fang, SMG + Quick Hands → Hailstorm (no reloads), Shotgun + Might → Thunderclap, Rifle + Luck → Railgun (pierces everything), Flamethrower + Plating → Dragon's Breath, Grenade Launcher + Magnet → Cluster Bomb.
+- **Pickups:** hearts (+30 HP) and shields (+35 armor, which soaks 60% of each hit) drop from kills and from breaking crates/hay/cacti/snow walls; magnets vacuum every gem on the map. Elites (every 3 minutes) drop a chest, which evolves a ready gun or gives a free level-up.
+- **The enemies are soldiers, not a horde.** About 3 on the field at the start, growing to ~22 by the end. Everyone carries a gun, and enemy guns level up every 3 minutes just like yours:
+
+  | From | Enemy | Gun | Plays like |
+  | --- | --- | --- | --- |
+  | 0:00 | Grunt | pistol | mid-range, finds cover, sloppy aim |
+  | 2:30 | Scout | SMG | fast flanker, comes at you from the side you're not aiming at |
+  | 3:00 | Shotgunner | shotgun | pushes in close, hopping from cover to cover |
+  | 5:00 | Marksman | rifle | hangs back; a red laser shows where it's aiming before it fires |
+  | 7:00 | Heavy | SMG | tanky, long suppressing bursts |
+  | 9:00 | Grenadier | grenade launcher | lobs grenades at where you stand; they fly over low cover |
+  | 11:00 | Pyro | flamethrower | rushes you |
+  | every 3 min | Commander (elite) | high-level rifle | tough, drops a chest |
+
+  A squad arrives together from one direction every 2.5 minutes. Enemy shots fly at half speed, so you can see and sidestep them.
+- **How they fight:** each enemy picks a cover spot that hides it from you, sits in its preferred range, stays away from its friends and (for flankers) comes from a side you aren't facing. Behind low cover it shoots over the top; behind tall cover it hides, reloads, then leans out to fire. Flank it or hurt it and it relocates. Enemies sprint between cover (they can't shoot while sprinting, same as you), aggressive types keep leapfrogging closer, and shotgunners and pyros rush you when you're reloading or low on health. From far away they close in along a shared flow field.
+- **Tanks** roll in from 6:00, then every 2.5 minutes: a huge health pool, a turret that's slow to turn (so you can see where the next shell is headed), an explosive cannon whose shells fly over low cover, and a machine gun in bursts. They crush crates, hay, fences and cacti, you can't walk through them, and they leave a burning wreck and a chest.
+- **At 15:00 the final assault begins.** About 40 enemies on the field, growing by 15 every minute (up to 90), squads every 30 seconds and a tank every minute. It's built to overrun you eventually; the score is how long you hold out.
+
+### Stages
+
+| Stage | Cover |
+| --- | --- |
+| Green Meadow | barns you can walk into, ponds, trees, fences, hay bales, crates |
+| Dust Bowl | adobe houses, sandbag nests, rock clusters, cacti, crates |
+| Frostbite Pass | log cabins, frozen ponds, snow walls, pines, rocks |
+| Downtown | roads with parked cars, concrete buildings, jersey barriers, dumpsters, crates |
+
+Each arena (2600×1700) is generated from the run's seed. Walls, rocks, cars and trees block movement and bullets. **Low cover** (sandbags, barriers, fences, hay, snow walls) stops about half the bullets fired from afar but none fired from right behind it, for you and for them. Grenades fly over it. Destructible cover can be shot (or blown) apart and sometimes hides supplies. Water blocks walking but not bullets.
+
+The original version is kept untouched in [`legacy/`](legacy/) (open `legacy/index.html` directly).
+
+## Sound
+
+Everything is synthesized live with the Web Audio API (no audio files). Gunshots are filtered noise plus a low thump, shaped per gun; enemy shots are quieter, muffled with distance and panned to where they are. Pickups chime (XP gems climb in pitch when you grab several in a row), level-ups arpeggiate, elites and squads get a low horn, tanks rumble in with a diesel growl and go up with a long boom, and the final assault opens with an alarm sting. Every sound type has a minimum gap between plays and the total voice count is capped, so rapid fire stays a rhythm instead of a wall of clicks, and it all runs through a compressor.
+
+Each stage has its own driving theme with drums from the first beat: Green Meadow (E minor, 128 BPM, galloping octave bass), Dust Bowl (D Phrygian dominant, 120 BPM, tresillo bass and hand drums), Frostbite Pass (A minor, 124 BPM, icy bell arpeggios) and Downtown (C minor, 136 BPM, relentless 16th-note bass). The bass runs through a gentle overdrive. The run builds the music: snare and arpeggio at 1:30, a lead riff at 4:00, double-time hats, crashes and a tempo push at 8:00, and everything flat out from 12:00. The final assault switches to its own theme: E minor at 150 BPM with double kicks and everything at once. Music dips under the pause and level-up screens.
+
+## Layout
+
+```
+src/
+  shared/          pure game logic, no DOM, deterministic
+    world.ts       World state, fixed 60Hz step(), firing (each gun from its carrier), bullets/pierce/explosions, damage, pickups, crowd separation
+    squad.ts       your operators: recruiting one per gun (+ the Medic), formation following, walking around walls
+    operators.ts   operator roles, callsigns and colors
+    director.ts    the spawn schedule: enemy roster and roles, gun tiers by minute, squads, elites, tanks, the final assault
+    progression.ts XP curve, passives, gun stats, level-up card weighting, evolutions, chests
+    ai.ts          enemy brain: cover-spot scoring, hide/peek/hold, flanking, marksman wind-up; writes the same InputState a keyboard does
+    cover.ts       cover spots generated around every obstacle that stops bullets
+    nav.ts         walkability grid, flow field (one search shared by all enemies), A*, reachability
+    level.ts       biomes, obstacle types, seeded level generator
+    guns.ts        weapon stats, level tables, evolutions + rectangle sprites
+    types.ts       World / Human / Bullet / Pickup / InputState / GameEvent
+    math.ts        rects, swept segment test, seeded RNG, spatial grid
+  client/
+    main.ts        loop (fixed timestep + render), camera, HUD, pause
+    ui.ts          DOM overlays: stage select, level-up cards, pause, game over
+    input.ts       keyboard/mouse -> InputState
+    effects.ts     particles, hit flash, explosions, popups, banners (driven by sim events)
+    audio.ts       synthesized sound effects and per-stage music (driven by the same events)
+    render/human.ts    the rectangle people: jointed limbs (2-bone IK), walk cycle, recoil, per-role gear for enemies and operators, corpses
+    render/tank.ts     the tank (rolling treads, turning turret) and its burnt-out wreck
+    render/level.ts    biome palettes, ground decor, obstacles extruded in 3/4 view, tree canopies
+    render/pickups.ts  gems, hearts, shields, magnets, chests
+test/              vitest specs: simulation, progression/run, levels/cover/navigation
+scripts/simulate.ts  headless bot runs used by npm run sim
+```
+
+Design rules:
+
+- **Everyone is driven by an `InputState`.** Local keyboard and AI produce the same struct; `step()` doesn't know the difference.
+- **The simulation is deterministic and serializable.** Plain-data state, fixed timestep, seeded RNG kept in the world. No `Math.random()` or DOM in `src/shared`. (Spatial grids, the nav grid and the flow field are derived caches, rebuilt rather than saved.)
+- **Effects are events.** `step()` emits `shot` / `hit` / `death` / `pickup` / `levelup` / `tank` / `assault`…; the client decides how they look.
+
+## Tuning knobs
+
+Most balance lives in a few places: `ENEMIES` (each with a `role`: range band, aggression, flanking, peek/hide timing, accuracy, fire rate), `hpScale`, `targetAlive`, `enemyGunLevel` and `RUN_LENGTH` in `director.ts`; `ENEMY_DAMAGE_SCALE`, `ENEMY_BULLET_SPEED` and `LOW_COVER_PASS` in `world.ts`; `xpForLevel`, `PASSIVES` and the card weights in `progression.ts`; `GUN_LEVELS` and `EVOLUTIONS` in `guns.ts`. Run `npm run sim` after changing them.

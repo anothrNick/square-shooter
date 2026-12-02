@@ -1,0 +1,256 @@
+import { GUNS } from '../shared/guns';
+import type { ObstacleKind } from '../shared/level';
+import { OPERATORS } from '../shared/operators';
+import { CORPSE_LIFE, type Corpse } from './render/human';
+
+export const WRECK_LIFE = 30;
+import type { GameEvent } from '../shared/types';
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  grow: number;
+  life: number;
+  maxLife: number;
+  color: [number, number, number];
+}
+
+/** Purely cosmetic, client-side effects driven by simulation events. */
+export class Effects {
+  particles: Particle[] = [];
+  flashes = new Map<number, number>(); // human id -> seconds of hit flash left
+  recoil = new Map<number, number>(); // human id -> 0..1 gun kick
+  corpses: Corpse[] = [];
+  muzzle: { x: number; y: number; life: number }[] = [];
+  shake = 0;
+  banner: { text: string; sub?: string; life: number } | null = null;
+  popups: { x: number; y: number; text: string; life: number; color: string }[] = [];
+  rings: { x: number; y: number; r: number; life: number; maxLife: number; color: string }[] = [];
+  /** full-screen tint flash (level up, final assault) */
+  /** burnt-out tanks */
+  wrecks: { x: number; y: number; age: number; side: number }[] = [];
+  flash: { color: string; life: number; maxLife: number } | null = null;
+
+  constructor(
+    private localId: () => number,
+    private debris: (kind: ObstacleKind) => string,
+  ) {}
+
+  handle(events: GameEvent[]) {
+    for (const e of events) {
+      switch (e.type) {
+        case 'shot':
+          if (e.gun !== 'flamer') this.muzzle.push({ x: e.x, y: e.y, life: 0.05 });
+          this.recoil.set(e.by, e.gun === 'flamer' ? 0.25 : e.gun === 'smg' ? 0.6 : 1);
+          if (e.ownerId === this.localId()) this.shake = Math.max(this.shake, e.gun === 'shotgun' || e.gun === 'launcher' ? 4 : 1);
+          break;
+        case 'hit':
+          this.flashes.set(e.targetId, 0.12);
+          if (e.damage === 0) break; // invulnerable target
+          // the original "blood" squares that grow and fade, plus a few spatters
+          this.add(e.x, e.y, 0, 0, 1, 18, 0.2, [200, 0, 0]);
+          for (let i = 0; i < (this.particles.length > 1500 ? 1 : 4); i++) {
+            const a = Math.random() * Math.PI * 2;
+            const s = 40 + Math.random() * 80;
+            this.add(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s, 2, 0, 0.35, [160, 0, 0]);
+          }
+          if (e.targetId === this.localId()) this.shake = Math.max(this.shake, 8);
+          break;
+        case 'death':
+          if (e.kind === 'tank') {
+            // the tank goes up in a fireball and leaves a burning wreck
+            this.wrecks.push({ x: e.footX, y: e.footY, age: 0, side: e.fall });
+            this.rings.push({ x: e.footX, y: e.footY - 20, r: 120, life: 0.5, maxLife: 0.5, color: '255,150,40' });
+            for (let i = 0; i < 40; i++) {
+              const a = Math.random() * Math.PI * 2;
+              const s = 60 + Math.random() * 260;
+              this.add(e.footX, e.footY - 20, Math.cos(a) * s, Math.sin(a) * s - 40, 4 + Math.random() * 6, 8, 0.8, Math.random() < 0.5 ? [255, 150, 40] : [70, 66, 60]);
+            }
+            this.shake = Math.max(this.shake, 14);
+            break;
+          }
+          if (e.killerId !== 0) {
+            this.corpses.push({ x: e.footX, y: e.footY, colors: e.colors, facing: e.facing, kind: e.kind, id: e.id, fall: e.fall, age: 0 });
+            if (this.corpses.length > 60) this.corpses.shift();
+          }
+          for (let i = 0; i < (this.particles.length > 1500 ? 6 : 18); i++) {
+            const a = Math.random() * Math.PI * 2;
+            const s = 30 + Math.random() * 160;
+            this.add(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s, 2 + Math.random() * 3, 0, 0.6, [140, 0, 0]);
+          }
+          break;
+        case 'pickup':
+          if (e.id !== this.localId()) break;
+          if (e.kind === 'heart') this.popup(e.x, e.y - 20, `+${e.value} HP`, '#ff6b6b');
+          else if (e.kind === 'shield') this.popup(e.x, e.y - 20, `+${e.value} armor`, '#6bb8ff');
+          else if (e.kind === 'magnet') this.popup(e.x, e.y - 20, 'Magnet!', '#ffffff');
+          else if (e.kind === 'chest') this.popup(e.x, e.y - 20, 'Chest!', '#ffd54a');
+          break;
+        case 'explosion':
+          this.rings.push({ x: e.x, y: e.y, r: e.r, life: 0.3, maxLife: 0.3, color: '255,170,60' });
+          for (let i = 0; i < 14; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const s = 60 + Math.random() * e.r * 3;
+            this.add(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s, 4 + Math.random() * 4, 6, 0.45, Math.random() < 0.5 ? [255, 160, 40] : [90, 80, 70]);
+          }
+          this.shake = Math.max(this.shake, 5);
+          break;
+        case 'levelup':
+          if (e.id === this.localId()) this.flash = { color: '255,230,120', life: 0.35, maxLife: 0.35 };
+          break;
+        case 'evolve':
+          if (e.id === this.localId()) this.banner = { text: e.name, sub: 'Weapon evolved!', life: 2.5 };
+          break;
+        case 'elite':
+          this.banner = { text: 'An Elite approaches', sub: 'It drops a chest', life: 2.5 };
+          break;
+        case 'operator': {
+          if (e.ownerId !== this.localId()) break;
+          const info = OPERATORS[e.role];
+          this.banner = { text: `${info.callsign} joins the squad`, sub: e.role === 'medic' ? 'Medic: heals you over time' : `${info.role} · carries the ${GUNS[e.role].name}`, life: 2.2 };
+          break;
+        }
+        case 'squad':
+          this.banner = { text: 'Squad incoming', sub: 'A group is moving in together', life: 2 };
+          break;
+        case 'assault':
+          this.banner = { text: 'FINAL ASSAULT', sub: 'Everything they have. Hold out as long as you can.', life: 4 };
+          this.flash = { color: '120,0,0', life: 1.2, maxLife: 1.2 };
+          this.shake = 12;
+          break;
+        case 'tank':
+          this.banner = { text: 'TANK!', sub: 'Heavy armor inbound: watch for its shells', life: 2.6 };
+          this.shake = Math.max(this.shake, 6);
+          break;
+        case 'impact': {
+          const c = hexToRgb(this.debris(e.kind));
+          for (let i = 0; i < 3; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const s = 30 + Math.random() * 60;
+            this.add(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s - 20, 2, 0, 0.3, c);
+          }
+          break;
+        }
+        case 'destroy': {
+          const c = hexToRgb(this.debris(e.kind));
+          for (let i = 0; i < 18; i++) {
+            const px = e.x + Math.random() * e.w;
+            const py = e.y - 10 + Math.random() * e.h;
+            const a = Math.random() * Math.PI * 2;
+            const s = 40 + Math.random() * 120;
+            this.add(px, py, Math.cos(a) * s, Math.sin(a) * s - 40, 3 + Math.random() * 3, 0, 0.6, c);
+          }
+          this.shake = Math.max(this.shake, 3);
+          break;
+        }
+        case 'area':
+          this.banner = { text: e.name, life: 3 };
+          break;
+      }
+    }
+  }
+
+  /** Black smoke curling off a damaged tank or a wreck. */
+  smoke(x: number, y: number) {
+    const g = 40 + Math.random() * 30;
+    this.add(x + (Math.random() - 0.5) * 20, y, (Math.random() - 0.5) * 10, -25 - Math.random() * 20, 5 + Math.random() * 4, 10, 1.4, [g, g, g]);
+  }
+
+  /** Kicked-up dust at a sprinting runner's feet. */
+  dust(x: number, y: number, color: [number, number, number]) {
+    const a = Math.PI + (Math.random() - 0.5) * 1.2;
+    this.add(x + (Math.random() - 0.5) * 8, y, Math.cos(a) * 20, -10 - Math.random() * 15, 3 + Math.random() * 2, 6, 0.4, color);
+  }
+
+  /** A Medic's heal: a green plus rises off you, with a few sparkles. */
+  heal(x: number, y: number) {
+    this.popups.push({ x, y, text: '+', life: 0.9, color: '#69db7c' });
+    for (let i = 0; i < 4; i++) this.add(x + (Math.random() - 0.5) * 16, y + 10 + Math.random() * 20, 0, -30 - Math.random() * 20, 2, 0, 0.6, [105, 219, 124]);
+  }
+
+  private popup(x: number, y: number, text: string, color: string) {
+    this.popups.push({ x, y, text, life: 1.2, color });
+  }
+
+  private add(x: number, y: number, vx: number, vy: number, size: number, grow: number, life: number, color: [number, number, number]) {
+    this.particles.push({ x, y, vx, vy, size, grow, life, maxLife: life, color });
+  }
+
+  update(dt: number) {
+    for (const p of this.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.9;
+      p.vy *= 0.9;
+      p.size += p.grow * dt;
+      p.life -= dt;
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+    for (const [id, r] of this.recoil) {
+      if (r - dt * 10 <= 0) this.recoil.delete(id);
+      else this.recoil.set(id, r - dt * 10);
+    }
+    for (const k of this.corpses) k.age += dt;
+    for (const wr of this.wrecks) {
+      wr.age += dt;
+      if (wr.age < 15 && Math.random() < dt * 5) this.smoke(wr.x, wr.y - 30);
+    }
+    this.wrecks = this.wrecks.filter((wr) => wr.age < WRECK_LIFE);
+    this.corpses = this.corpses.filter((k) => k.age < CORPSE_LIFE);
+    for (const [id, t] of this.flashes) {
+      if (t - dt <= 0) this.flashes.delete(id);
+      else this.flashes.set(id, t - dt);
+    }
+    for (const p of this.popups) {
+      p.life -= dt;
+      p.y -= 30 * dt;
+    }
+    this.popups = this.popups.filter((p) => p.life > 0);
+    for (const r of this.rings) r.life -= dt;
+    this.rings = this.rings.filter((r) => r.life > 0);
+    if (this.flash && (this.flash.life -= dt) <= 0) this.flash = null;
+    for (const m of this.muzzle) m.life -= dt;
+    this.muzzle = this.muzzle.filter((m) => m.life > 0);
+    this.shake = Math.max(0, this.shake - dt * 40);
+    if (this.banner && (this.banner.life -= dt) <= 0) this.banner = null;
+  }
+
+  draw(ctx: CanvasRenderingContext2D) {
+    for (const p of this.particles) {
+      const a = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = `rgba(${p.color[0]},${p.color[1]},${p.color[2]},${a})`;
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    }
+    for (const r of this.rings) {
+      const t = 1 - r.life / r.maxLife;
+      ctx.strokeStyle = `rgba(${r.color},${1 - t})`;
+      ctx.lineWidth = 6 * (1 - t) + 1;
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.r * (0.4 + 0.6 * t), r.r * (0.4 + 0.6 * t) * 0.7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(255,220,140,${0.5 * (1 - t)})`;
+      ctx.fill();
+    }
+    ctx.fillStyle = '#fff6b0';
+    for (const m of this.muzzle) ctx.fillRect(m.x - 4, m.y - 4, 8, 8);
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    for (const p of this.popups) {
+      ctx.fillStyle = `rgba(0,0,0,${Math.min(1, p.life) * 0.5})`;
+      ctx.fillText(p.text, p.x + 1, p.y + 1);
+      ctx.globalAlpha = Math.min(1, p.life);
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const h = hex.replace('#', '');
+  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h.slice(0, 6), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}

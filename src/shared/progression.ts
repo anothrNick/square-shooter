@@ -1,0 +1,273 @@
+import { EVOLUTIONS, GUN_LEVELS, GUN_ORDER, GUNS, MAX_GUN_LEVEL, type GunDef, type GunId, type GunMod } from './guns';
+import { nextRandom } from './math';
+import { OPERATORS } from './operators';
+import type { GunState, Human, Progression, World } from './types';
+
+// --- passives -----------------------------------------------------------------------------------
+
+export type PassiveId = 'might' | 'haste' | 'quickhands' | 'vitality' | 'plating' | 'swiftness' | 'magnet' | 'growth' | 'regen' | 'luck';
+
+export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: number }> = {
+  might: { name: 'Might', desc: '+10% damage for all guns', max: 5 },
+  haste: { name: 'Haste', desc: '+8% fire rate for all guns', max: 5 },
+  quickhands: { name: 'Quick Hands', desc: '-8% reload time', max: 5 },
+  vitality: { name: 'Vitality', desc: '+20 max health', max: 5 },
+  plating: { name: 'Plating', desc: '+20 max armor (armor soaks 60% of each hit)', max: 5 },
+  swiftness: { name: 'Swiftness', desc: '+8% move speed', max: 5 },
+  magnet: { name: 'Magnet', desc: '+35% pickup radius', max: 5 },
+  growth: { name: 'Growth', desc: '+10% XP', max: 5 },
+  regen: { name: 'Medic', desc: 'Doc joins your squad and patches you up: +0.4 health per second per level', max: 5 },
+  luck: { name: 'Luck', desc: '+20% drop chance, sometimes a 4th choice', max: 5 },
+};
+export const PASSIVE_ORDER = Object.keys(PASSIVES) as PassiveId[];
+
+export const MAX_GUNS = 4;
+export const MAX_PASSIVES = 5;
+export const START_REROLLS = 3;
+
+export const passiveLevel = (h: Human, id: PassiveId) => h.prog?.passives[id] ?? 0;
+
+// --- XP -----------------------------------------------------------------------------------------
+
+/** XP needed to go from `level` to `level + 1`. Quick at first, slower later. */
+export const xpForLevel = (level: number) => Math.round(5 + (level - 1) * 4 + Math.pow(level - 1, 2) * 0.2);
+
+export function newProgression(): Progression {
+  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, choices: null, rerolls: START_REROLLS };
+}
+
+/** Adds XP (Growth applied); returns how many levels were gained. */
+export function addXp(h: Human, amount: number): number {
+  const p = h.prog;
+  if (!p) return 0;
+  p.xp += amount * (1 + 0.1 * passiveLevel(h, 'growth'));
+  let gained = 0;
+  while (p.xp >= p.xpNext) {
+    p.xp -= p.xpNext;
+    p.level++;
+    p.xpNext = xpForLevel(p.level);
+    p.pending++;
+    gained++;
+  }
+  return gained;
+}
+
+// --- gun stats ----------------------------------------------------------------------------------
+
+export interface GunStats extends GunDef {
+  noReload: boolean;
+}
+
+/** Effective stats of a held gun: base + its levels + evolution + the owner's passives. */
+export function gunStats(g: GunState, passives: Progression['passives'] = {}): GunStats {
+  const d = GUNS[g.id];
+  const m: Required<GunMod> = { dmg: 0, rate: 0, pellets: 0, pierce: 0, clip: 0, range: 0, blast: 0 };
+  const add = (mod: GunMod) => {
+    for (const k of Object.keys(mod) as (keyof GunMod)[]) m[k] += mod[k] ?? 0;
+  };
+  const levels = GUN_LEVELS[g.id];
+  for (let i = 0; i < g.level - 1 && i < levels.length; i++) add(levels[i].mod);
+  const evo = g.evolved ? EVOLUTIONS[g.id] : null;
+  if (evo) add(evo.mod);
+  const lv = (id: PassiveId) => passives[id] ?? 0;
+  return {
+    ...d,
+    name: evo ? evo.name : d.name,
+    bulletColor: evo ? evo.bulletColor : d.bulletColor,
+    damage: d.damage * (1 + m.dmg) * (1 + 0.1 * lv('might')),
+    fireInterval: d.fireInterval / ((1 + m.rate) * (1 + 0.08 * lv('haste'))),
+    clip: Math.round(d.clip * (1 + m.clip)),
+    reloadTime: d.reloadTime * (1 - 0.08 * lv('quickhands')),
+    pellets: d.pellets + m.pellets,
+    pierce: d.pierce + m.pierce,
+    range: d.range * (1 + m.range),
+    blast: d.blast * (1 + m.blast),
+    noReload: !!evo?.noReload,
+  };
+}
+
+export function newGunState(id: GunId): GunState {
+  return { id, level: 1, evolved: false, ammo: GUNS[id].clip, cooldown: 0, reloadTimer: 0 };
+}
+
+// --- level-up choices ---------------------------------------------------------------------------
+
+export type ChoiceKind = 'newGun' | 'gunLevel' | 'evolve' | 'newPassive' | 'passiveLevel' | 'heal' | 'armor';
+
+export interface Choice {
+  kind: ChoiceKind;
+  gun?: GunId;
+  passive?: PassiveId;
+  name: string;
+  desc: string;
+  /** the level you'd be at after picking it (1 for new things) */
+  level: number;
+  maxLevel: number;
+}
+
+/** Evolutions you qualify for right now: a max-level gun plus its paired passive. */
+export function evolvableGuns(h: Human): GunId[] {
+  return h.guns.filter((g) => !g.evolved && g.level >= MAX_GUN_LEVEL && passiveLevel(h, EVOLUTIONS[g.id].passive) > 0).map((g) => g.id);
+}
+
+/**
+ * Every card you could be offered, with a weight. Weights lean on what you already have, so
+ * a run snowballs into a build instead of spreading thin:
+ * - levels for guns/passives you own are much likelier than new things
+ * - an item's evolution partner gets a boost once you own the other half
+ * - a ready evolution is the most likely card of all
+ */
+export function choicePool(h: Human): { c: Choice; weight: number }[] {
+  const out: { c: Choice; weight: number }[] = [];
+  const owned = new Set(h.guns.map((g) => g.id));
+  const passives = h.prog?.passives ?? {};
+  const ownedPassives = PASSIVE_ORDER.filter((p) => (passives[p] ?? 0) > 0);
+  const pairedWithOwnedGun = (p: PassiveId) => h.guns.some((g) => EVOLUTIONS[g.id].passive === p);
+
+  for (const id of evolvableGuns(h)) {
+    const e = EVOLUTIONS[id];
+    out.push({ c: { kind: 'evolve', gun: id, name: `${OPERATORS[id].callsign}: ${GUNS[id].name} → ${e.name}`, desc: e.desc, level: MAX_GUN_LEVEL, maxLevel: MAX_GUN_LEVEL }, weight: 12 });
+  }
+  for (const g of h.guns) {
+    if (g.level >= MAX_GUN_LEVEL) continue;
+    const gunName = g.evolved ? EVOLUTIONS[g.id].name : GUNS[g.id].name;
+    const name = `${OPERATORS[g.id].callsign} · ${gunName}`;
+    out.push({ c: { kind: 'gunLevel', gun: g.id, name, desc: GUN_LEVELS[g.id][g.level - 1].desc, level: g.level + 1, maxLevel: MAX_GUN_LEVEL }, weight: 3 });
+  }
+  if (h.guns.length < MAX_GUNS) {
+    for (const id of GUN_ORDER) {
+      if (owned.has(id)) continue;
+      const partner = (passives[EVOLUTIONS[id].passive] ?? 0) > 0;
+      const op = OPERATORS[id];
+      out.push({ c: { kind: 'newGun', gun: id, name: `${op.role} · ${GUNS[id].name}`, desc: `${op.callsign} joins your squad. ${GUNS[id].desc}`, level: 1, maxLevel: MAX_GUN_LEVEL }, weight: partner ? 2.4 : 1.2 });
+    }
+  }
+  for (const p of ownedPassives) {
+    const lvl = passives[p]!;
+    if (lvl >= PASSIVES[p].max) continue;
+    out.push({ c: { kind: 'passiveLevel', passive: p, name: PASSIVES[p].name, desc: PASSIVES[p].desc, level: lvl + 1, maxLevel: PASSIVES[p].max }, weight: pairedWithOwnedGun(p) ? 3.5 : 2.2 });
+  }
+  if (ownedPassives.length < MAX_PASSIVES) {
+    for (const p of PASSIVE_ORDER) {
+      if ((passives[p] ?? 0) > 0) continue;
+      out.push({ c: { kind: 'newPassive', passive: p, name: PASSIVES[p].name, desc: PASSIVES[p].desc, level: 1, maxLevel: PASSIVES[p].max }, weight: pairedWithOwnedGun(p) ? 2.5 : 1 });
+    }
+  }
+  return out;
+}
+
+/** Fallback cards once everything is maxed out. */
+const FILLERS: Choice[] = [
+  { kind: 'heal', name: 'Field Dressing', desc: 'Restore 40 health', level: 1, maxLevel: 1 },
+  { kind: 'armor', name: 'Spare Plates', desc: 'Restore 40 armor', level: 1, maxLevel: 1 },
+];
+
+/** 3 weighted-random distinct cards (sometimes 4 with Luck). */
+export function rollChoices(h: Human, rand: () => number): Choice[] {
+  const pool = choicePool(h);
+  const count = 3 + (rand() < 0.1 * passiveLevel(h, 'luck') ? 1 : 0);
+  const out: Choice[] = [];
+  while (out.length < count && pool.length) {
+    let roll = rand() * pool.reduce((s, p) => s + p.weight, 0);
+    let i = 0;
+    while (i < pool.length - 1 && (roll -= pool[i].weight) >= 0) i++;
+    out.push(pool[i].c);
+    pool.splice(i, 1);
+  }
+  for (const f of FILLERS) if (out.length < 2) out.push(f);
+  return out;
+}
+
+export function applyChoice(h: Human, c: Choice) {
+  const p = h.prog!;
+  switch (c.kind) {
+    case 'newGun':
+      if (h.guns.length < MAX_GUNS && !h.guns.some((g) => g.id === c.gun)) h.guns.push(newGunState(c.gun!));
+      break;
+    case 'gunLevel': {
+      const g = h.guns.find((x) => x.id === c.gun);
+      if (g && g.level < MAX_GUN_LEVEL) g.level++;
+      break;
+    }
+    case 'evolve': {
+      const g = h.guns.find((x) => x.id === c.gun);
+      if (g) g.evolved = true;
+      break;
+    }
+    case 'newPassive':
+    case 'passiveLevel': {
+      const id = c.passive!;
+      p.passives[id] = Math.min(PASSIVES[id].max, (p.passives[id] ?? 0) + 1);
+      if (id === 'vitality') {
+        h.maxHp += 20;
+        h.hp += 20;
+      }
+      if (id === 'plating') {
+        h.maxArmor += 20;
+        h.armor += 20;
+      }
+      break;
+    }
+    case 'heal':
+      h.hp = Math.min(h.maxHp, h.hp + 40);
+      break;
+    case 'armor':
+      h.armor = Math.min(h.maxArmor, h.armor + 40);
+      break;
+  }
+  // a magazine resize shouldn't leave you with more rounds than fit, or none at all
+  for (const g of h.guns) g.ammo = Math.min(Math.max(g.ammo, 1), gunStats(g, p.passives).clip);
+}
+
+// --- level-up flow (pauses the run while the player picks) -------------------------------------
+
+export function openLevelUp(w: World, h: Human) {
+  const p = h.prog!;
+  if (p.pending <= 0) return;
+  p.choices = rollChoices(h, () => nextRandom(w.rng));
+  w.phase = 'levelup';
+  w.events.push({ type: 'levelup', id: h.id, level: p.level });
+}
+
+function closeOrNext(w: World, h: Human) {
+  const p = h.prog!;
+  p.pending--;
+  if (p.pending > 0) p.choices = rollChoices(h, () => nextRandom(w.rng));
+  else {
+    p.choices = null;
+    w.phase = 'playing';
+  }
+}
+
+export function chooseUpgrade(w: World, h: Human, index: number): boolean {
+  const c = h.prog?.choices?.[index];
+  if (w.phase !== 'levelup' || !c) return false;
+  applyChoice(h, c);
+  if (c.kind === 'evolve') w.queued.push({ type: 'evolve', id: h.id, gun: c.gun!, name: EVOLUTIONS[c.gun!].name });
+  closeOrNext(w, h);
+  return true;
+}
+
+export function rerollChoices(w: World, h: Human): boolean {
+  const p = h.prog;
+  if (w.phase !== 'levelup' || !p || p.rerolls <= 0) return false;
+  p.rerolls--;
+  p.choices = rollChoices(h, () => nextRandom(w.rng));
+  return true;
+}
+
+export function skipLevelUp(w: World, h: Human): boolean {
+  if (w.phase !== 'levelup' || !h.prog?.choices) return false;
+  closeOrNext(w, h);
+  return true;
+}
+
+/** Chests evolve a gun if one qualifies, otherwise they're a free level-up. */
+export function openChest(w: World, h: Human) {
+  const ready = evolvableGuns(h);
+  if (ready.length) {
+    const id = ready[Math.floor(nextRandom(w.rng) * ready.length)];
+    h.guns.find((g) => g.id === id)!.evolved = true;
+    w.events.push({ type: 'evolve', id: h.id, gun: id, name: EVOLUTIONS[id].name });
+  } else if (h.prog) h.prog.pending++;
+}

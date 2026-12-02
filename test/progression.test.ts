@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import { spawnEnemy, ENEMIES } from '../src/shared/director';
+import { MAX_GUN_LEVEL } from '../src/shared/guns';
+import { emptyLevel } from '../src/shared/level';
+import { applyChoice, choicePool, chooseUpgrade, gunStats, MAX_GUNS, rerollChoices, rollChoices, xpForLevel } from '../src/shared/progression';
+import { emptyInput } from '../src/shared/types';
+import { createWorld, foot, MAX_GEMS, placeAtFoot, spawnHuman, spawnPickup, step } from '../src/shared/world';
+
+function arena() {
+  const w = createWorld(3, emptyLevel());
+  w.spawning = false;
+  const p = spawnHuman(w, { team: 'player', name: 'P', x: 0, y: 0, guns: ['pistol'] });
+  placeAtFoot(p, { x: 800, y: 500 });
+  p.input = { ...emptyInput(), aimX: 900, aimY: 450 };
+  return { w, p };
+}
+
+describe('xp and level ups', () => {
+  it('walking over gems levels you up and pauses for a choice', () => {
+    const { w, p } = arena();
+    const f = foot(p);
+    spawnPickup(w, 'xp', f.x + 30, f.y, xpForLevel(1));
+    for (let i = 0; i < 30 && w.phase === 'playing'; i++) step(w);
+    expect(p.prog!.level).toBe(2);
+    expect(w.phase).toBe('levelup');
+    expect(p.prog!.choices!.length).toBeGreaterThanOrEqual(3);
+    // the run is paused while choosing
+    const t = w.runTime;
+    step(w);
+    expect(w.runTime).toBe(t);
+    expect(chooseUpgrade(w, p, 0)).toBe(true);
+    expect(w.phase).toBe('playing');
+  });
+
+  it('gems out of reach stay put; the magnet pulls them all', () => {
+    const { w, p } = arena();
+    const f = foot(p);
+    spawnPickup(w, 'xp', f.x + 600, f.y, 1);
+    spawnPickup(w, 'magnet', f.x + 20, f.y, 1);
+    for (let i = 0; i < 10; i++) step(w);
+    expect(w.pickups.find((x) => x.kind === 'xp')!.pull).toBe(true);
+    for (let i = 0; i < 120; i++) step(w);
+    expect(w.pickups.length).toBe(0);
+  });
+
+  it('hearts heal and shields add armor, capped at max', () => {
+    const { w, p } = arena();
+    p.hp = 50;
+    const f = foot(p);
+    spawnPickup(w, 'heart', f.x + 10, f.y, 30);
+    spawnPickup(w, 'shield', f.x - 10, f.y, 999);
+    for (let i = 0; i < 20; i++) step(w);
+    expect(p.hp).toBe(80);
+    expect(p.armor).toBe(p.maxArmor);
+  });
+
+  it('too many gems merge into older ones', () => {
+    const { w } = arena();
+    for (let i = 0; i < MAX_GEMS; i++) spawnPickup(w, 'xp', 50 + (i % 30) * 10, 100 + Math.floor(i / 30) * 10, 1);
+    const e = spawnEnemy(w, ENEMIES[0], { x: 1400, y: 900 });
+    e.hp = 1;
+    e.xpValue = 5;
+    e.brain = undefined; // hold still
+    p_kill(w, e);
+    expect(w.pickups.filter((x) => x.kind === 'xp').length).toBe(MAX_GEMS);
+    expect(w.pickups[0].value).toBe(6);
+  });
+});
+
+function p_kill(w: ReturnType<typeof createWorld>, e: ReturnType<typeof spawnHuman>) {
+  const p = w.humans.find((h) => h.team === 'player')!;
+  p.input = { ...emptyInput(), aimX: e.x + 8, aimY: e.y + 15, fire: true };
+  for (let i = 0; i < 120 && e.alive; i++) step(w);
+  expect(e.alive).toBe(false);
+}
+
+describe('choices', () => {
+  const rand = (seed = 1) => {
+    let s = seed;
+    return () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  };
+
+  it('offers distinct cards', () => {
+    const { p } = arena();
+    for (let i = 0; i < 20; i++) {
+      const cs = rollChoices(p, rand(i + 1));
+      expect(new Set(cs.map((c) => c.kind + c.gun + c.passive)).size).toBe(cs.length);
+    }
+  });
+
+  it('leans toward what you already own', () => {
+    const { p } = arena();
+    applyChoice(p, { kind: 'newPassive', passive: 'might', name: '', desc: '', level: 1, maxLevel: 5 });
+    const pool = choicePool(p);
+    const weight = (pred: (c: (typeof pool)[number]['c']) => boolean) => pool.find((x) => pred(x.c))!.weight;
+    expect(weight((c) => c.kind === 'gunLevel' && c.gun === 'pistol')).toBeGreaterThan(weight((c) => c.kind === 'newGun' && c.gun === 'smg'));
+    expect(weight((c) => c.kind === 'passiveLevel' && c.passive === 'might')).toBeGreaterThan(weight((c) => c.kind === 'newPassive' && c.passive === 'growth'));
+    // the shotgun evolves with Might, so it's a likelier new gun than the SMG
+    expect(weight((c) => c.kind === 'newGun' && c.gun === 'shotgun')).toBeGreaterThan(weight((c) => c.kind === 'newGun' && c.gun === 'smg'));
+    // Haste is the pistol's partner
+    expect(weight((c) => c.kind === 'newPassive' && c.passive === 'haste')).toBeGreaterThan(weight((c) => c.kind === 'newPassive' && c.passive === 'growth'));
+  });
+
+  it('stops offering new guns when your slots are full, and maxed items disappear', () => {
+    const { p } = arena();
+    for (const gun of ['smg', 'shotgun', 'rifle'] as const) applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
+    expect(p.guns.length).toBe(MAX_GUNS);
+    p.guns[0].level = MAX_GUN_LEVEL;
+    const pool = choicePool(p);
+    expect(pool.some((x) => x.c.kind === 'newGun')).toBe(false);
+    expect(pool.some((x) => x.c.kind === 'gunLevel' && x.c.gun === 'pistol')).toBe(false);
+  });
+
+  it('levels make guns stronger; max level plus the partner passive offers an evolution', () => {
+    const { w, p } = arena();
+    const base = gunStats(p.guns[0]);
+    p.guns[0].level = MAX_GUN_LEVEL;
+    const maxed = gunStats(p.guns[0]);
+    expect(maxed.pellets).toBe(base.pellets + 2);
+    expect(maxed.damage).toBeGreaterThan(base.damage * 1.7);
+    expect(choicePool(p).some((x) => x.c.kind === 'evolve')).toBe(false);
+    applyChoice(p, { kind: 'newPassive', passive: 'haste', name: '', desc: '', level: 1, maxLevel: 5 });
+    const evo = choicePool(p).find((x) => x.c.kind === 'evolve')!;
+    expect(evo.c.gun).toBe('pistol');
+    w.phase = 'levelup';
+    p.prog!.pending = 1;
+    p.prog!.choices = [evo.c];
+    chooseUpgrade(w, p, 0);
+    expect(p.guns[0].evolved).toBe(true);
+    expect(gunStats(p.guns[0], p.prog!.passives).name).toBe('Twin Fang');
+  });
+
+  it('rerolls are limited', () => {
+    const { w, p } = arena();
+    p.prog!.pending = 1;
+    w.phase = 'levelup';
+    p.prog!.choices = rollChoices(p, rand());
+    let n = 0;
+    while (rerollChoices(w, p)) n++;
+    expect(n).toBe(3);
+  });
+
+  it('elites drop a chest that evolves a ready gun', () => {
+    const { w, p } = arena();
+    p.guns[0].level = MAX_GUN_LEVEL;
+    applyChoice(p, { kind: 'newPassive', passive: 'haste', name: '', desc: '', level: 1, maxLevel: 5 });
+    const f = foot(p);
+    spawnPickup(w, 'chest', f.x + 10, f.y, 1);
+    for (let i = 0; i < 10; i++) step(w);
+    expect(p.guns[0].evolved).toBe(true);
+  });
+});
+
+describe('the run', () => {
+  it('the director keeps a firefight going: a handful of armed enemies that keep their distance', () => {
+    const w = createWorld(11, undefined, 0);
+    const p = spawnHuman(w, { team: 'player', name: 'P', x: 0, y: 0, guns: ['pistol'] });
+    placeAtFoot(p, w.level.playerSpawn);
+    p.hp = p.maxHp = 1e9;
+    for (let i = 0; i < 60 * 20; i++) {
+      step(w);
+      if (w.phase === 'levelup') chooseUpgrade(w, p, 0);
+    }
+    const enemies = w.humans.filter((h) => h.team === 'enemy');
+    expect(enemies.length).toBeGreaterThanOrEqual(3);
+    expect(enemies.length).toBeLessThanOrEqual(10);
+    expect(enemies.every((e) => e.guns.length === 1)).toBe(true);
+    // they've closed in to fighting range, but nobody is hugging you
+    expect(enemies.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 600)).toBe(true);
+    expect(enemies.every((e) => Math.hypot(e.x - p.x, e.y - p.y) > 40)).toBe(true);
+  });
+
+});

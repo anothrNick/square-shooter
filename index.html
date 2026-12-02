@@ -1,42 +1,304 @@
 <!doctype html>
-<html class="no-js" lang="">
-    <head>
-        <meta charset="utf-8">
-        <meta http-equiv="x-ua-compatible" content="ie=edge">
-        <title>Pew Pew</title>
-        <meta name="description" content="">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Square Shooter</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+        font-family: system-ui, sans-serif;
+      }
+      canvas {
+        display: block;
+        cursor: none;
+      }
 
-        <link rel="manifest" href="site.webmanifest">
-        <link rel="apple-touch-icon" href="icon.png">
-        <style>
-        	* {
-        		box-sizing: border-box;
-        	}
-        	body {
-				margin: 0px;
-				padding: 0px;
-				background-color: #000000;
-                cursor: crosshair;
-			}
-			canvas {
-				padding: 0;
-				margin: auto;
-				display: block;
-				position: absolute;
-				top: 0;
-				bottom: 0;
-				left: 0;
-				right: 0;
-			}
-        </style>
-    </head>
-    <body>
-		<canvas id="canvas"></canvas>
+      /* ---- overlays (title, level up, pause, game over) ---- */
+      #overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(8, 12, 6, 0.6);
+        color: #eee;
+        padding: 16px;
+        box-sizing: border-box;
+      }
+      #overlay[hidden] {
+        display: none;
+      }
+      #overlay .panel {
+        width: min(980px, 100%);
+        max-height: 100%;
+        overflow: auto;
+        background: #1b1f1a;
+        border: 3px solid #000;
+        box-shadow: 8px 8px 0 rgba(0, 0, 0, 0.5);
+        padding: 22px 24px;
+        box-sizing: border-box;
+        text-align: center;
+      }
+      #overlay .panel.small {
+        width: min(620px, 100%);
+      }
+      #overlay h1 {
+        margin: 0 0 6px;
+        font-size: 30px;
+      }
+      #overlay h1 small {
+        font-size: 15px;
+        color: #9c9;
+      }
+      #overlay h3 {
+        margin: 0 0 6px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #9c9;
+      }
+      #overlay .tag {
+        color: #ffd54a;
+        margin: 0 0 16px;
+      }
+      #overlay .muted {
+        color: #777;
+      }
+      #overlay button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+      }
+      #overlay kbd {
+        font-size: 11px;
+        background: rgba(0, 0, 0, 0.2);
+        padding: 1px 5px;
+        margin-left: 6px;
+      }
+      #overlay .row {
+        display: flex;
+        gap: 10px;
+        justify-content: center;
+        margin: 16px 0 4px;
+        flex-wrap: wrap;
+      }
+      #overlay .go {
+        background: #ffd54a;
+        color: #000;
+        border: 3px solid #000;
+        font-weight: 800;
+        font-size: 17px;
+        padding: 10px 22px;
+        margin-top: 8px;
+      }
+      #overlay .ghost {
+        background: #2a3128;
+        border: 2px solid #000;
+        padding: 8px 14px;
+        font-weight: 700;
+      }
+      #overlay .ghost:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
 
-        <script src="guns.js"></script>
-        <script src="human.js"></script>
-        <script src="player.js"></script>
-        <script src="game.js"></script>
-	</body>
+      /* title */
+      #overlay .title h1 {
+        font-size: 44px;
+        letter-spacing: 0.02em;
+      }
+      #overlay .stages {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 10px;
+        margin-bottom: 16px;
+      }
+      #overlay .stage {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        text-align: left;
+        border: 3px solid #000;
+        padding: 12px;
+        min-height: 110px;
+        font-size: 12px;
+        opacity: 0.7;
+      }
+      #overlay .stage b {
+        font-size: 16px;
+      }
+      #overlay .stage.sel {
+        opacity: 1;
+        outline: 3px solid #ffd54a;
+        outline-offset: 2px;
+      }
+      #overlay .stage .num {
+        position: absolute;
+        right: 8px;
+        top: 6px;
+        opacity: 0.6;
+        font-weight: 800;
+      }
+      #overlay .stage.meadow { background: #3d6b2c; }
+      #overlay .stage.desert { background: #8c6d3f; }
+      #overlay .stage.snow { background: #6f8796; }
+      #overlay .stage.city { background: #4a4d52; }
+      #overlay .how {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+        font-size: 13px;
+        color: #bbb;
+        text-align: left;
+        margin-bottom: 12px;
+      }
+      #overlay .how b {
+        color: #fff;
+      }
+      #overlay .gem { color: #74c0fc; }
+      #overlay .hp { color: #ff6b6b; }
+      #overlay .ar { color: #4dabf7; }
+      #overlay .controls {
+        font-size: 12px;
+        color: #888;
+      }
+
+      /* level-up cards */
+      #overlay .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 12px;
+        margin: 14px 0 4px;
+      }
+      #overlay .card {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+        text-align: left;
+        background: #2a3128;
+        border: 3px solid #000;
+        padding: 14px 14px 16px;
+        min-height: 150px;
+        transition: transform 0.08s;
+      }
+      #overlay .card:hover {
+        transform: translateY(-3px);
+        background: #343d30;
+      }
+      #overlay .card .key {
+        position: absolute;
+        right: 10px;
+        top: 8px;
+        font-weight: 800;
+        opacity: 0.5;
+      }
+      #overlay .card .tagline {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        font-weight: 800;
+      }
+      #overlay .card.gun .tagline { color: #ffa94d; }
+      #overlay .card.passive .tagline { color: #74c0fc; }
+      #overlay .card.misc .tagline { color: #8ce99a; }
+      #overlay .card.evo {
+        background: #4a3b10;
+        border-color: #ffd54a;
+      }
+      #overlay .card.evo .tagline { color: #ffd54a; }
+      #overlay .card .name {
+        font-size: 18px;
+        font-weight: 800;
+      }
+      #overlay .card .lvl {
+        font-size: 12px;
+        color: #9c9;
+        margin-left: 4px;
+      }
+      #overlay .card .desc {
+        color: #ccc;
+        font-size: 13px;
+      }
+      #overlay .syn {
+        margin-top: auto;
+        font-size: 11px;
+        color: #888;
+      }
+      #overlay .syn.on {
+        color: #ffd54a;
+      }
+      #overlay .pips {
+        margin-left: 8px;
+        color: #9c9;
+        letter-spacing: 1px;
+        font-size: 11px;
+      }
+      #overlay .card .pips {
+        margin-left: 0;
+      }
+
+      /* build summary + stats */
+      #overlay .build {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        text-align: left;
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 2px solid #000;
+        font-size: 13px;
+      }
+      #overlay .build ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      #overlay .build li {
+        display: flex;
+        justify-content: space-between;
+        padding: 2px 0;
+      }
+      #overlay .build li.evo b {
+        color: #ffd54a;
+      }
+      #overlay .stats {
+        display: flex;
+        justify-content: center;
+        gap: 40px;
+        margin: 10px 0;
+      }
+      #overlay .stats div {
+        display: flex;
+        flex-direction: column;
+        color: #999;
+        font-size: 12px;
+      }
+      #overlay .stats b {
+        font-size: 26px;
+        color: #fff;
+      }
+      @media (max-width: 720px) {
+        #overlay .stages,
+        #overlay .how,
+        #overlay .build {
+          grid-template-columns: 1fr 1fr;
+        }
+        #overlay .title h1 {
+          font-size: 32px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
 </html>
