@@ -182,6 +182,27 @@ describe('choices', () => {
     expect(banishChoice(w, p, 0)).toBe(false);
   });
 
+  it('offers a patch-up card that restores a portion of health, likelier the more hurt you are', () => {
+    const { p } = arena();
+    expect(choicePool(p).some((x) => x.c.kind === 'heal')).toBe(false); // full health: not offered
+    p.hp = 80;
+    const lightly = choicePool(p).find((x) => x.c.kind === 'heal')!;
+    p.hp = 25;
+    const badly = choicePool(p).find((x) => x.c.kind === 'heal')!;
+    expect(lightly).toBeDefined();
+    expect(badly.weight).toBeGreaterThan(lightly.weight);
+    applyChoice(p, badly.c);
+    expect(p.hp).toBeCloseTo(25 + p.maxHp * 0.3, 5); // a portion, not a full heal
+    p.hp = p.maxHp - 5;
+    applyChoice(p, badly.c);
+    expect(p.hp).toBe(p.maxHp); // never past max
+    // and armor gets the same treatment
+    p.armor = 0;
+    const plates = choicePool(p).find((x) => x.c.kind === 'armor')!;
+    applyChoice(p, plates.c);
+    expect(p.armor).toBeCloseTo(p.maxArmor * 0.5, 5);
+  });
+
   it('rerolls are limited', () => {
     const { w, p } = arena();
     p.prog!.pending = 1;

@@ -30,6 +30,8 @@ export class Effects {
   popups: { x: number; y: number; text: string; life: number; color: string }[] = [];
   rings: { x: number; y: number; r: number; life: number; maxLife: number; color: string }[] = [];
   /** full-screen tint flash (level up, final assault) */
+  /** directional hit indicators: which way the damage came from, fading */
+  hurtMarks: { angle: number; strength: number; life: number; maxLife: number; seed: number }[] = [];
   /** burnt-out tanks */
   wrecks: { x: number; y: number; age: number; side: number }[] = [];
   flash: { color: string; life: number; maxLife: number } | null = null;
@@ -153,6 +155,23 @@ export class Effects {
     }
   }
 
+  /**
+   * You took `damage` from direction `angle` (radians, screen space). Hits from about the same
+   * direction merge into one smear that gets stronger instead of stacking up.
+   */
+  hurtFrom(angle: number, damage: number) {
+    const strength = Math.min(1, 0.35 + damage / 25);
+    const near = this.hurtMarks.find((m) => Math.abs(Math.atan2(Math.sin(m.angle - angle), Math.cos(m.angle - angle))) < 0.35);
+    if (near) {
+      near.angle = angle;
+      near.strength = Math.min(1, Math.max(near.strength * (near.life / near.maxLife), 0) + strength * 0.6);
+      near.life = near.maxLife;
+      return;
+    }
+    this.hurtMarks.push({ angle, strength, life: 1.2, maxLife: 1.2, seed: Math.random() * 1000 });
+    if (this.hurtMarks.length > 6) this.hurtMarks.shift();
+  }
+
   /** Black smoke curling off a damaged tank or a wreck. */
   smoke(x: number, y: number) {
     const g = 40 + Math.random() * 30;
@@ -193,6 +212,8 @@ export class Effects {
       if (r - dt * 10 <= 0) this.recoil.delete(id);
       else this.recoil.set(id, r - dt * 10);
     }
+    for (const m of this.hurtMarks) m.life -= dt;
+    this.hurtMarks = this.hurtMarks.filter((m) => m.life > 0);
     for (const k of this.corpses) k.age += dt;
     for (const wr of this.wrecks) {
       wr.age += dt;

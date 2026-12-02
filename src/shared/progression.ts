@@ -167,14 +167,32 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
       out.push({ c: { kind: 'newPassive', passive: p, name: PASSIVES[p].name, desc: PASSIVES[p].desc, level: 1, maxLevel: PASSIVES[p].max }, weight: pairedWithOwnedGun(p) ? 2.5 : 1 });
     }
   }
+  // patch-up cards: a portion back, likelier the more you're hurting, never when you're nearly full
+  const hpLost = 1 - h.hp / h.maxHp;
+  if (hpLost > 0.1) out.push({ c: healCard(h), weight: 0.4 + hpLost * 5 });
+  if (h.maxArmor > 0) {
+    const armorLost = 1 - h.armor / h.maxArmor;
+    if (armorLost > 0.25) out.push({ c: armorCard(h), weight: 0.2 + armorLost * 2 });
+  }
   return out;
 }
 
+/** Field Dressing heals this share of max health; Spare Plates restores this share of max armor. */
+export const HEAL_SHARE = 0.3;
+export const ARMOR_SHARE = 0.5;
+
+function healCard(h: Human): Choice {
+  const amount = Math.round(Math.min(h.maxHp - h.hp, h.maxHp * HEAL_SHARE));
+  return { kind: 'heal', name: 'Field Dressing', desc: `Restore ${Math.round(HEAL_SHARE * 100)}% of your health (+${amount})`, level: 1, maxLevel: 1 };
+}
+
+function armorCard(h: Human): Choice {
+  const amount = Math.round(Math.min(h.maxArmor - h.armor, h.maxArmor * ARMOR_SHARE));
+  return { kind: 'armor', name: 'Spare Plates', desc: `Restore ${Math.round(ARMOR_SHARE * 100)}% of your armor (+${amount})`, level: 1, maxLevel: 1 };
+}
+
 /** Fallback cards once everything is maxed out. */
-const FILLERS: Choice[] = [
-  { kind: 'heal', name: 'Field Dressing', desc: 'Restore 40 health', level: 1, maxLevel: 1 },
-  { kind: 'armor', name: 'Spare Plates', desc: 'Restore 40 armor', level: 1, maxLevel: 1 },
-];
+const fillers = (h: Human): Choice[] => [healCard(h), armorCard(h)];
 
 /** 3 weighted-random distinct cards (sometimes 4 with Luck). */
 export function rollChoices(h: Human, rand: () => number, exclude: Choice[] = []): Choice[] {
@@ -189,7 +207,7 @@ export function rollChoices(h: Human, rand: () => number, exclude: Choice[] = []
     out.push(pool[i].c);
     pool.splice(i, 1);
   }
-  for (const f of FILLERS) if (out.length < 2) out.push(f);
+  for (const f of fillers(h)) if (out.length < 2 && !out.some((o) => o.kind === f.kind)) out.push(f);
   return out;
 }
 
@@ -224,10 +242,10 @@ export function applyChoice(h: Human, c: Choice) {
       break;
     }
     case 'heal':
-      h.hp = Math.min(h.maxHp, h.hp + 40);
+      h.hp = Math.min(h.maxHp, h.hp + h.maxHp * HEAL_SHARE);
       break;
     case 'armor':
-      h.armor = Math.min(h.maxArmor, h.armor + 40);
+      h.armor = Math.min(h.maxArmor, h.armor + h.maxArmor * ARMOR_SHARE);
       break;
   }
   // a magazine resize shouldn't leave you with more rounds than fit, or none at all

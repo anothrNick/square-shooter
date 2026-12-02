@@ -160,6 +160,58 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && world && !onTitle && world.phase === 'playing') paused = true;
 });
 
+/** Point a hit-indicator smear at whatever hurt you this tick. */
+function markHits(w: World) {
+  const mf = foot(me);
+  for (const e of w.events) {
+    if (e.type !== 'hit' || e.targetId !== me.id || e.damage <= 0) continue;
+    const src = w.humans.find((h) => h.id === e.ownerId);
+    if (!src) continue;
+    const sf = foot(src);
+    effects.hurtFrom(Math.atan2(sf.y - mf.y, sf.x - mf.x), e.damage);
+  }
+}
+
+/** Blocky blood smears on a ring around you, on the side the damage came from. */
+function drawHurtMarks() {
+  if (!effects.hurtMarks.length || !me.alive) return;
+  const cx = (me.x + 8 - camera.x) * zoom;
+  const cy = (me.y + 24 - camera.y) * zoom;
+  const r = 30 + 80 * zoom;
+  for (const m of effects.hurtMarks) {
+    const fade = Math.pow(m.life / m.maxLife, 0.7);
+    const alpha = 0.6 * m.strength * fade;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(m.angle);
+    const span = 0.28 + 0.12 * m.strength; // radians either side
+    const steps = 11;
+    for (let k = 0; k <= steps; k++) {
+      const a = -span + (2 * span * k) / steps;
+      const edge = 1 - Math.abs(a) / span; // thickest in the middle
+      const th = 3 + 9 * edge * m.strength;
+      ctx.save();
+      ctx.rotate(a);
+      ctx.fillStyle = `rgba(175,0,0,${alpha * (0.55 + 0.45 * edge)})`;
+      ctx.fillRect(r - th / 2, -3, th, 6);
+      ctx.fillStyle = `rgba(240,40,40,${alpha * edge})`;
+      ctx.fillRect(r - th / 4, -2, th / 2, 4);
+      ctx.restore();
+    }
+    // a few drips flung outward
+    for (let k = 0; k < 3; k++) {
+      const a = (((m.seed * (k + 1) * 7.3) % 1) - 0.5) * span * 1.6;
+      const out = 8 + ((m.seed * (k + 3)) % 10);
+      ctx.save();
+      ctx.rotate(a);
+      ctx.fillStyle = `rgba(150,0,0,${alpha * 0.8})`;
+      ctx.fillRect(r + out, -2, 4, 4);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+}
+
 let lastBuzz = 0;
 /** a short buzz on phones when you take a hit */
 function buzzOnHit(events: World['events']) {
@@ -205,6 +257,7 @@ function frame(now: number) {
         step(world);
         effects.handle(world.events);
         buzzOnHit(world.events);
+        markHits(world);
         audio.handle(world.events, me.id, foot(me));
         input.endFrame();
         acc -= DT;
@@ -332,6 +385,7 @@ function render() {
   ctx.restore();
 
   drawOffscreenMarkers(humans);
+  drawHurtMarks();
   if (effects.flash) {
     const f = effects.flash;
     ctx.fillStyle = `rgba(${f.color},${(f.life / f.maxLife) * 0.45})`;
@@ -592,6 +646,9 @@ if (import.meta.env.DEV) {
     start: (area = stage) => newGame(area),
     choose: (i: number) => world && chooseUpgrade(world, me, i),
     audio,
+    get effects() {
+      return effects;
+    },
     step,
     /** draw one frame now (handy when the tab is hidden and rAF is paused) */
     draw: () => {
