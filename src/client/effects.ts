@@ -2,7 +2,7 @@ import { GUNS } from '../shared/guns';
 import type { ObstacleKind } from '../shared/level';
 import { MISSIONS } from '../shared/missions';
 import { OPERATORS } from '../shared/operators';
-import { CORPSE_LIFE, type Corpse } from './render/human';
+import { CORPSE_LIFE, type Corpse, type DeathStyle } from './render/human';
 
 export const WRECK_LIFE = 30;
 import type { GameEvent } from '../shared/types';
@@ -76,7 +76,7 @@ export class Effects {
             break;
           }
           if (e.killerId !== 0) {
-            this.corpses.push({ x: e.footX, y: e.footY, colors: e.colors, facing: e.facing, kind: e.kind, id: e.id, fall: e.fall, age: 0 });
+            this.corpses.push(makeCorpse(e));
             if (this.corpses.length > 60) this.corpses.shift();
           }
           for (let i = 0; i < (this.particles.length > 1500 ? 6 : 18); i++) {
@@ -224,7 +224,15 @@ export class Effects {
     }
     for (const m of this.hurtMarks) m.life -= dt;
     this.hurtMarks = this.hurtMarks.filter((m) => m.life > 0);
-    for (const k of this.corpses) k.age += dt;
+    for (const k of this.corpses) {
+      k.age += dt;
+      // burning bodies throw off flames and smoke until they're down
+      if (k.style === 'burn' && k.age < 1.3 && Math.random() < dt * 40) {
+        const x = k.x + k.dx * Math.min(k.age, 1) * 18 + (Math.random() - 0.5) * 14;
+        this.add(x, k.y - 20 - Math.random() * 30, (Math.random() - 0.5) * 20, -40 - Math.random() * 40, 3 + Math.random() * 3, 4, 0.45, Math.random() < 0.6 ? [255, 140, 30] : [255, 210, 80]);
+        if (Math.random() < 0.3) this.smoke(x, k.y - 40);
+      }
+    }
     for (const wr of this.wrecks) {
       wr.age += dt;
       if (wr.age < 15 && Math.random() < dt * 5) this.smoke(wr.x, wr.y - 30);
@@ -284,4 +292,46 @@ function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace('#', '');
   const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h.slice(0, 6), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+type DeathEvent = Extract<GameEvent, { type: 'death' }>;
+
+/** Pick how this body goes down from what killed it and how hard, with some randomness. */
+function makeCorpse(e: DeathEvent): Corpse {
+  const power = Math.hypot(e.knockX, e.knockY);
+  const dx = power > 0 ? e.knockX / power : e.fall;
+  const dy = power > 0 ? e.knockY / power : 0;
+  const r = Math.random();
+  let style: DeathStyle;
+  if (e.cause === 'blast') style = 'blown';
+  else if (e.cause === 'fire') style = 'burn';
+  else if (e.cause === 'melee') style = r < 0.5 ? 'crumple' : 'topple';
+  else if (power >= 250 && r < 0.45) style = 'blown';
+  else {
+    const q = Math.random();
+    style = power >= 140 ? (q < 0.45 ? 'stagger' : q < 0.75 ? 'topple' : 'crumple') : q < 0.4 ? 'topple' : q < 0.7 ? 'crumple' : 'stagger';
+  }
+  // fall toward the push; straight up/down hits pick a side at random
+  const fall: 1 | -1 = Math.abs(dx) > 0.3 ? (dx > 0 ? 1 : -1) : Math.random() < 0.5 ? 1 : -1;
+  const blown = style === 'blown';
+  return {
+    x: e.footX,
+    y: e.footY,
+    colors: e.colors,
+    facing: e.facing,
+    kind: e.kind,
+    id: e.id,
+    fall,
+    age: 0,
+    style,
+    dx,
+    dy,
+    slide: blown ? (e.cause === 'blast' ? 40 + Math.random() * 45 : 24 + Math.random() * 20) : style === 'stagger' ? 16 + Math.random() * 14 : style === 'topple' ? Math.random() * 8 : 4,
+    tilt: (Math.PI / 2) * (0.85 + Math.random() * 0.25),
+    turns: blown ? (e.cause === 'blast' ? 1 : Math.random() < 0.5 ? 0 : 1) : 0,
+    lift: blown ? (e.cause === 'blast' ? 22 + Math.random() * 18 : 8 + Math.random() * 8) : 0,
+    charred: e.cause === 'blast' || e.cause === 'fire',
+    gun: e.kind !== 'tank' && Math.random() < 0.65,
+    r: Math.random(),
+  };
 }

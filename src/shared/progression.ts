@@ -77,7 +77,7 @@ export const passiveLevel = (h: Human, id: PassiveId) => h.prog?.passives[id] ??
 export const xpForLevel = (level: number) => Math.round(5 + (level - 1) * 4 + Math.pow(level - 1, 2) * 0.2);
 
 export function newProgression(): Progression {
-  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [], medic: null };
+  return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, chests: 0, chest: false, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [], medic: null };
 }
 
 /** Adds XP (Growth applied); returns how many levels were gained. */
@@ -320,22 +320,43 @@ export function applyChoice(h: Human, c: Choice) {
 
 // --- level-up flow (pauses the run while the player picks) -------------------------------------
 
-export function openLevelUp(w: World, h: Human) {
+/** The evolution cards you could take right now (a chest shows all of them). */
+export const evolveChoices = (h: Human): Choice[] => rawChoicePool(h).filter((x) => x.c.kind === 'evolve').map((x) => x.c);
+
+/** Put up the next screen: a chest's evolution pick first, then level-ups. False if nothing is waiting. */
+function showNext(w: World, h: Human): boolean {
   const p = h.prog!;
-  if (p.pending <= 0) return;
-  p.choices = rollChoices(h, () => nextRandom(w.rng));
+  while (p.chests > 0) {
+    const evos = evolveChoices(h);
+    if (evos.length) {
+      p.chest = true;
+      p.choices = evos;
+      return true;
+    }
+    // (another chest already took the evolution): it's a free level-up instead
+    p.chests--;
+    p.pending++;
+  }
+  p.chest = false;
+  if (p.pending > 0) {
+    p.choices = rollChoices(h, () => nextRandom(w.rng));
+    return true;
+  }
+  p.choices = null;
+  return false;
+}
+
+export function openLevelUp(w: World, h: Human) {
+  if (!showNext(w, h)) return;
   w.phase = 'levelup';
-  w.events.push({ type: 'levelup', id: h.id, level: p.level });
+  w.events.push({ type: 'levelup', id: h.id, level: h.prog!.level });
 }
 
 function closeOrNext(w: World, h: Human) {
   const p = h.prog!;
-  p.pending--;
-  if (p.pending > 0) p.choices = rollChoices(h, () => nextRandom(w.rng));
-  else {
-    p.choices = null;
-    w.phase = 'playing';
-  }
+  if (p.chest) p.chests--;
+  else p.pending--;
+  if (!showNext(w, h)) w.phase = 'playing';
 }
 
 export function chooseUpgrade(w: World, h: Human, index: number): boolean {
@@ -349,7 +370,7 @@ export function chooseUpgrade(w: World, h: Human, index: number): boolean {
 
 export function rerollChoices(w: World, h: Human): boolean {
   const p = h.prog;
-  if (w.phase !== 'levelup' || !p || p.rerolls <= 0) return false;
+  if (w.phase !== 'levelup' || !p || p.chest || p.rerolls <= 0) return false;
   p.rerolls--;
   p.choices = rollChoices(h, () => nextRandom(w.rng));
   return true;
@@ -365,7 +386,7 @@ export function skipRefund(h: Human): number {
 
 /** Skip: no card, but part of the level's XP comes back (it can carry you straight into another level-up). */
 export function skipLevelUp(w: World, h: Human): boolean {
-  if (w.phase !== 'levelup' || !h.prog?.choices) return false;
+  if (w.phase !== 'levelup' || !h.prog?.choices || h.prog.chest) return false;
   const p = h.prog;
   p.xp += skipRefund(h);
   while (p.xp >= p.xpNext) {
@@ -385,7 +406,7 @@ export function skipLevelUp(w: World, h: Human): boolean {
 export function banishChoice(w: World, h: Human, index: number): boolean {
   const p = h.prog;
   const c = p?.choices?.[index];
-  if (w.phase !== 'levelup' || !p || !c || p.banishes <= 0 || !canBanish(c)) return false;
+  if (w.phase !== 'levelup' || !p || p.chest || !c || p.banishes <= 0 || !canBanish(c)) return false;
   p.banishes--;
   p.banished.push(choiceKey(c));
   const others = p.choices!.filter((_, i) => i !== index);
@@ -396,17 +417,12 @@ export function banishChoice(w: World, h: Human, index: number): boolean {
   return true;
 }
 
-/** Chests evolve a gun if one qualifies, otherwise they're a free level-up. */
-export function openChest(w: World, h: Human) {
-  const ready: (GunId | 'medic')[] = [...evolvableGuns(h), ...(medicCanEvolve(h) ? ['medic' as const] : [])];
-  if (ready.length) {
-    const id = ready[Math.floor(nextRandom(w.rng) * ready.length)];
-    if (id === 'medic') {
-      h.prog!.medic!.evolved = true;
-      w.events.push({ type: 'evolve', id: h.id, name: MEDIC_EVOLUTION.name });
-    } else {
-      h.guns.find((g) => g.id === id)!.evolved = true;
-      w.events.push({ type: 'evolve', id: h.id, gun: id, name: EVOLUTIONS[id].name });
-    }
-  } else if (h.prog) h.prog.pending++;
+/**
+ * Chests: if an evolution is ready, the run pauses on a card showing it (all of them, if several
+ * are ready) so you can read what you're getting and pick; otherwise they're a free level-up.
+ */
+export function openChest(_w: World, h: Human) {
+  if (!h.prog) return;
+  if (evolveChoices(h).length) h.prog.chests++;
+  else h.prog.pending++;
 }

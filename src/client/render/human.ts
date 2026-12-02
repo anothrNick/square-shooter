@@ -556,6 +556,16 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
 
 // --- corpses ------------------------------------------------------------------------------------
 
+/**
+ * How a body goes down:
+ * - topple: falls over sideways, with a little bounce
+ * - stagger: stumbles back a step or two with the hit, then topples
+ * - crumple: knees buckle and it folds into a heap
+ * - blown: thrown through the air by a blast or a big hit, spinning, and lands in a heap away
+ * - burn: staggers about on fire, blackening, then collapses
+ */
+export type DeathStyle = 'topple' | 'stagger' | 'crumple' | 'blown' | 'burn';
+
 export interface Corpse {
   x: number;
   y: number;
@@ -565,9 +575,122 @@ export interface Corpse {
   id: number;
   fall: 1 | -1;
   age: number;
+  style: DeathStyle;
+  /** unit direction of the killing hit (the body moves this way) */
+  dx: number;
+  dy: number;
+  /** how far it gets pushed / thrown, px */
+  slide: number;
+  /** how far over it ends up, radians (≈ π/2 is flat out) */
+  tilt: number;
+  /** blown: full turns in the air; how high it flies */
+  turns: number;
+  lift: number;
+  /** blackened by fire or a blast */
+  charred: boolean;
+  /** a dropped gun clatters to the ground beside it */
+  gun: boolean;
+  /** 0..1, per-body variety (blood size, gun spot…) */
+  r: number;
 }
 
 export const CORPSE_LIFE = 8;
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+const easeOut = (t: number) => 1 - (1 - t) ** 3;
+/** overshoots a touch past 1 and settles: a body landing with a little bounce */
+const easeOutBack = (t: number) => {
+  const c = 1.4;
+  return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2;
+};
+
+interface Pose {
+  /** offset of the feet from where they died */
+  ox: number;
+  oy: number;
+  /** height off the ground (blown) */
+  up: number;
+  angle: number;
+  /** squash of the upright body: sx across, sy along its length */
+  sx: number;
+  sy: number;
+  /** 0..1 how blackened */
+  char: number;
+  /** on the ground for good (blood/scorch can spread) */
+  down: boolean;
+  /** seconds since it hit the ground */
+  since: number;
+}
+
+function corpsePose(k: Corpse): Pose {
+  const t = k.age;
+  const flat = (e: number) => 1 - 0.3 * e; // lying bodies are foreshortened across
+  switch (k.style) {
+    case 'topple': {
+      const T = 0.26 + k.r * 0.12;
+      const e = t < T ? easeOutBack(t / T) : 1;
+      const s = easeOut(clamp01(t / T)) * k.slide;
+      return { ox: k.dx * s, oy: k.dy * s * 0.7, up: 0, angle: k.tilt * e * k.fall, sx: flat(clamp01(t / T)), sy: 1, char: 0, down: t >= T, since: t - T };
+    }
+    case 'stagger': {
+      // two stumbling steps back with the hit, swaying, then over
+      const S = 0.42;
+      const T = 0.26;
+      const step = easeOut(clamp01(t / S)) * k.slide;
+      const sway = t < S ? Math.sin((t / S) * Math.PI * 2) * 0.18 * -k.fall : 0;
+      const e = t < S ? 0 : t < S + T ? easeOutBack((t - S) / T) : 1;
+      const bob = t < S ? -Math.abs(Math.sin((t / S) * Math.PI * 2)) * 2 : 0;
+      return { ox: k.dx * step, oy: k.dy * step * 0.7 + bob, up: 0, angle: sway + k.tilt * e * k.fall, sx: flat(e), sy: 1, char: 0, down: t >= S + T, since: t - S - T };
+    }
+    case 'crumple': {
+      // knees go (the body shortens), then it folds over into a heap
+      const K = 0.22;
+      const T = 0.3;
+      const knees = easeOut(clamp01(t / K));
+      const over = t < K ? 0 : easeOut(clamp01((t - K) / T));
+      return { ox: k.dx * k.slide * over, oy: 0, up: 0, angle: k.fall * (0.12 * knees + (k.tilt - 0.12) * over), sx: flat(over * 0.6), sy: 1 - 0.38 * knees, char: 0, down: t >= K + T, since: t - K - T };
+    }
+    case 'blown': {
+      const T = 0.5 + k.r * 0.2;
+      const p = clamp01(t / T);
+      const e = easeOut(p);
+      const s = e * k.slide;
+      // after landing, a short tumble
+      const land = t < T ? 0 : 1;
+      return {
+        ox: k.dx * s,
+        oy: k.dy * s * 0.7,
+        up: Math.sin(p * Math.PI) * k.lift,
+        angle: k.fall * (k.tilt * e + Math.PI * 2 * k.turns * e),
+        sx: flat(land ? 1 : e),
+        sy: 1,
+        char: k.charred ? Math.min(1, t * 3) * 0.75 : 0,
+        down: t >= T,
+        since: t - T,
+      };
+    }
+    case 'burn': {
+      // reels around on fire, blackening, then drops
+      const F = 0.85 + k.r * 0.35;
+      const T = 0.3;
+      const jit = t < F ? Math.sin(t * 38 + k.r * 9) * 2 : 0;
+      const sway = t < F ? Math.sin(t * 9 + k.r * 5) * 0.22 : 0;
+      const wander = Math.min(t, F) * 18;
+      const over = t < F ? 0 : easeOut(clamp01((t - F) / T));
+      return {
+        ox: k.dx * wander + jit,
+        oy: k.dy * wander * 0.7,
+        up: 0,
+        angle: sway * (1 - over) + k.tilt * over * k.fall,
+        sx: flat(over),
+        sy: 1 - 0.25 * over,
+        char: Math.min(1, t / (F + T)) * 0.85,
+        down: t >= F + T,
+        since: t - F - T,
+      };
+    }
+  }
+}
 
 /** A body that topples over (pivoting at the feet), bleeds a little, then fades away. */
 /**
@@ -612,43 +735,90 @@ export function drawHostage(ctx: CanvasRenderingContext2D, x: number, y: number,
 }
 
 export function drawCorpse(ctx: CanvasRenderingContext2D, k: Corpse) {
-  const t = Math.min(1, k.age / 0.28);
-  const ease = 1 - (1 - t) * (1 - t) * (1 - t);
-  const angle = (Math.PI / 2) * ease * k.fall;
+  const pose = corpsePose(k);
   const alpha = k.age > CORPSE_LIFE - 1.5 ? Math.max(0, (CORPSE_LIFE - k.age) / 1.5) : 1;
   const gear = GEAR[k.kind] ?? GEAR.grunt;
+  const fx = k.x + pose.ox;
+  const fy = k.y + pose.oy;
   ctx.save();
   ctx.globalAlpha = alpha;
-  // blood pool spreading under the torso once it's down
-  if (t >= 1) {
-    const r = Math.min(14, 4 + (k.age - 0.28) * 10);
-    ctx.fillStyle = 'rgba(110,0,0,.55)';
+  // where the torso lies, for the pool underneath
+  const sin = Math.sin(pose.angle);
+  const cos = Math.cos(pose.angle);
+  const tx = fx + sin * 36 * pose.sy;
+  const ty = fy + 2 - cos * 36 * pose.sy;
+  if (pose.down) {
+    const grow = Math.min(1, pose.since * 1.6);
+    if (k.charred) {
+      // scorch mark
+      ctx.fillStyle = 'rgba(25,20,15,.4)';
+      ctx.beginPath();
+      ctx.ellipse(tx, ty + 2, 10 + 14 * grow, 5 + 6 * grow, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (k.style !== 'burn') {
+      const r = (5 + 12 * grow) * (0.8 + k.r * 0.5);
+      ctx.fillStyle = 'rgba(110,0,0,.55)';
+      ctx.beginPath();
+      ctx.ellipse(tx, ty, r * 1.4, r * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // the dropped gun skids out to one side
+  if (k.gun) {
+    const g = easeOut(clamp01(k.age / 0.35));
+    const side = k.r < 0.5 ? -1 : 1;
+    const gx = k.x + (k.dx * 22 + side * 14) * g;
+    const gy = k.y + (k.dy * 14 + 6) * g - Math.sin(g * Math.PI) * 10;
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.rotate((k.r * 6 - 3) * g);
+    ctx.fillStyle = '#2b2b2b';
+    ctx.fillRect(-8, -2, 16, 3);
+    ctx.fillRect(-8, 0, 4, 3);
+    ctx.fillStyle = '#6b4a2b';
+    ctx.fillRect(-11, -2, 4, 4);
+    ctx.restore();
+  }
+  // shadow on the ground while it's airborne
+  if (pose.up > 1) {
+    ctx.fillStyle = 'rgba(0,0,0,.18)';
     ctx.beginPath();
-    ctx.ellipse(k.x + k.fall * 30, k.y - 2, r * 1.4, r * 0.55, 0, 0, Math.PI * 2);
+    ctx.ellipse(fx, fy, 12, 4, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.translate(k.x, k.y - 2);
-  ctx.rotate(angle);
+  ctx.translate(fx, fy - 2 - pose.up);
+  ctx.rotate(pose.angle);
   // upright body relative to the feet; once rotated, local x is screen-vertical, so this flattens it
-  ctx.scale(1 - 0.3 * ease, 1);
+  ctx.scale(pose.sx, pose.sy);
+  // fire and blasts blacken the body (in steps, so colors cache)
+  const ch = Math.round(pose.char * 8) / 8;
+  const c = (hex: string, k2 = 1) => shade(hex, k2 * (1 - 0.8 * ch));
   const f = (x: number, y: number, w: number, h: number, color: string) => {
     ctx.fillStyle = color;
     ctx.fillRect(x, y, w, h);
   };
-  f(-6, -26, 5, 26, shade(k.colors.pants, 0.8));
-  f(1, -26, 5, 26, k.colors.pants);
+  f(-6, -26, 5, 26, c(k.colors.pants, 0.8));
+  f(1, -26, 5, 26, c(k.colors.pants));
   f(-6, -2, 6, 3, BOOTS);
   f(1, -2, 6, 3, BOOTS);
-  f(-8, -32, 16, 7, k.colors.pants);
-  f(-8, -51, 16, 20, k.colors.shirt);
+  f(-8, -32, 16, 7, c(k.colors.pants));
+  f(-8, -51, 16, 20, c(k.colors.shirt));
   f(-8, -34, 16, 3, BELT);
-  f(-11, -50, 4, 16, shade(k.colors.shirt, 0.85)); // limp arms
-  f(7, -50, 4, 16, shade(k.colors.shirt, 0.85));
-  f(-5, -63, 10, 11, k.colors.skin);
-  if (!gear.hideHair) f(-5, -63, 10, 3, HAIR[k.id % HAIR.length]);
+  if (k.style === 'burn' && !pose.down) {
+    // arms flailing
+    const a = Math.sin(k.age * 22 + k.r * 7);
+    f(-12, -60 + a * 4, 4, 14, c(k.colors.shirt, 0.85));
+    f(8, -60 - a * 4, 4, 14, c(k.colors.shirt, 0.85));
+  } else {
+    f(-11, -50, 4, 16, c(k.colors.shirt, 0.85)); // limp arms
+    f(7, -50, 4, 16, c(k.colors.shirt, 0.85));
+  }
+  f(-5, -63, 10, 11, c(k.colors.skin));
+  if (!gear.hideHair) f(-5, -63, 10, 3, c(HAIR[k.id % HAIR.length]));
   if (gear.head?.[0]) {
     const g = gear.head[0];
-    for (const r of g.rects) f(-5 + r[0], -63 + r[1], r[2], r[3], g.color);
+    for (const r of g.rects) f(-5 + r[0], -63 + r[1], r[2], r[3], c(g.color));
   }
   ctx.restore();
 }

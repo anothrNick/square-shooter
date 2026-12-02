@@ -121,8 +121,12 @@ export interface Progression {
   /** xp needed to reach the next level */
   xpNext: number;
   passives: Partial<Record<PassiveId, number>>;
-  /** level-ups (or chests) still waiting for a choice */
+  /** level-ups (or chests with nothing to evolve) still waiting for a choice */
   pending: number;
+  /** chests opened with an evolution ready: each shows the evolution card(s) to pick from */
+  chests: number;
+  /** the screen showing right now is a chest's evolution pick (not a level-up) */
+  chest: boolean;
   /** the cards on offer while the level-up screen is open */
   choices: Choice[] | null;
   rerolls: number;
@@ -253,6 +257,8 @@ export interface Pickup {
   speed: number;
 }
 
+export type DeathCause = 'shot' | 'blast' | 'fire' | 'melee';
+
 export type GameEvent =
   | { type: 'shot'; ownerId: number; /** who actually pulled the trigger (an operator, or the owner) */ by: number; x: number; y: number; gun: GunId }
   | { type: 'hit'; targetId: number; ownerId: number; x: number; y: number; damage: number }
@@ -269,6 +275,10 @@ export type GameEvent =
       fall: 1 | -1;
       footX: number;
       footY: number;
+      /** what killed them, and the push of the killing hit (px/s), so the body can fall to match */
+      cause: DeathCause;
+      knockX: number;
+      knockY: number;
     }
   | { type: 'impact'; x: number; y: number; kind: ObstacleKind }
   | { type: 'destroy'; x: number; y: number; w: number; h: number; kind: ObstacleKind }

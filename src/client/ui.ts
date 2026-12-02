@@ -2,7 +2,7 @@ import { RUN_LENGTH } from '../shared/director';
 import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { OPERATORS } from '../shared/operators';
-import { canBanish, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice } from '../shared/progression';
+import { canBanish, MAX_PASSIVES, MAX_SQUAD, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
 import type { Human, World } from '../shared/types';
 
 export type OverlayMode = 'none' | 'title' | 'levelup' | 'pause' | 'gameover';
@@ -40,20 +40,106 @@ const TAGS: Record<Choice['kind'], [string, string]> = {
   armor: ['Supplies', 'misc'],
 };
 
-/** Your current weapons and passives, as a compact list. */
+interface Member {
+  label: string;
+  level: number;
+  max: number;
+  evolved: boolean;
+  partner: PassiveId;
+  /** what the slot's tooltip says */
+  tip: string;
+}
+
+/**
+ * Your squad and passives as two columns of slots (4 squad, 5 passive), empty slots included so
+ * you can see what's left. An operator and its evolution passive sit side by side on one row,
+ * joined by a link: green when paired, pulsing gold when ready to evolve, solid gold once evolved.
+ * Every filled slot has a tooltip (hover, or tap on touch) saying what it does.
+ */
 function buildHtml(me: Human): string {
-  const guns = me.guns
-    .map((g) => {
-      const name = g.evolved ? EVOLUTIONS[g.id].name : GUNS[g.id].name;
-      return `<li class="${g.evolved ? 'evo' : ''}"><b>${OPERATORS[g.id].callsign} · ${esc(name)}</b>${pips(g.level, MAX_GUN_LEVEL)}</li>`;
+  const prog = me.prog;
+  const owned = PASSIVE_ORDER.filter((p) => (prog?.passives[p] ?? 0) > 0);
+  const members: Member[] = me.guns.map((g) => {
+    const e = EVOLUTIONS[g.id];
+    const base = GUNS[g.id];
+    const tip = g.evolved
+      ? `<b>${esc(e.name)}</b> <i>evolved ${esc(base.name)}</i><br>${esc(e.desc)}<br><span>Base: ${esc(base.desc)}</span>`
+      : `<b>${esc(base.name)}</b> Lv ${g.level}/${MAX_GUN_LEVEL}<br>${esc(base.desc)}<br><span>Evolves into <b>${esc(e.name)}</b> at Lv ${MAX_GUN_LEVEL} with ${PASSIVES[e.passive].name}: ${esc(e.desc)}</span>`;
+    return { label: `${OPERATORS[g.id].callsign} · ${esc(g.evolved ? e.name : base.name)}`, level: g.level, max: MAX_GUN_LEVEL, evolved: g.evolved, partner: e.passive, tip };
+  });
+  const m = prog?.medic;
+  if (m) {
+    const ev = MEDIC_EVOLUTION;
+    const tip = m.evolved
+      ? `<b>${ev.name}</b> <i>evolved Medic</i><br>${esc(ev.desc)}<br><span>Base: heals you over time, faster when you're hurt badly</span>`
+      : `<b>Medic</b> Lv ${m.level}/${MEDIC_MAX_LEVEL}<br>Heals you over time, faster when you're hurt badly<br><span>Evolves into <b>${ev.name}</b> at Lv ${MEDIC_MAX_LEVEL} with ${PASSIVES[ev.passive].name}: ${esc(ev.desc)}</span>`;
+    members.push({ label: `Doc · ${m.evolved ? ev.name : 'Medic'}`, level: m.level, max: MEDIC_MAX_LEVEL, evolved: m.evolved, partner: ev.passive, tip });
+  }
+
+  // pairs first, on shared rows; then everything else fills each column from the top
+  type Row = { m: Member | null; p: PassiveId | null; link: '' | 'on' | 'ready' | 'evo' };
+  const rows: Row[] = [];
+  const used = new Set<PassiveId>();
+  const loose: Member[] = [];
+  for (const mm of members) {
+    if (owned.includes(mm.partner) && !used.has(mm.partner)) {
+      used.add(mm.partner);
+      rows.push({ m: mm, p: mm.partner, link: mm.evolved ? 'evo' : mm.level >= mm.max ? 'ready' : 'on' });
+    } else loose.push(mm);
+  }
+  const loneP = owned.filter((p) => !used.has(p));
+  const total = Math.max(MAX_SQUAD, MAX_PASSIVES, rows.length + Math.max(loose.length, loneP.length));
+  while (rows.length < total) rows.push({ m: null, p: null, link: '' });
+  let li = 0;
+  let pi = 0;
+  for (const r of rows) {
+    if (r.link) continue;
+    if (li < loose.length) r.m = loose[li++];
+    if (pi < loneP.length) r.p = loneP[pi++];
+  }
+  // how many slots each column has, counting down the rows
+  let squadSlots = MAX_SQUAD;
+  let passiveSlots = MAX_PASSIVES;
+
+  const memberOf = (p: PassiveId) => {
+    const g = me.guns.find((x) => EVOLUTIONS[x.id].passive === p);
+    if (g) return GUNS[g.id].name;
+    return MEDIC_EVOLUTION.passive === p ? 'Medic' : '';
+  };
+  const passiveTip = (p: PassiveId) => {
+    const lv = prog!.passives[p]!;
+    const gunNames = (Object.keys(EVOLUTIONS) as (keyof typeof EVOLUTIONS)[]).filter((g) => EVOLUTIONS[g].desc && EVOLUTIONS[g].passive === p).map((g) => GUNS[g].name);
+    if (MEDIC_EVOLUTION.passive === p) gunNames.push('Medic');
+    return `<b>${PASSIVES[p].name}</b> Lv ${lv}/${PASSIVES[p].max}<br>${esc(PASSIVES[p].desc)} per level${gunNames.length ? `<br><span>Evolution partner of: ${gunNames.join(', ')}</span>` : ''}`;
+  };
+
+  const cells = rows
+    .map((r) => {
+      let left: string;
+      if (r.m) {
+        squadSlots--;
+        const hint = r.link ? '' : `<span class="hint">↔ ${PASSIVES[r.m.partner].name}</span>`;
+        left = `<div class="slot gun${r.m.evolved ? ' evo' : ''}" tabindex="0" data-tip="${esc(r.m.tip)}"><b>${r.m.label}</b><span class="sub">${pips(r.m.level, r.m.max)}${hint}</span></div>`;
+      } else if (squadSlots > 0) {
+        squadSlots--;
+        left = `<div class="slot empty">empty</div>`;
+      } else left = `<div class="slot none"></div>`;
+      let right: string;
+      if (r.p) {
+        passiveSlots--;
+        const partner = r.link ? '' : memberOf(r.p);
+        const hint = partner ? `<span class="hint">↔ ${partner}</span>` : '';
+        right = `<div class="slot passive" tabindex="0" data-tip="${esc(passiveTip(r.p))}"><b>${PASSIVES[r.p].name}</b><span class="sub">${pips(prog!.passives[r.p]!, PASSIVES[r.p].max)}${hint}</span></div>`;
+      } else if (passiveSlots > 0) {
+        passiveSlots--;
+        right = `<div class="slot empty">empty</div>`;
+      } else right = `<div class="slot none"></div>`;
+      const title = r.link === 'evo' ? 'Evolved' : r.link === 'ready' ? 'Ready to evolve: grab a chest or level up' : r.link ? 'Paired: max the operator to evolve' : '';
+      const link = r.link ? `<div class="link ${r.link}" title="${title}"><span>${r.link === 'evo' ? '★' : r.link === 'ready' ? '!' : '∞'}</span></div>` : '<div class="link"></div>';
+      return left + link + right;
     })
     .join('');
-  const m = me.prog?.medic;
-  const doc = m ? `<li class="${m.evolved ? 'evo' : ''}"><b>Doc · ${m.evolved ? MEDIC_EVOLUTION.name : 'Medic'}</b>${pips(m.level, MEDIC_MAX_LEVEL)}</li>` : '';
-  const passives = PASSIVE_ORDER.filter((p) => (me.prog?.passives[p] ?? 0) > 0)
-    .map((p) => `<li><b>${PASSIVES[p].name}</b>${pips(me.prog!.passives[p]!, PASSIVES[p].max)}</li>`)
-    .join('');
-  return `<div class="build"><div><h3>Squad</h3><ul>${guns}${doc}</ul></div><div><h3>Passives</h3><ul>${passives || '<li class="muted">none yet</li>'}</ul></div></div>`;
+  return `<div class="build slots"><h3>Squad <small>${members.length}/${MAX_SQUAD}</small></h3><span></span><h3>Passives <small>${owned.length}/${MAX_PASSIVES}</small></h3>${cells}</div>`;
 }
 
 /** Hint about evolution partners on a card. */
@@ -77,6 +163,9 @@ function synergy(me: Human, c: Choice): string {
 }
 
 /** DOM overlays: stage select, level-up cards, pause and game over. The canvas stays underneath. */
+/** Card picks are ignored this long after a level-up or chest screen appears. */
+const PICK_GRACE_MS = 450;
+
 export class Overlay {
   private root: HTMLDivElement;
   mode: OverlayMode = 'none';
@@ -85,12 +174,46 @@ export class Overlay {
   /** level-up screen: the next card picked gets banished instead of chosen */
   private banishMode = false;
   private keys: Record<string, () => void> = {};
+  /** when the current card screen appeared: picks in the first moment are ignored (a stray tap or click mid-fight) */
+  private shownAt = 0;
+  private shownScreen = '';
 
   constructor(private actions: OverlayActions) {
     this.root = document.createElement('div');
     this.root.id = 'overlay';
     this.root.hidden = true;
     document.body.appendChild(this.root);
+    // one floating tooltip for build slots, outside the (scrolling) panel so it's never clipped
+    this.tip = document.createElement('div');
+    this.tip.id = 'slot-tip';
+    this.tip.hidden = true;
+    document.body.appendChild(this.tip);
+    this.root.addEventListener('mouseover', (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('.slot[data-tip]');
+      if (el) this.showTip(el);
+    });
+    this.root.addEventListener('mouseout', (e) => {
+      const to = (e.relatedTarget as HTMLElement | null)?.closest('.slot[data-tip]');
+      if (!to) this.hideTip();
+    });
+    this.root.addEventListener('focusin', (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('.slot[data-tip]');
+      if (el) this.showTip(el);
+    });
+    this.root.addEventListener('scroll', () => this.hideTip(), true);
+    window.addEventListener('resize', () => this.hideTip());
+    this.root.addEventListener('pointerdown', (e) => (this.lastPointer = e.pointerType));
+    this.root.addEventListener('click', (e) => {
+      // tapping a slot (touch) toggles its tooltip; tapping anywhere else closes it
+      const slot = (e.target as HTMLElement).closest<HTMLElement>('.slot[data-tip]');
+      if (slot) {
+        // (a tap fires mouseover then click: only a second tap on the same slot closes it)
+        if (this.lastPointer === 'touch' && this.tipFor === slot && !this.tip.hidden && performance.now() - this.tipShownAt > 350) this.hideTip();
+        else this.showTip(slot);
+        return;
+      }
+      this.hideTip();
+    });
     this.root.addEventListener('click', (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
       if (!el) return;
@@ -107,6 +230,34 @@ export class Overlay {
     });
   }
 
+  private tip: HTMLDivElement;
+  private tipFor: HTMLElement | null = null;
+
+  private tipShownAt = 0;
+  private lastPointer = '';
+
+  private showTip(el: HTMLElement) {
+    if (this.tipFor !== el || this.tip.hidden) this.tipShownAt = performance.now();
+    this.tipFor = el;
+    this.tip.innerHTML = el.dataset.tip!;
+    this.tip.hidden = false;
+    const r = el.getBoundingClientRect();
+    const t = this.tip.getBoundingClientRect();
+    const pad = 8;
+    let x = r.left + r.width / 2 - t.width / 2;
+    x = Math.max(pad, Math.min(window.innerWidth - t.width - pad, x));
+    // above the slot if there's room, else below it
+    let y = r.top - t.height - 8;
+    if (y < pad) y = r.bottom + 8;
+    this.tip.style.left = `${Math.round(x)}px`;
+    this.tip.style.top = `${Math.round(y)}px`;
+  }
+
+  private hideTip() {
+    this.tip.hidden = true;
+    this.tipFor = null;
+  }
+
   private run(act: string, arg?: number) {
     const a = this.actions;
     switch (act) {
@@ -117,6 +268,7 @@ export class Overlay {
       case 'start':
         return a.start(arg ?? this.selected);
       case 'choose':
+        if (performance.now() - this.shownAt < PICK_GRACE_MS) return;
         if (this.banishMode) {
           this.banishMode = false;
           this.key = '';
@@ -166,17 +318,27 @@ export class Overlay {
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
     const set = this.actions.settings();
-    const key = `${mode}|${this.selected}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.banishes + this.banishMode : ''}`;
+    const key = `${mode}|${this.selected}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
+    const opening = mode === 'levelup' && this.mode !== 'levelup';
     this.mode = mode;
     this.key = key;
+    this.hideTip();
     this.root.hidden = mode === 'none';
     this.keys = {};
     if (mode === 'none') return void (this.root.innerHTML = '');
     if (mode === 'title') return this.title();
     if (!world || !me) return;
-    if (mode === 'levelup') this.levelUp(me);
+    if (mode === 'levelup') {
+      // a new screen (or a chest's screen after a level-up's) gets a moment before picks count
+      const screen = `${me.prog?.level}|${me.prog?.pending}|${me.prog?.chests}|${me.prog?.chest}`;
+      if (opening || screen !== this.shownScreen) {
+        this.shownScreen = screen;
+        this.shownAt = performance.now();
+      }
+      this.levelUp(me);
+    }
     if (mode === 'pause') this.pause(world, me);
     if (mode === 'gameover') this.gameOver(world, me);
   }
@@ -247,7 +409,21 @@ export class Overlay {
         </button>`;
       })
       .join('');
-    const more = p.pending > 1 ? ` <small>(${p.pending - 1} more)</small>` : '';
+    const waiting = p.pending + p.chests - 1;
+    const more = waiting > 0 ? ` <small>(${waiting} more)</small>` : '';
+    if (p.chest) {
+      // a chest with an evolution ready: read it, then take it (no reroll / banish / skip here)
+      this.root.innerHTML = `<div class="panel levelup chest">
+        <h1>Chest!${more}</h1>
+        <p class="tag">${choices.length > 1 ? 'Evolutions ready. Pick one.' : 'Evolution ready.'}</p>
+        <div class="cards">${cards}</div>
+        ${choices.length === 1 ? '<div class="actions"><button class="btn primary" data-act="choose:0">Evolve <kbd>Enter</kbd></button></div>' : ''}
+        ${buildHtml(me)}
+      </div>`;
+      this.keys = choices.length === 1 ? { Enter: () => this.run('choose', 0) } : {};
+      choices.forEach((_, i) => (this.keys[`Digit${i + 1}`] = () => this.run('choose', i)));
+      return;
+    }
     this.root.innerHTML = `<div class="panel levelup">
       <h1>Level ${p.level - p.pending + 1}!${more}</h1>
       ${this.banishMode ? '<p class="tag banish-hint">Pick a card to banish for the rest of the run. It will be replaced.</p>' : ''}

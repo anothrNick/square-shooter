@@ -421,6 +421,158 @@
       #overlay .build li.evo b {
         color: #ffd54a;
       }
+      /* squad + passive slots, evolution pairs linked across the middle */
+      #overlay .build.slots {
+        grid-template-columns: 1fr 34px 1fr !important;
+        column-gap: 0;
+        row-gap: 6px;
+        align-items: stretch;
+      }
+      #overlay .build.slots h3 small {
+        color: #9c9;
+        margin-left: 4px;
+      }
+      #overlay .slot {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 2px;
+        min-height: 38px;
+        min-width: 0;
+        padding: 4px 8px;
+        box-sizing: border-box;
+        border: 2px solid #000;
+        background: #262c25;
+        outline: none;
+      }
+      #overlay .slot b {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 12px;
+      }
+      #overlay .slot .sub {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      #overlay .slot .pips {
+        margin-left: 0;
+      }
+      #overlay .slot .hint {
+        color: #7d857b;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #overlay .slot[data-tip] {
+        cursor: help;
+      }
+      #overlay .slot[data-tip]:hover,
+      #overlay .slot[data-tip]:focus {
+        border-color: #9c9;
+      }
+      #overlay .slot.gun {
+        border-left: 4px solid #6aa36a;
+      }
+      #overlay .slot.passive {
+        border-left: 4px solid #6a8fb3;
+      }
+      #overlay .slot.evo {
+        border-left-color: #ffd54a;
+        background: #3a3320;
+      }
+      #overlay .slot.evo b {
+        color: #ffd54a;
+      }
+      #overlay .slot.empty {
+        border: 2px dashed #3d443c;
+        background: transparent;
+        color: #5d655b;
+        font-size: 11px;
+        align-items: center;
+      }
+      #overlay .slot.none {
+        border: 0;
+        background: transparent;
+      }
+      #overlay .link {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #overlay .link.on::before,
+      #overlay .link.ready::before,
+      #overlay .link.evo::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 50%;
+        height: 4px;
+        margin-top: -2px;
+        background: #6aa36a;
+      }
+      #overlay .link span {
+        position: relative;
+        display: none;
+        width: 18px;
+        height: 18px;
+        line-height: 16px;
+        font-size: 11px;
+        font-weight: 800;
+        border: 2px solid #000;
+        box-sizing: border-box;
+        background: #6aa36a;
+        color: #10200f;
+      }
+      #overlay .link.on span,
+      #overlay .link.ready span,
+      #overlay .link.evo span {
+        display: block;
+      }
+      #overlay .link.ready::before,
+      #overlay .link.ready span,
+      #overlay .link.evo::before,
+      #overlay .link.evo span {
+        background: #ffd54a;
+        color: #2a2000;
+      }
+      #overlay .link.ready::before,
+      #overlay .link.ready span {
+        animation: link-pulse 0.9s ease-in-out infinite alternate;
+      }
+      @keyframes link-pulse {
+        from { opacity: 0.55; }
+        to { opacity: 1; }
+      }
+      #slot-tip {
+        position: fixed;
+        z-index: 50;
+        max-width: min(320px, calc(100vw - 16px));
+        padding: 8px 10px;
+        background: #0f120e;
+        border: 2px solid #ffd54a;
+        box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.5);
+        color: #eee;
+        font: 12px/1.4 system-ui, sans-serif;
+        text-align: left;
+        pointer-events: none;
+      }
+      #slot-tip[hidden] {
+        display: none;
+      }
+      #slot-tip i {
+        color: #9c9;
+        font-style: normal;
+        margin-left: 4px;
+      }
+      #slot-tip span {
+        color: #aab;
+      }
       #overlay .stats {
         display: flex;
         justify-content: center;
@@ -449,6 +601,19 @@
       }
 
       @media (max-width: 480px) {
+        #overlay .build.slots {
+          grid-template-columns: 1fr 26px 1fr !important;
+        }
+        #overlay .slot {
+          padding: 4px 6px;
+        }
+        #overlay .slot .sub {
+          gap: 5px;
+        }
+        #overlay .slot .pips {
+          letter-spacing: 0;
+          font-size: 10px;
+        }
         #overlay .build {
           grid-template-columns: 1fr !important;
           gap: 8px;

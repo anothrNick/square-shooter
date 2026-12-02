@@ -8,7 +8,7 @@ import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type Obstacle
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
 import { addXp, gunStats, medicStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
-import type { Bullet, GunState, Human, InputState, Pickup, PickupKind, Team, World } from './types';
+import type { Bullet, DeathCause, GunState, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
 export const TICK_RATE = 60;
@@ -324,7 +324,7 @@ export function step(w: World): void {
       p.hp = Math.min(p.maxHp, p.hp + hps * DT);
       p.armor = Math.min(p.maxArmor, p.armor + med.aps * DT);
     }
-    if (p.prog && p.prog.pending > 0 && w.phase === 'playing') openLevelUp(w, p);
+    if (p.prog && (p.prog.pending > 0 || p.prog.chests > 0) && w.phase === 'playing') openLevelUp(w, p);
   }
 }
 
@@ -543,7 +543,7 @@ function contactDamage(w: World) {
       if (!rectsOverlap(hitbox(e), hb)) continue;
       e.touchCooldown = 0.75;
       const f = foot(p);
-      damage(w, p, e.touchDamage * (1 + 0.04 * (w.runTime / 60)), e.id, f.x, f.y - 30, null, e.ghost);
+      damage(w, p, e.touchDamage * (1 + 0.04 * (w.runTime / 60)), e.id, f.x, f.y - 30, null, e.ghost, 'melee');
       if (!p.alive) return;
     }
   }
@@ -662,7 +662,7 @@ function stepBullets(w: World) {
       }
       b.hits.push(h.id);
       const l = Math.hypot(b.vx, b.vy) || 1;
-      damage(w, h, b.damage, b.ownerId, hx, hy - BULLET_Z, { x: (b.vx / l) * b.knockback, y: (b.vy / l) * b.knockback });
+      damage(w, h, b.damage, b.ownerId, hx, hy - BULLET_Z, { x: (b.vx / l) * b.knockback, y: (b.vy / l) * b.knockback }, false, b.gun === 'flamer' ? 'fire' : 'shot');
       if (b.pierce-- <= 0 || h.invulnerable) {
         stopped = true;
         break;
@@ -701,7 +701,7 @@ function explode(w: World, x: number, y: number, b: Bullet) {
     const d = Math.hypot(cx - x, cy - y);
     if (d > r) continue;
     const dir = normalize(cx - x, cy - y);
-    damage(w, h, b.damage * (1 - 0.4 * (d / r)), b.ownerId, cx, cy - BULLET_Z, { x: dir.x * b.knockback, y: dir.y * b.knockback });
+    damage(w, h, b.damage * (1 - 0.4 * (d / r)), b.ownerId, cx, cy - BULLET_Z, { x: dir.x * b.knockback, y: dir.y * b.knockback }, false, 'blast');
   }
   for (const o of w.obsGrid.query(area)) {
     if (o.maxHp > 0 && distToRect(x, y, o) < r) damageObstacle(w, o, b.damage);
@@ -734,7 +734,7 @@ const luckOfPlayers = (w: World) => Math.max(0, ...players(w).map((p) => passive
 /**
  * `trueDamage` ignores armor. `knock` is a push in px/s.
  */
-export function damage(w: World, h: Human, amount: number, ownerId: number, x: number, y: number, knock: Vec | null = null, trueDamage = false) {
+export function damage(w: World, h: Human, amount: number, ownerId: number, x: number, y: number, knock: Vec | null = null, trueDamage = false, cause: DeathCause = 'shot') {
   if (!h.alive) return;
   if (dodging(h)) return;
   if (h.brain) h.brain.hurt = 0.6;
@@ -755,7 +755,7 @@ export function damage(w: World, h: Human, amount: number, ownerId: number, x: n
     h.alive = false;
     const fall = knock ? (knock.x >= 0 ? 1 : -1) : h.facing[0] === 'l' ? 1 : -1;
     const f = foot(h);
-    w.events.push({ type: 'death', id: h.id, killerId: ownerId, x: h.x + BODY_WIDTH / 2, y: h.y + 20, kind: h.kind, colors: h.colors, facing: h.facing, fall, footX: f.x, footY: f.y });
+    w.events.push({ type: 'death', id: h.id, killerId: ownerId, x: h.x + BODY_WIDTH / 2, y: h.y + 20, kind: h.kind, colors: h.colors, facing: h.facing, fall, footX: f.x, footY: f.y, cause, knockX: knock?.x ?? 0, knockY: knock?.y ?? 0 });
     if (h.team === 'enemy') {
       w.kills++;
       dropLoot(w, h);

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { spawnEnemy, ENEMIES } from '../src/shared/director';
-import { MAX_GUN_LEVEL } from '../src/shared/guns';
+import { EVOLUTIONS, MAX_GUN_LEVEL } from '../src/shared/guns';
 import { emptyLevel } from '../src/shared/level';
-import { applyChoice, banishChoice, choiceKey, choicePool, chooseUpgrade, gunStats, MAX_GUNS, MEDIC_MAX_LEVEL, medicStats, PASSIVE_ORDER, rerollChoices, rollChoices, skipLevelUp, skipRefund, xpForLevel } from '../src/shared/progression';
+import { applyChoice, banishChoice, choiceKey, choicePool, chooseUpgrade, gunStats, MAX_GUNS, MEDIC_MAX_LEVEL, medicStats, openChest, PASSIVE_ORDER, rerollChoices, rollChoices, skipLevelUp, skipRefund, xpForLevel } from '../src/shared/progression';
 import { emptyInput } from '../src/shared/types';
 import { createWorld, foot, MAX_GEMS, placeAtFoot, spawnHuman, spawnPickup, step } from '../src/shared/world';
 
@@ -241,7 +241,14 @@ describe('choices', () => {
     const f = foot(p);
     spawnPickup(w, 'chest', f.x + 10, f.y, 1);
     for (let i = 0; i < 10; i++) step(w);
+    // the run pauses on the evolution card; nothing happens until you take it
+    expect(w.phase).toBe('levelup');
+    expect(p.prog!.chest).toBe(true);
+    expect(p.prog!.choices!.map((c) => c.kind)).toEqual(['evolve']);
+    expect(p.prog!.medic!.evolved).toBe(false);
+    chooseUpgrade(w, p, 0);
     expect(p.prog!.medic!.evolved).toBe(true);
+    expect(w.phase).toBe('playing');
   });
 
   it('rerolls are limited', () => {
@@ -261,7 +268,35 @@ describe('choices', () => {
     const f = foot(p);
     spawnPickup(w, 'chest', f.x + 10, f.y, 1);
     for (let i = 0; i < 10; i++) step(w);
+    expect(w.phase).toBe('levelup');
+    expect(p.guns[0].evolved).toBe(false);
+    // no reroll, skip or banish on a chest: it's the evolution
+    expect(rerollChoices(w, p)).toBe(false);
+    expect(skipLevelUp(w, p)).toBe(false);
+    chooseUpgrade(w, p, 0);
     expect(p.guns[0].evolved).toBe(true);
+    expect(w.phase).toBe('playing');
+  });
+
+  it('with two evolutions ready, a chest shows both; a second chest then evolves the other, and a third is a level-up', () => {
+    const { w, p } = arena();
+    applyChoice(p, { kind: 'newGun', gun: 'shotgun', name: '', desc: '', level: 1, maxLevel: 8 });
+    for (const g of p.guns) g.level = MAX_GUN_LEVEL;
+    for (const g of p.guns) applyChoice(p, { kind: 'newPassive', passive: EVOLUTIONS[g.id].passive, name: '', desc: '', level: 1, maxLevel: 5 });
+    openChest(w, p);
+    openChest(w, p);
+    openChest(w, p);
+    step(w);
+    expect(p.prog!.choices!.filter((c) => c.kind === 'evolve').length).toBe(2);
+    chooseUpgrade(w, p, 1);
+    expect(p.prog!.chest).toBe(true);
+    expect(p.prog!.choices!.length).toBe(1);
+    chooseUpgrade(w, p, 0);
+    expect(p.guns.every((g) => g.evolved)).toBe(true);
+    // nothing left to evolve: the last chest is an ordinary level-up
+    expect(w.phase).toBe('levelup');
+    expect(p.prog!.chest).toBe(false);
+    expect(p.prog!.choices!.every((c) => c.kind !== 'evolve')).toBe(true);
   });
 });
 
