@@ -14,6 +14,8 @@ npm run deploy       # test, build and publish to the gh-pages branch
 
 Play it at https://sjostrom.io/square-shooter/ (the original version lives on at https://sjostrom.io/square-shooter/legacy/).
 
+**On a phone or tablet:** drag on the left half of the screen to move (push past the ring to sprint) and on the right half to aim; your squad always fires, and auto-aims at the nearest visible enemy when your aim thumb is off the screen. Tap ❚❚ to pause. Small screens zoom out to show a similar amount of the map; landscape is best. The run pauses if you switch apps.
+
 **Controls:** WASD / arrows move · Shift sprints (uses stamina; you can't shoot while sprinting) · mouse aims · auto-fire is on (F toggles it; when off, hold click or Space) · R reloads · Esc / P pauses · M toggles music, N toggles sound (also in the pause menu) · 1–4 pick a level-up card, R rerolls, X skips.
 
 ## How a run works

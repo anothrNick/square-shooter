@@ -1,11 +1,43 @@
+import type { Vec } from '../shared/math';
 import type { InputState } from '../shared/types';
 
-/** Collects keyboard/mouse state and turns it into an InputState each tick. */
+/** A floating thumbstick: where the thumb landed (origin) and where it is now. */
+export interface Stick {
+  id: number;
+  ox: number;
+  oy: number;
+  x: number;
+  y: number;
+}
+
+/** Stick radius in screen px; dragging past SPRINT_AT × radius sprints. */
+export const STICK_R = 56;
+const SPRINT_AT = 1.25;
+/** the stick's origin follows your thumb if you drag this far (so you never run out of stick) */
+const FOLLOW_AT = 1.6;
+const AIM_REACH = 260;
+
+/**
+ * Collects keyboard/mouse or touch state and turns it into an InputState each tick.
+ *
+ * Touch is a twin-stick: the left half of the screen is a floating move stick (push past the ring
+ * to sprint), the right half a floating aim stick. Weapons always auto-fire on touch, and when the
+ * aim stick isn't held the squad auto-aims at the nearest enemy it can see (see `autoTarget`).
+ */
 export class LocalInput {
   private keys = new Set<string>();
   private pressed = new Set<string>(); // keys that went down since the last sample
   mouseScreen = { x: 0, y: 0 };
   mouseDown = false;
+
+  /** switches on at the first touch, off again if a real mouse moves */
+  touchMode = false;
+  left: Stick | null = null;
+  right: Stick | null = null;
+  /** screen rect of the on-screen pause button (main sets it each frame) */
+  pauseRect = { x: -1, y: -1, w: 0, h: 0 };
+  private pauseTapped = false;
+  private aimDir: Vec = { x: 1, y: 0 };
 
   constructor(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
@@ -18,10 +50,12 @@ export class LocalInput {
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.mouseDown = false;
+      this.left = this.right = null;
     });
     canvas.addEventListener('mousemove', (e) => {
       const rect = canvas.getBoundingClientRect();
       this.mouseScreen = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      if (e.movementX || e.movementY) this.touchMode = false;
     });
     canvas.addEventListener('mousedown', (e) => {
       if (e.button === 0) this.mouseDown = true;
@@ -30,6 +64,59 @@ export class LocalInput {
       if (e.button === 0) this.mouseDown = false;
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // --- touch ---
+    const opts = { passive: false } as const;
+    canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        e.preventDefault(); // no scrolling, zooming or emulated mouse events
+        this.touchMode = true;
+        for (const t of Array.from(e.changedTouches)) {
+          const x = t.clientX;
+          const y = t.clientY;
+          const p = this.pauseRect;
+          if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) {
+            this.pauseTapped = true;
+            continue;
+          }
+          const stick = { id: t.identifier, ox: x, oy: y, x, y };
+          if (x < window.innerWidth / 2 && !this.left) this.left = stick;
+          else if (!this.right) this.right = stick;
+        }
+      },
+      opts,
+    );
+    canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        e.preventDefault();
+        for (const t of Array.from(e.changedTouches)) {
+          for (const s of [this.left, this.right]) {
+            if (!s || s.id !== t.identifier) continue;
+            s.x = t.clientX;
+            s.y = t.clientY;
+            const dx = s.x - s.ox;
+            const dy = s.y - s.oy;
+            const d = Math.hypot(dx, dy);
+            const max = STICK_R * FOLLOW_AT;
+            if (d > max) {
+              s.ox += (dx / d) * (d - max);
+              s.oy += (dy / d) * (d - max);
+            }
+          }
+        }
+      },
+      opts,
+    );
+    const end = (e: TouchEvent) => {
+      for (const t of Array.from(e.changedTouches)) {
+        if (this.left?.id === t.identifier) this.left = null;
+        if (this.right?.id === t.identifier) this.right = null;
+      }
+    };
+    canvas.addEventListener('touchend', end);
+    canvas.addEventListener('touchcancel', end);
   }
 
   /** True once per key press (edge-triggered). */
@@ -39,13 +126,62 @@ export class LocalInput {
     return had;
   }
 
-  sample(camera: { x: number; y: number }, autoFire: boolean): InputState {
+  /** True once after the on-screen pause button was tapped. */
+  consumePauseTap(): boolean {
+    const had = this.pauseTapped;
+    this.pauseTapped = false;
+    return had;
+  }
+
+  /** How far (0..∞, 1 = the ring) and which way a stick is pushed. */
+  static stickVector(s: Stick): { x: number; y: number; amount: number } {
+    const dx = s.x - s.ox;
+    const dy = s.y - s.oy;
+    const d = Math.hypot(dx, dy);
+    return d > 0 ? { x: dx / d, y: dy / d, amount: d / STICK_R } : { x: 0, y: 0, amount: 0 };
+  }
+
+  /**
+   * @param camera   top-left of the view in world px
+   * @param zoom     screen px per world px
+   * @param autoFire keyboard/mouse auto-fire setting (touch always auto-fires)
+   * @param from     your gun pivot in world px (touch aims relative to it)
+   * @param autoTarget where to aim when the touch aim stick isn't held (nearest visible enemy)
+   */
+  sample(camera: Vec, zoom: number, autoFire: boolean, from: Vec, autoTarget: Vec | null): InputState {
+    if (this.touchMode) {
+      let moveX = 0;
+      let moveY = 0;
+      let sprint = false;
+      if (this.left) {
+        const v = LocalInput.stickVector(this.left);
+        if (v.amount > 0.15) {
+          const a = Math.min(1, v.amount);
+          moveX = v.x * a;
+          moveY = v.y * a;
+          sprint = v.amount > SPRINT_AT;
+        }
+      }
+      let aim: Vec;
+      const r = this.right ? LocalInput.stickVector(this.right) : null;
+      if (r && r.amount > 0.18) {
+        this.aimDir = { x: r.x, y: r.y };
+        aim = { x: from.x + r.x * AIM_REACH, y: from.y + r.y * AIM_REACH };
+      } else if (autoTarget) {
+        const dx = autoTarget.x - from.x;
+        const dy = autoTarget.y - from.y;
+        const d = Math.hypot(dx, dy) || 1;
+        this.aimDir = { x: dx / d, y: dy / d };
+        aim = autoTarget;
+      } else aim = { x: from.x + this.aimDir.x * AIM_REACH, y: from.y + this.aimDir.y * AIM_REACH };
+      return { moveX, moveY, aimX: aim.x, aimY: aim.y, fire: true, reload: false, sprint };
+    }
     const k = (...codes: string[]) => codes.some((c) => this.keys.has(c));
     return {
       moveX: (k('KeyD', 'ArrowRight') ? 1 : 0) - (k('KeyA', 'ArrowLeft') ? 1 : 0),
       moveY: (k('KeyS', 'ArrowDown') ? 1 : 0) - (k('KeyW', 'ArrowUp') ? 1 : 0),
-      aimX: this.mouseScreen.x + camera.x,
-      aimY: this.mouseScreen.y + camera.y,
+      aimX: this.mouseScreen.x / zoom + camera.x,
+      aimY: this.mouseScreen.y / zoom + camera.y,
       fire: autoFire || this.mouseDown || k('Space'),
       reload: this.consumePress('KeyR'),
       sprint: k('ShiftLeft', 'ShiftRight'),

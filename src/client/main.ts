@@ -5,10 +5,10 @@ import { OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
 import { chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import type { Human, World } from '../shared/types';
-import { BULLET_Z, createWorld, DT, foot, muzzle, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
+import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
-import { LocalInput } from './input';
+import { LocalInput, STICK_R } from './input';
 import { drawCorpse, drawHuman } from './render/human';
 import { drawTank, drawWreck } from './render/tank';
 import { debrisColor, drawCanopies, drawGround, drawObstacle, visible } from './render/level';
@@ -89,10 +89,26 @@ const overlay = new Overlay({
   },
 });
 
+/** screen px per world px: small screens zoom out so a phone sees about as much as a laptop */
+let zoom = 1;
+/** notch / home-indicator safe areas, in screen px */
+const insets = { top: 0, right: 0, bottom: 0, left: 0 };
+const insetProbe = document.createElement('div');
+insetProbe.style.cssText =
+  'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+document.body.appendChild(insetProbe);
+
 function resize() {
-  const dpr = window.devicePixelRatio || 1;
+  // past 2× the extra pixels cost a lot of fill rate on phones and add nothing to blocky art
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
   viewW = window.innerWidth;
   viewH = window.innerHeight;
+  zoom = clamp(Math.min(viewW, viewH) / 720, 0.5, 1);
+  const cs = getComputedStyle(insetProbe);
+  insets.top = parseFloat(cs.paddingTop) || 0;
+  insets.right = parseFloat(cs.paddingRight) || 0;
+  insets.bottom = parseFloat(cs.paddingBottom) || 0;
+  insets.left = parseFloat(cs.paddingLeft) || 0;
   canvas.width = Math.round(viewW * dpr);
   canvas.height = Math.round(viewH * dpr);
   canvas.style.width = `${viewW}px`;
@@ -103,10 +119,52 @@ function resize() {
 window.addEventListener('resize', resize);
 
 function updateCamera(w: World) {
-  const tx = me.x - viewW / 2;
-  const ty = me.y - viewH / 2;
-  camera.x = w.width < viewW ? (w.width - viewW) / 2 : clamp(tx, 0, w.width - viewW);
-  camera.y = w.height < viewH ? (w.height - viewH) / 2 : clamp(ty, 0, w.height - viewH);
+  const vw = viewW / zoom;
+  const vh = viewH / zoom;
+  const tx = me.x - vw / 2;
+  const ty = me.y - vh / 2;
+  camera.x = w.width < vw ? (w.width - vw) / 2 : clamp(tx, 0, w.width - vw);
+  camera.y = w.height < vh ? (w.height - vh) / 2 : clamp(ty, 0, w.height - vh);
+}
+
+/** Touch play: with the aim stick idle, the squad covers the nearest enemy you can actually see. */
+let autoTargetId = -1;
+let autoTargetCheck = 0;
+function autoTarget(w: World) {
+  if (!input.touchMode) return null;
+  if (--autoTargetCheck <= 0) {
+    autoTargetCheck = 6;
+    autoTargetId = -1;
+    let best = 650;
+    for (const e of w.humans) {
+      if (e.team !== 'enemy' || !e.alive) continue;
+      const d = Math.hypot(e.x - me.x, e.y - me.y);
+      if (d < best && hasLineOfSight(w, me, e)) {
+        best = d;
+        autoTargetId = e.id;
+      }
+    }
+  }
+  const t = w.humans.find((h) => h.id === autoTargetId && h.alive);
+  if (!t) return null;
+  const tp = pivot(t);
+  return { x: tp.x, y: tp.y + (t.box ? 6 : 14) };
+}
+
+// switching away from the game (app switcher, another tab) pauses the run
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && world && !onTitle && world.phase === 'playing') paused = true;
+});
+
+let lastBuzz = 0;
+/** a short buzz on phones when you take a hit */
+function buzzOnHit(events: World['events']) {
+  if (!input.touchMode || !('vibrate' in navigator)) return;
+  if (!events.some((e) => e.type === 'hit' && e.targetId === me.id && e.damage > 0)) return;
+  const now = performance.now();
+  if (now - lastBuzz < 180) return;
+  lastBuzz = now;
+  navigator.vibrate(25);
 }
 
 function overlayMode(): OverlayMode {
@@ -131,7 +189,7 @@ function frame(now: number) {
 
   if (world && !onTitle) {
     // (resuming is handled by the pause overlay's own key handler)
-    if (!paused && world.phase === 'playing' && (input.consumePress('Escape') || input.consumePress('KeyP'))) paused = true;
+    if (!paused && world.phase === 'playing' && (input.consumePress('Escape') || input.consumePress('KeyP') || input.consumePauseTap())) paused = true;
     if (input.consumePress('KeyF')) {
       autoFire = !autoFire;
       store.set('autoFire', autoFire ? '1' : '0');
@@ -139,9 +197,10 @@ function frame(now: number) {
     if (!paused && world.phase !== 'gameover') {
       acc += elapsed;
       while (acc >= DT) {
-        if (me.alive) me.input = input.sample(camera, autoFire);
+        if (me.alive) me.input = input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
         step(world);
         effects.handle(world.events);
+        buzzOnHit(world.events);
         audio.handle(world.events, me.id, foot(me));
         input.endFrame();
         acc -= DT;
@@ -210,9 +269,10 @@ function render() {
   ctx.save();
   const sx = (Math.random() - 0.5) * effects.shake;
   const sy = (Math.random() - 0.5) * effects.shake;
+  ctx.scale(zoom, zoom);
   ctx.translate(Math.round(-camera.x + sx), Math.round(-camera.y + sy));
 
-  const view = { x: camera.x, y: camera.y, w: viewW, h: viewH };
+  const view = { x: camera.x, y: camera.y, w: viewW / zoom, h: viewH / zoom };
   const level = w.level;
   drawGround(ctx, level, view);
 
@@ -273,8 +333,70 @@ function render() {
     ctx.fillStyle = `rgba(${f.color},${(f.life / f.maxLife) * 0.45})`;
     ctx.fillRect(0, 0, viewW, viewH);
   }
+  // HUD sits inside the safe area (clear of notches and home indicators)
+  const fullW = viewW;
+  const fullH = viewH;
+  ctx.save();
+  ctx.translate(insets.left, insets.top);
+  viewW = fullW - insets.left - insets.right;
+  viewH = fullH - insets.top - insets.bottom;
   drawHud(w);
-  if (!overlay.isOpen) drawCrosshair();
+  if (input.touchMode) drawTouchControls();
+  else input.pauseRect = { x: -1, y: -1, w: 0, h: 0 };
+  viewW = fullW;
+  viewH = fullH;
+  ctx.restore();
+  if (!overlay.isOpen && !input.touchMode) drawCrosshair();
+}
+
+/** The on-screen sticks (where your thumbs are) and the pause button. */
+function drawTouchControls() {
+  const stick = (s: { ox: number; oy: number; x: number; y: number } | null, label: string, hx: number, hy: number, sprintRing: boolean) => {
+    const ox = s ? s.ox - insets.left : hx;
+    const oy = s ? s.oy - insets.top : hy;
+    ctx.strokeStyle = s ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,.12)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ox, oy, STICK_R, 0, Math.PI * 2);
+    ctx.stroke();
+    if (sprintRing) {
+      ctx.strokeStyle = me.sprinting ? 'rgba(255,213,74,.6)' : 'rgba(255,255,255,.08)';
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.arc(ox, oy, STICK_R * 1.25, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    let kx = ox;
+    let ky = oy;
+    if (s) {
+      const dx = s.x - s.ox;
+      const dy = s.y - s.oy;
+      const d = Math.hypot(dx, dy);
+      const m = Math.min(d, STICK_R * 1.25);
+      if (d > 0) {
+        kx += (dx / d) * m;
+        ky += (dy / d) * m;
+      }
+    }
+    ctx.fillStyle = s ? 'rgba(255,255,255,.4)' : 'rgba(255,255,255,.12)';
+    ctx.beginPath();
+    ctx.arc(kx, ky, 22, 0, Math.PI * 2);
+    ctx.fill();
+    if (!s && world && world.runTime < 12) text(label, ox, oy + STICK_R + 18, 12, 'center', 'rgba(255,255,255,.5)');
+  };
+  stick(input.left, 'MOVE · push past the ring to sprint', 110, viewH - 120, true);
+  stick(input.right, 'AIM (auto-aims when you let go)', viewW - 110, viewH - 120, false);
+
+  // pause button, under the kill count
+  const bx = viewW - 52;
+  const by = 54;
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.fillRect(bx, by, 40, 40);
+  ctx.fillStyle = 'rgba(255,255,255,.85)';
+  ctx.fillRect(bx + 13, by + 11, 5, 18);
+  ctx.fillRect(bx + 23, by + 11, 5, 18);
+  input.pauseRect = { x: bx + insets.left - 6, y: by + insets.top - 6, w: 52, h: 52 };
 }
 
 /** Marksmen telegraph their shot with a laser that brightens as they line it up. */
@@ -324,8 +446,8 @@ function drawOffscreenMarkers(humans: Human[]) {
   const pad = 16;
   for (const h of humans) {
     if (h.team !== 'enemy') continue;
-    const sx = h.x + 8 - camera.x;
-    const sy = h.y + 20 - camera.y;
+    const sx = (h.x + 8 - camera.x) * zoom;
+    const sy = (h.y + 20 - camera.y) * zoom;
     if (sx >= 0 && sx <= viewW && sy >= 0 && sy <= viewH) continue;
     const a = Math.atan2(sy - cy, sx - cx);
     const t = Math.min(Math.abs((cx - pad) / Math.cos(a)), Math.abs((cy - pad) / Math.sin(a)));
@@ -377,17 +499,23 @@ function drawHud(w: World) {
 
   // weapons (top-left) with level and reload state
   let y = 36;
-  // your squad (top-left): who carries what, its level and reload state
+  // your squad (top-left): who carries what, its level and reload state.
+  // On narrow (phone) screens the list starts below the timer and the ammo follows each name.
+  const narrow = viewW < 560;
+  if (narrow) y = 86;
   me.guns.forEach((g) => {
     const s = statsFor(me, g);
     const name = g.evolved ? EVOLUTIONS[g.id].name : GUNS[g.id].name;
     const who = OPERATORS[g.id].callsign;
     const ammo = s.noReload ? '∞' : g.reloadTimer > 0 ? 'reloading' : `${g.ammo}/${s.clip}`;
-    text(`${who} · ${name}  Lv${g.level}`, 16, y, 13, 'left', g.evolved ? '#ffd54a' : '#fff');
-    text(ammo, 230, y, 11, 'left', 'rgba(255,255,255,.65)');
+    const label = `${who} · ${name}  Lv${g.level}`;
+    text(label, 16, y, 13, 'left', g.evolved ? '#ffd54a' : '#fff');
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    const ax = narrow ? 16 + ctx.measureText(label).width + 8 : 230;
+    text(ammo, ax, y, 11, 'left', 'rgba(255,255,255,.65)');
     if (g.reloadTimer > 0) {
       ctx.fillStyle = 'rgba(255,255,255,.7)';
-      ctx.fillRect(230, y + 3, 50 * (1 - g.reloadTimer / s.reloadTime), 2);
+      ctx.fillRect(ax, y + 3, 50 * (1 - g.reloadTimer / s.reloadTime), 2);
     }
     y += 18;
   });
@@ -419,11 +547,14 @@ function drawHud(w: World) {
     ctx.fillRect(18, viewH - 13, 200 * (me.stamina / STAMINA_MAX), 4);
     if (me.winded) text('winded', 226, viewH - 8, 10, 'left', '#e57373');
   }
-  text(autoFire ? 'Auto-fire ON (F)' : 'Auto-fire off (F): hold click', viewW - 16, viewH - 18, 12, 'right', 'rgba(255,255,255,.6)');
+  if (!input.touchMode) text(autoFire ? 'Auto-fire ON (F)' : 'Auto-fire off (F): hold click', viewW - 16, viewH - 18, 12, 'right', 'rgba(255,255,255,.6)');
 
   if (effects.banner && !overlay.isOpen) {
-    text(effects.banner.text, viewW / 2, viewH / 3, 40, 'center', w.director.assault ? '#ff6b6b' : '#fff');
-    if (effects.banner.sub) text(effects.banner.sub, viewW / 2, viewH / 3 + 30, 18, 'center', '#ffd54a');
+    // banners shrink to fit narrow (phone) screens
+    const big = Math.min(40, viewW / 12);
+    const small = Math.min(18, viewW / 26);
+    text(effects.banner.text, viewW / 2, viewH / 3, big, 'center', w.director.assault ? '#ff6b6b' : '#fff');
+    if (effects.banner.sub) text(effects.banner.sub, viewW / 2, viewH / 3 + big * 0.75, small, 'center', '#ffd54a');
   }
 }
 
