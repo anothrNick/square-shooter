@@ -26,12 +26,16 @@ describe('starting as an operator', () => {
       e.brain = undefined;
       e.input = emptyInput();
       e.hp = e.maxHp = 1e6;
+      let blinded = false;
       for (let i = 0; i < 60 * 6; i++) {
         const t = pivot(e);
         p.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
         step(w);
+        blinded ||= (e.smoked ?? 0) > 0;
       }
-      expect(e.hp).toBeLessThan(e.maxHp);
+      // Haze's smoke doesn't hurt (until Choke): it blinds
+      if (lead === 'smoke') expect(blinded).toBe(true);
+      else expect(e.hp).toBeLessThan(e.maxHp);
       // nobody else carries your kit
       expect(squadOf(w, p.id).length).toBe(0);
       expect(carrierName(p, lead)).toBe('You');

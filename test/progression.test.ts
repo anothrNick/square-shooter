@@ -103,7 +103,7 @@ describe('choices', () => {
 
   it('stops offering new guns when your slots are full, and maxed items disappear', () => {
     const { p } = arena();
-    for (const gun of ['smg', 'shotgun', 'rifle'] as const) applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
+    for (const gun of ['smg', 'shotgun', 'rifle', 'flamer'] as const) applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
     expect(p.guns.length).toBe(MAX_GUNS);
     p.guns[0].level = MAX_GUN_LEVEL;
     const pool = choicePool(p);
@@ -210,11 +210,11 @@ describe('choices', () => {
     expect(join).toBeDefined();
     applyChoice(p, join.c);
     expect(p.prog!.medic).toEqual({ level: 1, evolved: false });
-    // you + 2 gun operators + Doc = a full squad: no more new guns on offer
-    for (const gun of ['smg', 'shotgun'] as const) applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
+    // you + 3 gun operators + Doc = a full squad: no more new guns on offer
+    for (const gun of ['smg', 'shotgun', 'rifle'] as const) applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
     expect(choicePool(p).some((x) => x.c.kind === 'newGun')).toBe(false);
-    applyChoice(p, { kind: 'newGun', gun: 'rifle', name: '', desc: '', level: 1, maxLevel: 8 });
-    expect(p.guns.length).toBe(3);
+    applyChoice(p, { kind: 'newGun', gun: 'flamer', name: '', desc: '', level: 1, maxLevel: 8 });
+    expect(p.guns.length).toBe(4);
     // levels make him heal faster (and repair armor later on)
     const lv1 = medicStats(p.prog)!;
     p.prog!.medic!.level = MEDIC_MAX_LEVEL;

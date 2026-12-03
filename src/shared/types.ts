@@ -196,6 +196,13 @@ export interface Human {
   suppressed: number;
   /** seconds standing still (Fortify digs you in) */
   still: number;
+  /** in Haze's smoke: can't see to shoot (seconds left) */
+  smoked?: number;
+  /** choking in Choke smoke: slowed (seconds left) */
+  choked?: number;
+  /** Longshot lining up a shot (whoever carries the sniper kit): who, and seconds until he fires */
+  scopeTargetId?: number;
+  scopeCharge?: number;
   /** a bigger body than a person (tanks): footprint for movement, and ground area bullets hit */
   box: { fw: number; fh: number; hw: number; hh: number } | null;
   colors: { shirt: string; pants: string; skin: string };
@@ -236,7 +243,7 @@ export interface Operator extends Human {
  */
 export interface Ally {
   id: number;
-  kind: 'dog' | 'turret' | 'drone';
+  kind: 'dog' | 'turret' | 'drone' | 'smoke' | 'strike';
   /** the player whose squad it belongs to */
   ownerId: number;
   x: number;
@@ -263,6 +270,13 @@ export interface Ally {
   side: number;
   /** dog: which way it faces (1 right, -1 left); only turns on a clear change of direction */
   face: number;
+  /** smoke: cloud radius; strike: each bomb's blast radius */
+  radius?: number;
+  /** smoke (Choke): damage per second to those inside; strike: each bomb's damage */
+  power?: number;
+  /** strike: bombs per line, and how many lines (Carpet Bomb flies two) */
+  total?: number;
+  lines?: number;
 }
 
 /** Bullet positions are on the ground plane (see BULLET_Z). */
@@ -294,6 +308,8 @@ export interface Bullet {
   noWalls?: boolean;
   /** Penetration: extra chance to pass low cover */
   pen?: number;
+  /** a smoke canister: where it lands it leaves a cloud */
+  cloud?: { life: number; radius: number; dps: number };
   /** low cover it already sailed over */
   passed: number[];
   blast: number;
@@ -317,7 +333,8 @@ export interface Pickup {
 export type DeathCause = 'shot' | 'blast' | 'fire' | 'melee';
 
 export type GameEvent =
-  | { type: 'deploy'; ownerId: number; kind: 'turret'; x: number; y: number }
+  | { type: 'deploy'; ownerId: number; kind: 'turret' | 'smoke'; x: number; y: number }
+  | { type: 'airstrike'; ownerId: number; phase: 'flare' | 'run'; x: number; y: number; angle: number }
   | { type: 'shot'; ownerId: number; /** who actually pulled the trigger (an operator, or the owner) */ by: number; x: number; y: number; gun: GunId }
   | { type: 'hit'; targetId: number; ownerId: number; x: number; y: number; damage: number }
   | {

@@ -44,8 +44,8 @@ export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: numb
 export const ADRENALINE_AT = 0.4;
 export const PASSIVE_ORDER = Object.keys(PASSIVES) as PassiveId[];
 
-/** Squad size: you plus three operators (gun carriers and the Medic share the slots). */
-export const MAX_SQUAD = 4;
+/** Squad size: you plus four operators (gun carriers and the Medic share the slots). */
+export const MAX_SQUAD = 5;
 /** @deprecated use MAX_SQUAD (kept for old call sites/tests) */
 export const MAX_GUNS = MAX_SQUAD;
 

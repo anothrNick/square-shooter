@@ -9,7 +9,8 @@ import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlo
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
 import { LocalInput, STICK_R } from './input';
-import { drawDog, drawDrone, drawDroneShadow, drawTurret } from './render/allies';
+import { SCOPE_TIME } from '../shared/allies';
+import { drawDog, drawDrone, drawDroneShadow, drawSmoke, drawStrike, drawTurret } from './render/allies';
 import { drawCorpse, drawHostage, drawHuman } from './render/human';
 import { LEASH_RADIUS, MISSIONS, RESCUE_HOLD } from '../shared/missions';
 import type { Mission } from '../shared/types';
@@ -490,7 +491,11 @@ function render() {
   }
 
   drawLasers(onScreen);
+  drawScopes(w);
   drawBullets(w);
+  // smoke billows over everyone; airstrike flares and planes over that
+  for (const a of w.allies) if (a.kind === 'smoke' && inView(a.x, a.y)) drawSmoke(ctx, a, w.time);
+  for (const a of w.allies) if (a.kind === 'strike') drawStrike(ctx, a, w.time);
   for (const a of w.allies) if (a.kind === 'drone' && inView(a.x, a.y)) drawDrone(ctx, a, w.time, evolvedKit('drone'));
   effects.draw(ctx);
   drawCanopies(ctx, level, [me], view);
@@ -741,8 +746,41 @@ function specialStatus(w: World, id: string): string {
     const n = w.allies.filter((a) => a.kind === 'turret' && a.ownerId === me.id).length;
     return n ? `${n} up` : 'ready';
   }
+  if (id === 'sniper') {
+    const ls = me.guns[0]?.id === 'sniper' ? me : w.squad.find((o) => o.ownerId === me.id && o.role === 'sniper');
+    return ls?.scopeTargetId ? 'aiming' : 'watching';
+  }
+  if (id === 'smoke') {
+    const n = w.allies.filter((a) => a.kind === 'smoke' && a.ownerId === me.id).length;
+    return n ? `${n} cloud${n > 1 ? 's' : ''}` : 'ready';
+  }
+  if (id === 'radio') {
+    const g = me.guns.find((x) => x.id === 'radio');
+    if (w.allies.some((a) => a.kind === 'strike' && a.ownerId === me.id)) return 'inbound';
+    return g && g.cooldown > 0 ? `strike in ${Math.ceil(g.cooldown)}s` : 'ready';
+  }
   if (id === 'drone') return w.allies.some((a) => a.kind === 'drone' && a.ownerId === me.id && a.targetId) ? 'engaging' : 'overwatch';
   return '';
+}
+
+/** Longshot's aim: a thin gold laser onto his mark that brightens as he's about to fire. */
+function drawScopes(w: World) {
+  for (const h of [me, ...w.squad]) {
+    if (!h.scopeTargetId) continue;
+    const t = w.humans.find((e) => e.id === h.scopeTargetId && e.alive);
+    if (!t) continue;
+    const m = muzzle(h);
+    const tp = pivot(t);
+    const k = 1 - Math.max(0, h.scopeCharge ?? 0) / SCOPE_TIME;
+    ctx.strokeStyle = `rgba(255,213,74,${0.25 + k * 0.6})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(m.x, m.y);
+    ctx.lineTo(tp.x, tp.y + 14);
+    ctx.stroke();
+    ctx.fillStyle = `rgba(255,213,74,${0.4 + k * 0.6})`;
+    ctx.fillRect(tp.x - 1, tp.y + 13, 3, 3);
+  }
 }
 
 /** Marksmen telegraph their shot with a laser that brightens as they line it up. */

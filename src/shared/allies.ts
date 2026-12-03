@@ -5,7 +5,7 @@ import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { operatorFor } from './squad';
 import type { Ally, Bullet, GunState, Human, Operator, World } from './types';
 import { SIDEARM } from './guns';
-import { BULLET_Z, clearShot, damage, DT, foot, muzzle, pivot, players, statsFor } from './world';
+import { BULLET_Z, clearShot, damage, DT, explode, foot, muzzle, pivot, players, statsFor } from './world';
 
 /**
  * The specialists. Their kits are "guns" for leveling (see guns.ts `special`), but instead of
@@ -29,14 +29,23 @@ export function stepAllies(w: World) {
       else if (def.special === 'turret') turrets(w, p, op, g, def);
       else if (def.special === 'shield') shove(w, p, op, g, def);
       else if (def.special === 'drone') drone(w, p, op, g, def);
+      else if (def.special === 'sniper') sniper(w, p, op, g, def);
+      else if (def.special === 'smoke') smoke(w, p, op, g, def);
+      else if (def.special === 'radio') radio(w, p, op, g, def);
     }
   }
+  for (const a of w.allies) {
+    if (a.kind === 'smoke') stepCloud(w, a);
+    else if (a.kind === 'strike') stepStrike(w, a);
+  }
   // allies whose specialist is gone (or whose turret packed up) leave the field
-  const role = { dog: 'k9', turret: 'turret', drone: 'drone' } as const;
+  const role = { dog: 'k9', turret: 'turret', drone: 'drone', smoke: 'smoke', strike: 'radio' } as const;
   w.allies = w.allies.filter((a) => {
     const owner = w.humans.find((h) => h.id === a.ownerId && h.alive);
     if (!owner || !owner.guns.some((g) => g.id === role[a.kind])) return false;
-    return a.kind !== 'turret' || a.life > 0;
+    if (a.kind === 'turret' || a.kind === 'smoke') return a.life > 0;
+    if (a.kind === 'strike') return a.index < (a.total ?? 0);
+    return true;
   });
 }
 
@@ -240,6 +249,22 @@ function sidearm(w: World, p: Human, op: Human) {
     knockback: SIDEARM.knockback,
   });
   w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: m.x, y: m.y, gun: 'pistol' });
+}
+
+/** The enemy with the most others within `r` of it (the heart of the crowd), among `foes`. */
+function crowdCenter(foes: Human[], r: number): Human {
+  let best = foes[0];
+  let bestN = -1;
+  for (const e of foes) {
+    const ef = foot(e);
+    let n = 0;
+    for (const o of foes) if (dist(foot(o), ef) < r) n++;
+    if (n > bestN) {
+      bestN = n;
+      best = e;
+    }
+  }
+  return best;
 }
 
 // --- Thump: mortar ------------------------------------------------------------------------------
@@ -484,4 +509,234 @@ function drone(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
   const blast = missile ? 34 * (1 + 0.1 * passiveLevel(p, 'demolitions')) : 0;
   shoot(w, p, 'drone', { x: d.x, y: d.y }, to, def, { noWalls: true, range: 140, blast, size: missile ? 4 : def.bulletSize, knockback: missile ? 140 : def.knockback });
   w.events.push({ type: 'shot', ownerId: p.id, by: d.id, x: d.x, y: d.y - d.z, gun: 'drone' });
+}
+
+// --- Longshot: sniper ---------------------------------------------------------------------------
+
+/** how long Longshot lines up a shot (his laser shows) before he fires */
+export const SCOPE_TIME = 0.45;
+
+/** How much Longshot wants to shoot someone: the dangerous ones first, then the toughest. */
+function threat(e: Human): number {
+  let s = e.maxHp * 0.3;
+  if (e.elite || e.kind === 'warlord' || e.kind === 'commander') s += 400;
+  if (e.kind === 'mg_gunner') s += 300;
+  if ((e.brain?.charge ?? 0) > 0) s += 350; // a marksman lining up on you
+  if (e.kind === 'marksman') s += 200;
+  if (e.kind === 'grenadier') s += 120;
+  if (e.box) s += 150;
+  return s;
+}
+
+function sniper(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
+  if (g.cooldown > 0) g.cooldown -= DT;
+  const from = muzzle(op);
+  const fromG = { x: from.x, y: from.y + BULLET_Z };
+  const canHit = (e: Human) => g.evolved || clearShot(w, fromG, chestOf(e));
+  // lining up a shot: keep the scope on him, then fire
+  if (op.scopeTargetId) {
+    const t = w.humans.find((h) => h.id === op.scopeTargetId && h.alive);
+    if (!t || !canHit(t)) {
+      op.scopeTargetId = 0;
+      op.scopeCharge = 0;
+      return;
+    }
+    if (op !== p) {
+      const pv = pivot(t);
+      op.aimX = pv.x;
+      op.aimY = pv.y + 14;
+    }
+    op.scopeCharge = (op.scopeCharge ?? 0) - DT;
+    if (op.scopeCharge > 0) return;
+    // the volley: his mark, plus the next most dangerous for each extra target
+    const pf = foot(p);
+    const others = enemiesNear(w, pf, def.range)
+      .filter((e) => e !== t && canHit(e))
+      .sort((a, b) => threat(b) - threat(a))
+      .slice(0, def.pellets - 1);
+    for (const e of [t, ...others]) {
+      shoot(w, p, 'sniper', fromG, chestOf(e), { ...def, pellets: 1 }, { noWalls: g.evolved, range: def.range * 1.2 });
+    }
+    w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: from.x, y: from.y, gun: 'sniper' });
+    op.scopeTargetId = 0;
+    op.scopeCharge = 0;
+    g.cooldown = def.fireInterval;
+    return;
+  }
+  if (g.cooldown > 0) return;
+  const pf = foot(p);
+  const options = enemiesNear(w, pf, def.range).filter(canHit);
+  if (!options.length) return;
+  options.sort((a, b) => threat(b) - threat(a));
+  op.scopeTargetId = options[0].id;
+  op.scopeCharge = SCOPE_TIME;
+}
+
+// --- Haze: smoke --------------------------------------------------------------------------------
+
+function smoke(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
+  if (g.cooldown > 0) {
+    g.cooldown -= DT;
+    return;
+  }
+  const pf = foot(p);
+  let foes = enemiesNear(w, pf, def.range, false);
+  if (!foes.length) return;
+  g.cooldown = def.fireInterval;
+  const from = foot(op);
+  // one canister on the thickest crowd, the rest on the next crowds over
+  for (let k = 0; k < def.pellets && foes.length; k++) {
+    const c = crowdCenter(foes, def.blast);
+    const at = chestOf(c);
+    foes = foes.filter((e) => dist(foot(e), foot(c)) > def.blast * 1.2);
+    const d = Math.hypot(at.x - from.x, at.y - from.y) || 1;
+    const speed = d / (0.65 + k * 0.1);
+    w.bullets.push({
+      id: w.nextId++,
+      ownerId: p.id,
+      team: 'player',
+      gun: 'smoke',
+      x: from.x,
+      y: from.y,
+      ox: from.x,
+      oy: from.y,
+      vx: ((at.x - from.x) / d) * speed,
+      vy: ((at.y - from.y) / d) * speed,
+      range: d,
+      maxRange: d,
+      damage: 0,
+      size: def.bulletSize,
+      color: def.bulletColor,
+      pierce: 0,
+      hits: [],
+      passed: [],
+      blast: 0,
+      knockback: 0,
+      lob: true,
+      cloud: { life: def.clip, radius: def.blast, dps: g.evolved ? def.damage : 0 },
+    });
+  }
+  const m = pivot(op);
+  w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: m.x, y: m.y, gun: 'smoke' });
+}
+
+/** A smoke canister lands: it billows into a cloud. */
+export function landSmoke(w: World, b: Bullet) {
+  const c = b.cloud!;
+  const a = newAlly(w, 'smoke', b.ownerId, { x: b.x, y: b.y });
+  a.life = c.life;
+  a.radius = c.radius;
+  a.power = c.dps;
+  w.allies.push(a);
+  w.events.push({ type: 'deploy', ownerId: b.ownerId, kind: 'smoke', x: b.x, y: b.y });
+}
+
+/** how long someone stays blind after stepping out of the smoke */
+const SMOKE_LINGER = 0.3;
+
+function stepCloud(w: World, a: Ally) {
+  a.life -= DT;
+  const r = a.radius ?? 0;
+  if (a.cooldown > 0) a.cooldown -= DT;
+  const choke = (a.power ?? 0) > 0 && a.cooldown <= 0;
+  if (choke) a.cooldown = 0.5;
+  for (const e of enemiesNear(w, a, r)) {
+    e.smoked = Math.max(e.smoked ?? 0, SMOKE_LINGER);
+    if ((a.power ?? 0) > 0) {
+      e.choked = Math.max(e.choked ?? 0, 0.6);
+      if (choke) {
+        const f = foot(e);
+        damage(w, e, (a.power ?? 0) * 0.5, a.ownerId, f.x, f.y - 30, null, false, 'shot');
+      }
+    }
+  }
+}
+
+/** Is this enemy blinded: standing in smoke, or with smoke between it and the nearest of you? */
+export function smokeBlinds(w: World, h: Human): boolean {
+  if ((h.smoked ?? 0) > 0) return true;
+  if (!w.allies.length) return false;
+  const a = foot(h);
+  let target: Human | undefined;
+  let bd = Infinity;
+  for (const p of players(w)) {
+    const d = dist(foot(p), a);
+    if (d < bd) {
+      bd = d;
+      target = p;
+    }
+  }
+  if (!target) return false;
+  const b = foot(target);
+  for (const c of w.allies) {
+    if (c.kind !== 'smoke') continue;
+    // distance from the cloud's center to the line of sight
+    const vx = b.x - a.x;
+    const vy = b.y - a.y;
+    const l2 = vx * vx + vy * vy || 1;
+    const t = Math.max(0, Math.min(1, ((c.x - a.x) * vx + (c.y - a.y) * vy) / l2));
+    const px = a.x + vx * t - c.x;
+    const py = a.y + vy * t - c.y;
+    if (Math.hypot(px, py) < (c.radius ?? 0) * 0.85) return true;
+  }
+  return false;
+}
+
+// --- Sparks: airstrike --------------------------------------------------------------------------
+
+/** seconds the flare burns before the plane comes over, and between bombs */
+export const FLARE_TIME = 1.4;
+const BOMB_GAP = 0.07;
+
+function radio(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
+  if (g.cooldown > 0) {
+    g.cooldown -= DT;
+    return;
+  }
+  const pf = foot(p);
+  const foes = enemiesNear(w, pf, def.range);
+  if (!foes.length) return;
+  g.cooldown = def.fireInterval;
+  const c = crowdCenter(foes, def.blast * 2);
+  const at = foot(c);
+  const s = newAlly(w, 'strike', p.id, { x: at.x, y: at.y - 6 });
+  s.life = FLARE_TIME;
+  s.angle = nextRandom(w.rng) * Math.PI;
+  s.radius = def.blast;
+  s.power = def.damage;
+  s.total = def.pellets;
+  s.lines = g.evolved ? 2 : 1;
+  s.index = 0;
+  s.cooldown = 0;
+  w.allies.push(s);
+  const m = pivot(op);
+  w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: m.x, y: m.y, gun: 'radio' });
+  w.events.push({ type: 'airstrike', ownerId: p.id, phase: 'flare', x: s.x, y: s.y, angle: s.angle });
+}
+
+/** Where bomb `k` of line `line` falls on a strike. */
+export function bombSpot(a: Ally, k: number, line: number): Vec {
+  const n = a.total ?? 1;
+  const spacing = (a.radius ?? 50) * 0.95;
+  const off = (k - (n - 1) / 2) * spacing;
+  const side = (a.lines ?? 1) > 1 ? (line === 0 ? -1 : 1) * (a.radius ?? 50) * 0.8 : 0;
+  const cx = Math.cos(a.angle);
+  const cy = Math.sin(a.angle);
+  return { x: a.x + cx * off - cy * side, y: a.y + (cy * off + cx * side) * 0.75 };
+}
+
+function stepStrike(w: World, a: Ally) {
+  if (a.life > 0) {
+    a.life -= DT;
+    if (a.life <= 0) w.events.push({ type: 'airstrike', ownerId: a.ownerId, phase: 'run', x: a.x, y: a.y, angle: a.angle });
+    return;
+  }
+  a.cooldown -= DT;
+  if (a.cooldown > 0) return;
+  a.cooldown = BOMB_GAP;
+  for (let line = 0; line < (a.lines ?? 1); line++) {
+    const at = bombSpot(a, a.index, line);
+    explode(w, at.x, at.y, { blast: a.radius ?? 50, damage: a.power ?? 50, team: 'player', ownerId: a.ownerId, knockback: 260 });
+  }
+  a.index++;
 }

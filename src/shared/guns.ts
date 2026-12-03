@@ -6,7 +6,7 @@ import type { PassiveId } from './progression';
  * The specialists (k9 … drone) don't shoot like guns: `special` says how they fight (see allies.ts).
  * The last two are mounted on tanks only: never offered to the player.
  */
-export type GunId = 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'flamer' | 'launcher' | 'k9' | 'mortar' | 'turret' | 'shield' | 'drone' | 'cannon' | 'mg';
+export type GunId = 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'flamer' | 'launcher' | 'k9' | 'mortar' | 'turret' | 'shield' | 'drone' | 'sniper' | 'smoke' | 'radio' | 'cannon' | 'mg';
 
 /**
  * How a specialist fights, and what its stats mean:
@@ -18,8 +18,15 @@ export type GunId = 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'flamer' | 'launche
  * - shield: walks in front of you blocking bullets, shoves enemies. bulletSize = shield half-width,
  *   range = shove reach, fireInterval = between shoves
  * - drone: flies over cover and shoots down at enemies. range = how far from you it hunts
+ * - sniper: picks the most dangerous enemy on screen and takes one huge shot. pellets = targets
+ *   per volley
+ * - smoke: throws smoke onto enemy groups; enemies in it (or looking through it) can't see to
+ *   shoot. blast = cloud radius, clip = seconds a cloud lasts, pellets = grenades per throw,
+ *   damage = choking damage per second (Choke only)
+ * - radio: calls an airstrike on the thickest crowd: a flare, then a line of bombs. pellets =
+ *   bombs, blast = each bomb's radius
  */
-export type Special = 'k9' | 'mortar' | 'turret' | 'shield' | 'drone';
+export type Special = 'k9' | 'mortar' | 'turret' | 'shield' | 'drone' | 'sniper' | 'smoke' | 'radio';
 
 export interface GunDef {
   id: GunId;
@@ -336,6 +343,81 @@ export const GUNS: Record<GunId, GunDef> = {
     arms: [],
     special: 'drone',
   },
+  sniper: {
+    id: 'sniper',
+    name: 'Sniper Rifle',
+    desc: 'Picks off the most dangerous enemy on screen (elites, gunners, marksmen) with one huge shot.',
+    clip: 1,
+    reloadTime: 1,
+    fireInterval: 2.4,
+    pellets: 1,
+    spread: 0,
+    fan: true,
+    bulletSpeed: 2400,
+    range: 950,
+    damage: 140,
+    bulletSize: 4,
+    bulletColor: '#fff3bf',
+    pierce: 0,
+    blast: 0,
+    knockback: 260,
+    length: 46,
+    yOffset: 2,
+    color: '#2e3424',
+    rects: [r(0, 0, 40, 3), r(40, 1, 6, 2), r(8, -3, 14, 3), r(4, 3, 8, 4), r(26, 3, 2, 6)],
+    arms: [],
+    special: 'sniper',
+  },
+  smoke: {
+    id: 'smoke',
+    name: 'Smoke Grenades',
+    desc: 'Smothers enemy groups in smoke: inside it (or looking through it) they cannot see to shoot.',
+    clip: 6,
+    reloadTime: 1,
+    fireInterval: 6,
+    pellets: 1,
+    spread: 0,
+    fan: true,
+    bulletSpeed: 0,
+    range: 520,
+    damage: 12,
+    bulletSize: 5,
+    bulletColor: '#9aa3a8',
+    pierce: 0,
+    blast: 80,
+    knockback: 0,
+    length: 10,
+    yOffset: 2,
+    color: '#5f6a70',
+    rects: [r(0, -1, 8, 6), r(2, -3, 4, 2)],
+    arms: [],
+    special: 'smoke',
+  },
+  radio: {
+    id: 'radio',
+    name: 'Airstrike Radio',
+    desc: 'Calls in an airstrike: a flare marks the thickest crowd, then a plane lays a line of bombs across it.',
+    clip: 1,
+    reloadTime: 1,
+    fireInterval: 18,
+    pellets: 5,
+    spread: 0,
+    fan: true,
+    bulletSpeed: 0,
+    range: 720,
+    damage: 70,
+    bulletSize: 0,
+    bulletColor: '#ffffff',
+    pierce: 0,
+    blast: 55,
+    knockback: 260,
+    length: 10,
+    yOffset: 1,
+    color: '#2a2a2a',
+    rects: [r(0, 0, 6, 9), r(1, -5, 1, 5)],
+    arms: [],
+    special: 'radio',
+  },
   // --- tank weapons (enemy-only) ---
   cannon: {
     id: 'cannon',
@@ -391,7 +473,7 @@ export const GUNS: Record<GunId, GunDef> = {
 /** Rex's sidearm: a plain pistol that never levels up and ignores passives. */
 export const SIDEARM = { clip: 12, reloadTime: 1.2, damage: 14, fireInterval: 0.45, spread: 0.06, bulletSpeed: 1000, range: 700, bulletSize: 4, bulletColor: '#ffffff', knockback: 80 };
 
-export const GUN_ORDER: GunId[] = ['pistol', 'smg', 'shotgun', 'rifle', 'flamer', 'launcher', 'k9', 'mortar', 'turret', 'shield', 'drone'];
+export const GUN_ORDER: GunId[] = ['pistol', 'smg', 'shotgun', 'rifle', 'flamer', 'launcher', 'k9', 'mortar', 'turret', 'shield', 'drone', 'sniper', 'smoke', 'radio'];
 
 // --- leveling ------------------------------------------------------------------------------------
 
@@ -518,6 +600,33 @@ export const GUN_LEVELS: Record<GunId, { desc: string; mod: GunMod }[]> = {
     L('+20% fire rate', { rate: 0.2 }),
     L('+40% damage', { dmg: 0.4 }),
   ],
+  sniper: [
+    L('+25% damage', { dmg: 0.25 }),
+    L('Fires 20% more often', { rate: 0.2 }),
+    L('Shots pierce +1 enemy', { pierce: 1 }),
+    L('+30% damage', { dmg: 0.3 }),
+    L('Picks off a second target each volley', { pellets: 1 }),
+    L('Fires 20% more often', { rate: 0.2 }),
+    L('+40% damage', { dmg: 0.4 }),
+  ],
+  smoke: [
+    L('Smoke lasts 30% longer', { clip: 0.3 }),
+    L('25% bigger clouds', { blast: 0.25 }),
+    L('Throws 20% more often', { rate: 0.2 }),
+    L('+1 smoke grenade per throw', { pellets: 1 }),
+    L('25% bigger clouds', { blast: 0.25 }),
+    L('Smoke lasts 30% longer', { clip: 0.3 }),
+    L('Throws 20% more often', { rate: 0.2 }),
+  ],
+  radio: [
+    L('+25% bomb damage', { dmg: 0.25 }),
+    L('+1 bomb per run', { pellets: 1 }),
+    L('Calls in 20% sooner', { rate: 0.2 }),
+    L('25% bigger blasts', { blast: 0.25 }),
+    L('+1 bomb per run', { pellets: 1 }),
+    L('+30% bomb damage', { dmg: 0.3 }),
+    L('Calls in 20% sooner', { rate: 0.2 }),
+  ],
   cannon: [],
   mg: [],
 };
@@ -546,6 +655,9 @@ export const EVOLUTIONS: Record<GunId, Evolution> = {
   turret: { name: 'Twin Sentries', passive: 'fortify', desc: 'Two turrets at once, +30% fire rate, turrets last 50% longer', mod: { pellets: 1, rate: 0.3, clip: 0.5 }, bulletColor: '#9be7ff' },
   shield: { name: 'Siege Wall', passive: 'suppression', desc: '50% wider shield that reflects blocked shots back at the shooter, +50% shove damage', mod: { size: 0.5, dmg: 0.5 }, bulletColor: '#ffffff' },
   drone: { name: 'Hunter-Killer', passive: 'growth', desc: 'The drone fires mini-missiles that burst on impact, +40% damage', mod: { dmg: 0.4 }, bulletColor: '#ff922b' },
+  sniper: { name: 'Overwatch', passive: 'penetration', desc: 'Shots go through walls and every enemy in the line, +50% damage', mod: { dmg: 0.5, pierce: 99 }, bulletColor: '#9be7ff' },
+  smoke: { name: 'Choke', passive: 'fortify', desc: 'The smoke chokes: enemies inside take damage and slow to a crawl', mod: { blast: 0.15 }, bulletColor: '#c3d18a' },
+  radio: { name: 'Carpet Bomb', passive: 'demolitions', desc: 'Two planes lay parallel lines of bombs, +2 bombs each, +20% damage', mod: { pellets: 2, dmg: 0.2 }, bulletColor: '#ffffff' },
   // tank weapons never evolve (never offered); entries only keep the table complete
   cannon: { name: 'Tank cannon', passive: 'might', desc: '', mod: {}, bulletColor: '#2a2a2a' },
   mg: { name: 'Tank machine gun', passive: 'might', desc: '', mod: {}, bulletColor: '#ffffff' },

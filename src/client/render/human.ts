@@ -184,6 +184,26 @@ const GEAR: Record<string, Gear> = {
     back: { color: '#2a2e35', rects: [[-4, 2, 5, 10], [-3, -10, 1, 12]] },
     gloves: '#1f2228',
   },
+  op_sniper: {
+    // Sniper: boonie hat, ghillie strips all over
+    head: [{ color: '#55623e', rects: [[-2, -1, 14, 3], [0, -3, 10, 3]] }, HEADBAND],
+    torso: [{ color: '#6b7a48', rects: [[0, 2, 3, 8], [5, 4, 2, 9], [10, 1, 3, 7], [13, 6, 3, 8]] }, { color: '#3e4a2a', rects: [[2, 8, 3, 6], [8, 9, 3, 6]] }],
+    gloves: '#3a4028',
+    hideHair: true,
+  },
+  op_smoke: {
+    // Smoke: gas mask, canisters on the chest rig
+    head: [HEADBAND, { color: '#2a2e31', rects: [[4, 4, 7, 6]], frontOnly: true }, { color: '#8a9aa0', rects: [[5, 4, 2, 2], [8, 4, 2, 2]], frontOnly: true }, { color: '#4a5055', rects: [[6, 9, 3, 3]], frontOnly: true }],
+    torso: [{ color: '#3a3f44', rects: [[1, 3, 14, 10]] }, { color: '#9aa3a8', rects: [[3, 5, 3, 5], [7, 5, 3, 5], [11, 5, 3, 5]] }],
+    gloves: '#2b2f33',
+  },
+  op_radio: {
+    // Radio operator: a big field radio on the back with a whip antenna, headset
+    head: [HEADBAND, { color: '#1a1a1a', rects: [[2, 1, 2, 7]] }],
+    torso: [{ color: '#4a3e28', rects: [[2, 3, 12, 9]] }],
+    back: { color: '#4b5320', rects: [[-6, 0, 7, 15], [-4, -16, 1, 17]] },
+    gloves: '#2e2618',
+  },
   medic: {
     // Medic: red-cross armband and back pack
     head: [HEADBAND],
@@ -271,6 +291,9 @@ const GRIPS: Record<GunId, { rear: Vec; fore: Vec }> = {
   turret: { rear: { x: 2, y: 1 }, fore: { x: 6, y: 1 } },
   shield: { rear: { x: 0, y: 0 }, fore: { x: 0, y: 0 } },
   drone: { rear: { x: 1, y: 3 }, fore: { x: 9, y: 3 } },
+  sniper: { rear: { x: 10, y: 5 }, fore: { x: 28, y: 3 } },
+  smoke: { rear: { x: 3, y: 2 }, fore: { x: 5, y: 2 } },
+  radio: { rear: { x: 2, y: 3 }, fore: { x: 4, y: 6 } },
   cannon: { rear: { x: 10, y: 2 }, fore: { x: 20, y: 2 } },
   mg: { rear: { x: 8, y: 1 }, fore: { x: 16, y: 1 } },
 };
@@ -344,7 +367,7 @@ function gunPoint(def: GunDef, at: Vec, angle: number, p: Vec, kick: number): Ve
 }
 
 /** Specialists carry their kit at a fixed angle (radians, facing right) instead of aiming it. */
-const CARRY: Partial<Record<GunId, number>> = { mortar: -0.55, turret: 0.95, drone: 0.4 };
+const CARRY: Partial<Record<GunId, number>> = { mortar: -0.55, turret: 0.95, drone: 0.4, smoke: 0.6, radio: -1.2 };
 
 /** Is the riot shield seen edge-on (aiming sideways) or face-on (aiming toward / away from us)? */
 function shieldProfile(h: Human, cx: number, top: number) {

@@ -160,6 +160,9 @@ const GUN_SOUND: Record<GunId, { cutoff: number; decay: number; thump: number; t
   turret: { cutoff: 3800, decay: 0.045, thump: 160, thumpTo: 80, vol: 0.2, gap: 0.06 },
   shield: { cutoff: 1500, decay: 0.12, thump: 130, thumpTo: 60, vol: 0.38, gap: 0.2 },
   drone: { cutoff: 5200, decay: 0.035, thump: 0, thumpTo: 0, vol: 0.16, gap: 0.08 },
+  sniper: { cutoff: 3000, decay: 0.3, thump: 200, thumpTo: 45, vol: 0.7, gap: 0.2 },
+  smoke: { cutoff: 1200, decay: 0.08, thump: 0, thumpTo: 0, vol: 0.12, gap: 0.3 },
+  radio: { cutoff: 2000, decay: 0.02, thump: 0, thumpTo: 0, vol: 0.02, gap: 0.5 },
 };
 
 export class GameAudio {
@@ -355,11 +358,35 @@ export class GameAudio {
           }
           // the mortar: a hollow tube "thoonk"
           if (e.gun === 'mortar') this.noise(t, 0.12, { vol: vol * 0.5, type: 'bandpass', freq: 350, q: 3, pan });
+          // the sniper's crack echoes off the hills
+          if (e.gun === 'sniper') this.noise(t + 0.12, 0.5, { vol: vol * 0.18, freq: 1400, freqTo: 300, pan });
+          // radio chatter: two squelchy beeps
+          if (e.gun === 'radio' && e.ownerId === meId) {
+            this.tone(1200, t, 0.06, { type: 'square', vol: 0.05, filter: 2500 });
+            this.tone(900, t + 0.09, 0.08, { type: 'square', vol: 0.05, filter: 2500 });
+          }
           // a metal clang off the riot shield
           if (e.gun === 'shield') this.tone(900, t, 0.12, { type: 'triangle', vol: vol * 0.25, glideTo: 700, pan });
           break;
         }
+        case 'airstrike': {
+          const { pan, near } = place(e.x, e.y);
+          if (e.phase === 'flare') this.noise(t, 0.6, { vol: 0.1 * near, type: 'bandpass', freq: 3000, q: 1.5, pan }); // the flare fizzing
+          else {
+            // the plane screams over
+            this.noise(t, 1.2, { vol: 0.35, type: 'bandpass', freq: 500, freqTo: 1800, q: 0.8 });
+            this.tone(180, t, 1.1, { type: 'sawtooth', vol: 0.06, glideTo: 90, filter: 900 });
+          }
+          break;
+        }
         case 'deploy': {
+          if (e.kind === 'smoke') {
+            // a canister hissing open
+            if (!this.gate('smoke', 0.2)) break;
+            const { pan, near } = place(e.x, e.y);
+            this.noise(t, 0.9, { vol: 0.12 * near, type: 'highpass', freq: 2500, pan, attack: 0.05 });
+            break;
+          }
           if (e.ownerId !== meId) break;
           // clank, then a rising servo whine
           this.noise(t, 0.08, { vol: 0.2, type: 'bandpass', freq: 1800, q: 3 });

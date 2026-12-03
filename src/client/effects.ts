@@ -46,7 +46,7 @@ export class Effects {
     for (const e of events) {
       switch (e.type) {
         case 'shot':
-          if (e.gun !== 'flamer' && e.gun !== 'k9' && e.gun !== 'shield') this.muzzle.push({ x: e.x, y: e.y, life: 0.05 });
+          if (e.gun !== 'flamer' && e.gun !== 'k9' && e.gun !== 'shield' && e.gun !== 'smoke' && e.gun !== 'radio') this.muzzle.push({ x: e.x, y: e.y, life: 0.05 });
           if (e.gun === 'mortar') for (let i = 0; i < 5; i++) this.smoke(e.x, e.y);
           if (e.gun === 'shield') this.rings.push({ x: e.x, y: e.y + 20, r: 34, life: 0.25, maxLife: 0.25, color: '200,215,230' });
           this.recoil.set(e.by, e.gun === 'flamer' ? 0.25 : e.gun === 'smg' ? 0.6 : 1);
@@ -139,7 +139,11 @@ export class Effects {
           this.banner = { text: 'TANK!', sub: 'Heavy armor inbound: watch for its shells', life: 2.6 };
           this.shake = Math.max(this.shake, 6);
           break;
+        case 'airstrike':
+          if (e.phase === 'run') this.shake = Math.max(this.shake, 9);
+          break;
         case 'deploy':
+          if (e.kind === 'smoke') break; // the cloud itself is the effect
           for (let i = 0; i < 6; i++) this.dust(e.x + (Math.random() - 0.5) * 16, e.y, [150, 140, 120]);
           break;
         case 'impact': {

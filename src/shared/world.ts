@@ -2,7 +2,7 @@ import { updateBrain } from './ai';
 import { buildCover, type CoverSpot } from './cover';
 import { updateDirector } from './director';
 import { MISSION_FIRST, updateMissions } from './missions';
-import { activeShields, stepAllies } from './allies';
+import { activeShields, landSmoke, smokeBlinds, stepAllies } from './allies';
 import { operatorFor, stepSquad, syncSquad } from './squad';
 import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
@@ -383,6 +383,8 @@ function stepHuman(w: World, h: Human, inp: InputState) {
   if (h.pinned > 0) h.pinned -= DT;
   if (h.stunned > 0) h.stunned -= DT;
   if (h.suppressed > 0) h.suppressed -= DT;
+  if ((h.smoked ?? 0) > 0) h.smoked! -= DT;
+  if ((h.choked ?? 0) > 0) h.choked! -= DT;
   // movement (normalized so diagonals aren't 41% faster); axes separately so we slide on walls
   let mx = h.pinned > 0 ? 0 : inp.moveX;
   let my = h.pinned > 0 ? 0 : inp.moveY;
@@ -429,7 +431,8 @@ function stepHuman(w: World, h: Human, inp: InputState) {
     if (h.winded && h.stamina >= STAMINA_RECOVER) h.winded = false;
   }
   const adrenaline = h.prog && h.hp < h.maxHp * ADRENALINE_AT ? 1 + 0.06 * passiveLevel(h, 'adrenaline') : 1;
-  const speed = MOVE_SPEED * h.speed * (1 + 0.08 * passiveLevel(h, 'swiftness')) * adrenaline * (h.sprinting ? SPRINT_SPEED : 1);
+  const choke = (h.choked ?? 0) > 0 ? 0.5 : 1;
+  const speed = MOVE_SPEED * h.speed * (1 + 0.08 * passiveLevel(h, 'swiftness')) * adrenaline * choke * (h.sprinting ? SPRINT_SPEED : 1);
   if (rolling) {
     const rs = MOVE_SPEED * DODGE_SPEED * (1 + 0.08 * passiveLevel(h, 'swiftness'));
     moveAxis(w, h, h.dodgeX * rs * DT, 0);
@@ -452,6 +455,8 @@ function stepHuman(w: World, h: Human, inp: InputState) {
   const p = pivot(h);
   h.facing = `${h.aimX < p.x ? 'l' : 'r'}${h.aimY < p.y - 40 ? 'b' : 'f'}`;
 
+  // in smoke, or looking through it, enemies can't see to shoot
+  const blind = h.team === 'enemy' && inp.fire && smokeBlinds(w, h);
   // every gun you own fires on its own cooldown
   for (let i = 0; i < h.guns.length; i++) {
     const g = h.guns[i];
@@ -466,7 +471,7 @@ function stepHuman(w: World, h: Human, inp: InputState) {
       }
     }
     if (inp.reload && g.reloadTimer <= 0 && g.ammo < def.clip && !def.noReload) g.reloadTimer = def.reloadTime;
-    if (inp.fire && !h.sprinting && !rolling && h.stunned <= 0 && g.cooldown <= 0 && g.reloadTimer <= 0) {
+    if (inp.fire && !blind && !h.sprinting && !rolling && h.stunned <= 0 && g.cooldown <= 0 && g.reloadTimer <= 0) {
       if (g.ammo > 0 || def.noReload) fire(w, h, i);
       else g.reloadTimer = def.reloadTime;
     }
@@ -666,6 +671,7 @@ function stepBullets(w: World) {
       b.y = ny;
       b.range -= Math.hypot(b.vx, b.vy) * DT;
       if (b.range > 0) survivors.push(b);
+      else if (b.cloud) landSmoke(w, b);
       else explode(w, b.x, b.y, b);
       continue;
     }

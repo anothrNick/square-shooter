@@ -350,3 +350,108 @@ describe('new passives', () => {
     expect(b?.pen).toBeCloseTo(0.45, 5);
   });
 });
+
+describe('Longshot, Haze and Sparks', () => {
+  it('Longshot goes for the most dangerous enemy first, with a moment of aim before the shot', () => {
+    const { w, p } = arena();
+    recruit(p, 'sniper');
+    const grunt = dummy(w, { x: 900, y: 700 }, 5000);
+    const elite = dummy(w, { x: 1150, y: 650 }, 5000);
+    elite.elite = true;
+    let scoped = 0;
+    let firstHit = 0;
+    run(w, 4, () => {
+      const op = squadOf(w, p.id)[0];
+      if (op?.scopeTargetId) scoped = op.scopeTargetId;
+      if (!firstHit && elite.hp < elite.maxHp) firstHit = 1;
+      if (!firstHit && grunt.hp < grunt.maxHp) firstHit = 2;
+    });
+    expect(scoped).toBe(elite.id);
+    expect(firstHit).toBe(1);
+    expect(elite.maxHp - elite.hp).toBeGreaterThanOrEqual(140); // one big hit
+  });
+
+  it('Longshot needs a clear shot; Overwatch shoots through walls', () => {
+    const lvl = emptyLevel(2000, 1400);
+    wallBetween(lvl, 860);
+    const { w, p } = arena(lvl);
+    recruit(p, 'sniper');
+    const e = dummy(w, { x: 1000, y: 700 });
+    run(w, 4);
+    expect(e.hp).toBe(e.maxHp);
+    p.guns[1].level = MAX_GUN_LEVEL;
+    p.guns[1].evolved = true;
+    run(w, 4);
+    expect(e.hp).toBeLessThan(e.maxHp);
+  });
+
+  it("Haze's smoke blinds enemies inside it: they stop shooting", () => {
+    const { w, p } = arena();
+    p.hp = p.maxHp = 1000;
+    p.armor = p.maxArmor = 0;
+    recruit(p, 'smoke');
+    const e = spawnHuman(w, { team: 'enemy', name: 'E', x: 0, y: 0, guns: ['smg'] });
+    placeAtFoot(e, { x: 1000, y: 700 });
+    e.hp = e.maxHp = 1e6;
+    let clouds = 0;
+    let shotsWhileSmoked = 0;
+    run(w, 6, () => {
+      const t = pivot(p);
+      e.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
+      clouds = Math.max(clouds, w.allies.filter((a) => a.kind === 'smoke').length);
+      if ((e.smoked ?? 0) > 0) shotsWhileSmoked += w.events.filter((ev) => ev.type === 'shot' && ev.by === e.id).length;
+    });
+    expect(clouds).toBeGreaterThan(0);
+    expect((e.smoked ?? 0) > 0 || shotsWhileSmoked === 0).toBe(true);
+    expect(shotsWhileSmoked).toBe(0);
+    expect(e.hp).toBe(e.maxHp); // plain smoke doesn't hurt
+  });
+
+  it('smoke between you and a shooter blocks its sight too; Choke smoke hurts and slows', () => {
+    const { w, p } = arena();
+    recruit(p, 'smoke');
+    p.guns[1].level = MAX_GUN_LEVEL;
+    p.guns[1].evolved = true;
+    const e = dummy(w, { x: 950, y: 700 }, 1e6);
+    run(w, 4);
+    expect(e.hp).toBeLessThan(e.maxHp);
+    expect((e.choked ?? 0) > 0).toBe(true);
+  });
+
+  it('Sparks calls an airstrike: a flare, then a line of bombs across the crowd', () => {
+    const { w, p } = arena();
+    recruit(p, 'radio');
+    const es = [dummy(w, { x: 1000, y: 700 }), dummy(w, { x: 1040, y: 720 }), dummy(w, { x: 980, y: 740 })];
+    let flare = false;
+    let run_ = false;
+    let booms = 0;
+    run(w, 4, () => {
+      flare ||= w.events.some((e) => e.type === 'airstrike' && e.phase === 'flare');
+      run_ ||= w.events.some((e) => e.type === 'airstrike' && e.phase === 'run');
+      booms += w.events.filter((e) => e.type === 'explosion').length;
+    });
+    expect(flare).toBe(true);
+    expect(run_).toBe(true);
+    expect(booms).toBe(5);
+    expect(es.every((e) => e.hp < e.maxHp)).toBe(true);
+  });
+
+  it('Carpet Bomb flies two lines with more bombs', () => {
+    const { w, p } = arena();
+    recruit(p, 'radio');
+    p.guns[1].level = MAX_GUN_LEVEL;
+    p.guns[1].evolved = true;
+    dummy(w, { x: 1000, y: 700 });
+    let booms = 0;
+    run(w, 4, () => (booms += w.events.filter((e) => e.type === 'explosion').length));
+    const bombs = gunStats(p.guns[1], p.prog!.passives).pellets;
+    expect(bombs).toBe(9);
+    expect(booms).toBe(bombs * 2);
+  });
+
+  it('the squad now holds you plus four operators', () => {
+    const { p } = arena();
+    for (const gun of ['smg', 'sniper', 'smoke', 'radio', 'rifle'] as const) recruit(p, gun);
+    expect(p.guns.length).toBe(5);
+  });
+});
