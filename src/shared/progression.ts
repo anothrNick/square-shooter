@@ -30,7 +30,7 @@ export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: numb
   plating: { name: 'Plating', desc: '+20 max armor (armor soaks 60% of each hit)', max: 5 },
   swiftness: { name: 'Swiftness', desc: '+10% move speed, +15% faster stamina recovery', max: 5 },
   magnet: { name: 'Magnet', desc: '+35% pickup radius', max: 5 },
-  growth: { name: 'Growth', desc: '+10% XP', max: 5 },
+  growth: { name: 'Growth', desc: '+10% XP (in co-op, for the whole party)', max: 5 },
   luck: { name: 'Luck', desc: '+20% drop chance, sometimes a 4th choice', max: 5 },
   suppression: { name: 'Suppression', desc: 'Your hits pin enemies down: they shoot slower and wilder (+0.4s per level)', max: 5 },
   fortify: { name: 'Fortify', desc: 'Hold still to dig in: -6% damage taken and +0.6 armor per second', max: 5 },
@@ -111,11 +111,17 @@ export function newProgression(): Progression {
   return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, chests: 0, chest: false, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [], medic: null };
 }
 
-/** Adds XP (Growth applied); returns how many levels were gained. */
-export function addXp(h: Human, amount: number): number {
+/** How much more XP this player gets: Growth, plus Training from meta progression. */
+export const xpMultiplier = (h: Human) => 1 + 0.1 * passiveLevel(h, 'growth') + (h.prog?.xpBonus ?? 0);
+
+/**
+ * Adds XP (Growth applied); returns how many levels were gained. Co-op passes the party's shared
+ * multiplier, so everyone's XP stays identical.
+ */
+export function addXp(h: Human, amount: number, mult = xpMultiplier(h)): number {
   const p = h.prog;
   if (!p) return 0;
-  p.xp += amount * (1 + 0.1 * passiveLevel(h, 'growth') + (p.xpBonus ?? 0));
+  p.xp += amount * mult;
   let gained = 0;
   while (p.xp >= p.xpNext) {
     p.xp -= p.xpNext;
@@ -424,13 +430,18 @@ export function skipRefund(h: Human): number {
 /** Skip: no card, but part of the level's XP comes back (it can carry you straight into another level-up). */
 export function skipLevelUp(w: World, h: Human): boolean {
   if (w.phase !== 'levelup' || !h.prog?.choices || h.prog.chest) return false;
-  const p = h.prog;
-  p.xp += skipRefund(h);
-  while (p.xp >= p.xpNext) {
-    p.xp -= p.xpNext;
-    p.level++;
-    p.xpNext = xpForLevel(p.level);
-    p.pending++;
+  // co-op: the refund goes to the whole party (everyone's XP stays the same)
+  const refund = skipRefund(h);
+  for (const m of w.humans) {
+    const p = m.prog;
+    if (m.team !== 'player' || !p) continue;
+    p.xp += refund;
+    while (p.xp >= p.xpNext) {
+      p.xp -= p.xpNext;
+      p.level++;
+      p.xpNext = xpForLevel(p.level);
+      p.pending++;
+    }
   }
   closeOrNext(w, h);
   return true;

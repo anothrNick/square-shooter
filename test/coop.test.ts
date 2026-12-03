@@ -4,7 +4,7 @@ import { ENEMIES, partyCount, spawnEnemy, targetAlive } from '../src/shared/dire
 import { spawnBoss } from '../src/shared/bosses';
 import { emptyLevel } from '../src/shared/level';
 import { FLOW_UNREACHED } from '../src/shared/nav';
-import { applyChoice, chooseUpgrade, MAX_SQUAD, PICK_SECONDS, rollChoices, squadCap } from '../src/shared/progression';
+import { applyChoice, chooseUpgrade, MAX_SQUAD, PICK_SECONDS, rollChoices, skipLevelUp, squadCap } from '../src/shared/progression';
 import { emptyInput, type Human } from '../src/shared/types';
 import { COOP_SQUAD, createWorld, damage, foot, placeAtFoot, REVIVE_HP, REVIVE_TIME, spawnHuman, spawnPickup, step } from '../src/shared/world';
 
@@ -94,6 +94,38 @@ describe('co-op', () => {
     expect(w.phase).toBe('levelup'); // b hasn't picked
     chooseUpgrade(w, b, 0);
     expect(w.phase).toBe('playing');
+  });
+
+  it('XP stays identical across the party, whatever Growth, Training or Skip each player has', () => {
+    const { w, ps } = coop(3);
+    const [a, b, c] = ps;
+    applyChoice(a, { kind: 'newPassive', passive: 'growth', name: '', desc: '', level: 1, maxLevel: 5 });
+    applyChoice(a, { kind: 'newPassive', passive: 'growth', name: '', desc: '', level: 1, maxLevel: 5 });
+    b.prog!.xpBonus = 0.15; // Training
+    const same = () => {
+      for (const p of [b, c]) {
+        expect(p.prog!.level).toBe(a.prog!.level);
+        expect(p.prog!.xp).toBeCloseTo(a.prog!.xp, 6);
+        expect(p.prog!.pending).toBe(a.prog!.pending);
+      }
+    };
+    for (let i = 0; i < 40; i++) {
+      spawnPickup(w, 'xp', foot(ps[i % 3]).x, foot(ps[i % 3]).y - 6, 3 + (i % 5));
+      step(w);
+      if (w.phase === 'levelup') {
+        same();
+        // one player skips (refund to everyone), the others pick
+        if (a.prog!.choices) skipLevelUp(w, a);
+        for (const p of [b, c]) if (p.prog!.choices) chooseUpgrade(w, p, 0);
+        let guard = 0;
+        while (w.phase === 'levelup' && guard++ < 50) for (const p of ps) if (p.prog!.choices) chooseUpgrade(w, p, 0);
+        // (cards like Growth can change the shared rate, but never who has how much)
+        for (let k = 0; k < 3; k++) step(w);
+        while (w.phase === 'levelup' && guard++ < 100) for (const p of ps) if (p.prog!.choices) chooseUpgrade(w, p, 0);
+      }
+    }
+    same();
+    expect(a.prog!.level).toBeGreaterThan(3);
   });
 
   it("a teammate who doesn't pick gets a card picked for them", () => {

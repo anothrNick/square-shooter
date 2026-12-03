@@ -10,7 +10,7 @@ import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
-import { addXp, ADRENALINE_AT, chooseUpgrade, PICK_SECONDS, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
+import { addXp, xpMultiplier, ADRENALINE_AT, chooseUpgrade, PICK_SECONDS, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
 import type { Bullet, DeathCause, PlayerStats, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
@@ -1080,7 +1080,12 @@ function collect(w: World, p: Human, pk: Pickup) {
   switch (pk.kind) {
     case 'xp':
       // shared XP: everyone gets it (so the party levels together)
-      for (const m of party(w)) addXp(m, pk.value);
+      // the best XP bonus in the party (Growth, Training) counts for everyone, so XP stays identical
+      {
+        const team = party(w);
+        const mult = Math.max(...team.map(xpMultiplier));
+        for (const m of team) addXp(m, pk.value, mult);
+      }
       break;
     case 'heart':
       p.hp = Math.min(p.maxHp, p.hp + pk.value);
