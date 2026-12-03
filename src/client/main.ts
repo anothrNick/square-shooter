@@ -3,6 +3,9 @@ import { EVOLUTIONS, GUNS, SIDEARM, type GunId } from '../shared/guns';
 import { isFlat, type Obstacle } from '../shared/level';
 import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
+import { AFFIX_INFO } from '../shared/elites';
+import { RALLY_RADIUS } from '../shared/bosses';
+import { applyMeta, buyLead, buyUpgrade, leadUnlocked, parseMeta, recordRun, type MetaState } from '../shared/meta';
 import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import type { Ally, Human, World } from '../shared/types';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
@@ -70,10 +73,35 @@ function toggleFullscreen() {
   else fsRoot.webkitRequestFullscreen?.();
 }
 
+/** Medals, field upgrades and unlocked operators, kept between visits. */
+const meta: MetaState = parseMeta(store.get('meta'));
+if (store.get('meta') === null && store.get('lead') !== null) {
+  // played before meta progression existed: a head start, and the operator you were playing stays yours
+  meta.medals = 25;
+  const was = store.get('lead') as GunId;
+  if ((LEADS as string[]).includes(was) && !leadUnlocked(meta, was)) meta.unlocked.push(was);
+}
+const saveMeta = () => store.set('meta', JSON.stringify(meta));
+saveMeta();
+/** what the last run earned (shown on the game over screen) */
+let lastRun: ReturnType<typeof recordRun> | null = null;
+/** this run's medals are in the bank already */
+let banked = false;
+function bankRun() {
+  if (!world || banked || world.runTime < 1) return;
+  banked = true;
+  lastRun = recordRun(meta, world);
+  saveMeta();
+}
+
 /** The operator you start as (you carry their kit); remembered between visits. */
 let lead: GunId = (LEADS as string[]).includes(store.get('lead') ?? '') ? (store.get('lead') as GunId) : 'pistol';
+if (!leadUnlocked(meta, lead)) lead = 'pistol';
 
 function newGame(area: number, as: GunId = lead) {
+  bankRun();
+  banked = false;
+  lastRun = null;
   stage = area;
   onTitle = false;
   paused = false;
@@ -86,6 +114,7 @@ function newGame(area: number, as: GunId = lead) {
     me.look = `op_${as}`;
     me.colors.skin = info.skin;
   }
+  applyMeta(me, meta);
   placeAtFoot(me, world.level.playerSpawn);
   const w = world;
   effects = new Effects(
@@ -105,8 +134,20 @@ const overlay = new Overlay({
   },
   lead: () => lead,
   setLead: (id) => {
+    if (!leadUnlocked(meta, id)) {
+      if (!buyLead(meta, id)) return;
+      audio.click();
+      saveMeta();
+    }
     lead = id;
     store.set('lead', id);
+  },
+  meta: () => meta,
+  lastRun: () => lastRun,
+  buyUpgrade: (id) => {
+    if (!buyUpgrade(meta, id)) return;
+    audio.click();
+    saveMeta();
   },
   choose: (i) => {
     audio.click();
@@ -139,6 +180,7 @@ const overlay = new Overlay({
   toggleFullscreen,
   resume: () => (paused = false),
   toTitle: () => {
+    bankRun();
     onTitle = true;
     paused = false;
   },
@@ -358,13 +400,18 @@ function frame(now: number) {
     if (!live) input.takeDodge(); // a Space press in a menu shouldn't roll you on resume
     if (live) {
       for (const h of world.humans) if (h.kind === 'tank' && h.alive && h.hp < h.maxHp * 0.5 && Math.random() < elapsed * 8) effects.smoke(h.x + 8, h.y + 20);
+      // a charging Juggernaut kicks up a trail of dust
+      for (const h of world.humans) if (h.alive && h.boss?.phase === 'charge' && Math.random() < elapsed * 40) effects.smoke(h.x + 8, h.y + 48);
       kickUpDust(world, elapsed);
       medicPulse(world, elapsed);
     }
     effects.update(live ? elapsed : 0);
     if (!live) effects.settleShake(elapsed);
     updateCamera(world);
-    if (world.phase === 'gameover' && lastPhase !== 'gameover') audio.gameOver();
+    if (world.phase === 'gameover' && lastPhase !== 'gameover') {
+      audio.gameOver();
+      bankRun();
+    }
     lastPhase = world.phase;
   }
   // music: the stage's theme (the assault theme once the final assault starts), quieter under menus, silent on the title / after death
@@ -442,6 +489,7 @@ function render() {
   for (const k of effects.corpses) drawCorpse(ctx, k);
   for (const wr of effects.wrecks) drawWreck(ctx, wr.x, wr.y, wr.age, wr.side, WRECK_LIFE);
   drawMissionSites(w);
+  drawEliteGround(w, view);
   drawPickups(ctx, w.pickups, view, w.time);
 
   // bullet shadows on the ground show how high the shots fly (a mortar shell's grows as it comes down)
@@ -475,18 +523,38 @@ function render() {
       else drawTurret(ctx, it.a, w.time, evolvedKit('turret'));
     } else if (it.h) {
       if (it.h.kind === 'tank') drawTank(ctx, it.h, { flash: effects.flashes.has(it.h.id) ? 0.6 : 0, time: w.time });
-      else drawHuman(ctx, it.h, { flash: effects.flashes.has(it.h.id) ? 0.8 : 0, recoil: effects.recoil.get(it.h.id) ?? 0, time: w.time });
+      else if (it.h.size) {
+        // mini-bosses: the same soldier, drawn bigger around their feet
+        const f = foot(it.h);
+        const wind = it.h.boss?.phase === 'wind';
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.scale(it.h.size, it.h.size);
+        ctx.translate(-f.x, -f.y);
+        drawHuman(ctx, it.h, { flash: effects.flashes.has(it.h.id) ? 0.8 : wind ? 0.25 + 0.25 * Math.sin(w.time * 30) : 0, recoil: effects.recoil.get(it.h.id) ?? 0, time: w.time });
+        ctx.restore();
+      } else drawHuman(ctx, it.h, { flash: effects.flashes.has(it.h.id) ? 0.8 : 0, recoil: effects.recoil.get(it.h.id) ?? 0, time: w.time });
     } else drawObstacle(ctx, it.o!, level.biome);
   }
 
   for (const h of onScreen) {
-    if (h.team === 'enemy' && h.hp < h.maxHp && !h.invulnerable) {
-      const wdt = h.box ? 70 : h.elite ? 40 : 24;
-      const by = h.box ? h.y + 51 - 60 : h.y - 20;
+    if (h.boss) continue; // the HUD has a big bar for them
+    const aff = h.affix ? AFFIX_INFO[h.affix] : null;
+    const by = h.box ? h.y + 51 - 60 : h.y - 20;
+    if (aff) {
+      // an elite's modifier, always shown over its head
+      text(aff.icon, h.x + 8, by - 4, 13, 'center', aff.color);
+    }
+    if (h.team === 'enemy' && (h.hp < h.maxHp || h.armor < h.maxArmor) && !h.invulnerable) {
+      const wdt = h.box ? 70 : h.elite ? 40 : aff ? 32 : 24;
       ctx.fillStyle = 'rgba(0,0,0,.4)';
       ctx.fillRect(h.x + 8 - wdt / 2, by, wdt, 4);
-      ctx.fillStyle = h.elite ? '#ffd54a' : '#e33';
+      ctx.fillStyle = h.elite ? '#ffd54a' : aff ? aff.color : '#e33';
       ctx.fillRect(h.x + 8 - wdt / 2, by, wdt * (h.hp / h.maxHp), 4);
+      if (h.maxArmor > 0 && h.armor > 0) {
+        ctx.fillStyle = '#9fd3ff';
+        ctx.fillRect(h.x + 8 - wdt / 2, by - 3, wdt * (h.armor / h.maxArmor), 2);
+      }
     }
   }
 
@@ -525,6 +593,93 @@ function render() {
   viewH = fullH;
   ctx.restore();
   if (!overlay.isOpen && !input.touchMode && aimMode === 'manual') drawCrosshair();
+}
+
+// --- elites, mini-bosses and hazards ---------------------------------------------------------
+
+/**
+ * Ground layer: a coloured ring under each elite, the Colonel's rally zone, the Juggernaut's
+ * charge lane while it winds up, and warning rings where shells and fuses are about to go off.
+ */
+function drawEliteGround(w: World, view: { x: number; y: number; w: number; h: number }) {
+  const near = (x: number, y: number, pad: number) => x > view.x - pad && x < view.x + view.w + pad && y > view.y - pad && y < view.y + view.h + pad;
+  for (const h of w.humans) {
+    if (!h.alive || (!h.affix && !h.boss)) continue;
+    const f = foot(h);
+    if (!near(f.x, f.y, RALLY_RADIUS)) continue;
+    if (h.affix) {
+      const pulse = 0.55 + 0.25 * Math.sin(w.time * 5 + h.id);
+      ctx.strokeStyle = AFFIX_INFO[h.affix].color;
+      ctx.globalAlpha = pulse;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(f.x, f.y, 15, 7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    const b = h.boss;
+    if (!b) continue;
+    // a big shadowy ring marks a mini-boss
+    ctx.fillStyle = 'rgba(120,10,10,.22)';
+    ctx.beginPath();
+    ctx.ellipse(f.x, f.y, 26, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (b.id === 'colonel') {
+      ctx.strokeStyle = 'rgba(120,160,255,.35)';
+      ctx.setLineDash([10, 8]);
+      ctx.lineDashOffset = -w.time * 20;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(f.x, f.y, RALLY_RADIUS, RALLY_RADIUS * 0.7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (b.id === 'juggernaut' && b.phase === 'wind') {
+      // the lane it's about to charge down
+      const len = 3.3 * 130 * 0.8;
+      const a = Math.atan2(b.dy, b.dx);
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(a);
+      ctx.fillStyle = `rgba(255,60,40,${0.12 + 0.12 * Math.sin(w.time * 30)})`;
+      ctx.fillRect(0, -18, len, 36);
+      ctx.restore();
+    }
+  }
+  for (const z of w.hazards) {
+    if (z.kind === 'split' || !near(z.x, z.y, z.r + 20)) continue;
+    const k = 1 - z.t / z.total; // 0 → 1 as it comes down
+    const col = z.kind === 'shell' ? '255,70,50' : '255,150,60';
+    ctx.fillStyle = `rgba(${col},${0.1 + 0.25 * k})`;
+    ctx.beginPath();
+    ctx.ellipse(z.x, z.y, z.r * k, z.r * 0.7 * k, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(${col},${0.5 + 0.4 * Math.sin(w.time * 18)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(z.x, z.y, z.r, z.r * 0.7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+/** A big health bar under the timer for each mini-boss on the field. */
+function drawBossBars(w: World) {
+  let y = w.director.assault || RUN_LENGTH - w.runTime < 60 ? 80 : 72;
+  for (const h of w.humans) {
+    if (!h.alive || !h.boss) continue;
+    const bw = Math.min(360, viewW - 40);
+    const x = viewW / 2 - bw / 2;
+    text(h.name.toUpperCase(), viewW / 2, y, 12, 'center', '#ffd54a');
+    ctx.fillStyle = 'rgba(0,0,0,.6)';
+    ctx.fillRect(x - 2, y + 4, bw + 4, 12);
+    ctx.fillStyle = '#c92a2a';
+    ctx.fillRect(x, y + 6, bw * (h.hp / h.maxHp), 8);
+    if (h.maxArmor > 0 && h.armor > 0) {
+      ctx.fillStyle = '#9fd3ff';
+      ctx.fillRect(x, y + 6, bw * (h.armor / h.maxArmor), 2);
+    }
+    y += 30;
+  }
 }
 
 // --- missions ---------------------------------------------------------------------------------
@@ -899,6 +1054,7 @@ function drawHud(w: World) {
   else if (left < 60) text(`Final assault in ${Math.ceil(left)}s`, viewW / 2, 64, 13, 'center', '#ffd54a');
   text(`☠ ${w.kills}`, viewW - 16, 40, 16, 'right');
   drawMissionList(w);
+  drawBossBars(w);
 
   // weapons (top-left) with level and reload state
   let y = 36;

@@ -111,7 +111,7 @@ export function newProgression(): Progression {
 export function addXp(h: Human, amount: number): number {
   const p = h.prog;
   if (!p) return 0;
-  p.xp += amount * (1 + 0.1 * passiveLevel(h, 'growth'));
+  p.xp += amount * (1 + 0.1 * passiveLevel(h, 'growth') + (p.xpBonus ?? 0));
   let gained = 0;
   while (p.xp >= p.xpNext) {
     p.xp -= p.xpNext;

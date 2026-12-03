@@ -4,6 +4,8 @@ import { RUN_LENGTH, updateDirector } from './director';
 import { MISSION_FIRST, updateMissions } from './missions';
 import { activeShields, landSmoke, smokeBlinds, stepAllies } from './allies';
 import { operatorFor, stepSquad, syncSquad } from './squad';
+import { rallied, RALLY_REDUCTION, stepBosses } from './bosses';
+import { onEnemyDeath, stepElites, stepHazards } from './elites';
 import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
@@ -87,8 +89,14 @@ export const footbox = (h: Human): Rect =>
  * Ground-plane area a chest-height bullet must cross to hit this human. On screen it covers
  * shoulders to hips (heads and legs are above/below the bullet line).
  */
-export const hitbox = (h: Human): Rect =>
-  h.box ? { x: h.x + 8 - h.box.hw / 2, y: h.y + 51 - h.box.hh / 2 - 4, w: h.box.hw, h: h.box.hh } : { x: h.x - 3, y: h.y + 36, w: BODY_WIDTH + 6, h: 26 };
+export const hitbox = (h: Human): Rect => {
+  if (h.box) return { x: h.x + 8 - h.box.hw / 2, y: h.y + 51 - h.box.hh / 2 - 4, w: h.box.hw, h: h.box.hh };
+  // mini-bosses are bigger targets (wider and deeper, centred on the same feet)
+  const k = h.size ?? 1;
+  const wd = (BODY_WIDTH + 6) * k;
+  const ht = 26 * k;
+  return { x: h.x + 8 - wd / 2, y: h.y + 49 - ht / 2, w: wd, h: ht };
+};
 
 export function aimAngle(h: Human): number {
   const p = pivot(h);
@@ -142,6 +150,8 @@ export function createWorld(seed = Date.now() | 0, level?: Level, area = 0): Wor
     allies: [],
     bullets: [],
     pickups: [],
+    hazards: [],
+    stats: { dealt: {}, kills: {}, taken: 0, healed: 0, elites: 0, bosses: 0, missions: 0 },
     nextId: 1,
     rng: { seed },
     levelSeed: seed,
@@ -150,7 +160,7 @@ export function createWorld(seed = Date.now() | 0, level?: Level, area = 0): Wor
     kills: 0,
     phase: 'playing',
     spawning: true,
-    director: { spawnAcc: 0, nextElite: 180, nextSwarm: 150, nextTank: 360, assault: false },
+    director: { spawnAcc: 0, nextElite: 180, nextSwarm: 150, nextTank: 360, bosses: 0, assault: false },
     missions: [],
     nextMissionAt: MISSION_FIRST,
     area: lvl.area,
@@ -308,6 +318,7 @@ export function step(w: World): void {
     w.flowTimer = 12;
   }
   if (w.spawning) updateDirector(w);
+  stepBosses(w);
   updateMissions(w);
 
   syncSquad(w);
@@ -320,6 +331,8 @@ export function step(w: World): void {
   rebuildHumanGrid(w);
   contactDamage(w);
   stepBullets(w);
+  stepHazards(w);
+  stepElites(w);
   stepPickups(w);
 
   // drop dead enemies (the client turns their death event into an effect)
@@ -334,7 +347,9 @@ export function step(w: World): void {
     const med = medicStats(p.prog);
     if (med) {
       const hps = med.hps * (p.hp < p.maxHp * 0.3 ? med.emergency : 1);
-      p.hp = Math.min(p.maxHp, p.hp + hps * DT);
+      const hp = Math.min(p.maxHp, p.hp + hps * DT);
+      w.stats.healed += hp - p.hp;
+      p.hp = hp;
       p.armor = Math.min(p.maxArmor, p.armor + med.aps * DT);
     }
     // Fortify: dug in, your armor knits back together
@@ -364,8 +379,8 @@ export function moveAxis(w: World, h: Human, dx: number, dy: number) {
   const near = w.obsGrid.query(footbox(h));
   for (const o of near) {
     if (!OBSTACLE_PROPS[o.kind].blocksMove) continue;
-    // tanks roll right over crates, hay, fences and cacti
-    if (h.box && o.maxHp > 0 && rectsOverlap(footbox(h), o)) {
+    // tanks (and a charging Juggernaut) go right through crates, hay, fences and cacti
+    if ((h.box || h.boss?.phase === 'charge') && o.maxHp > 0 && rectsOverlap(footbox(h), o)) {
       damageObstacle(w, o, 1e6);
       continue;
     }
@@ -715,6 +730,7 @@ function stepBullets(w: World) {
           b.passed = [];
           b.range = b.maxRange;
           b.color = '#9be7ff';
+          b.src = 'shield';
           survivors.push(b);
         }
         continue;
@@ -732,7 +748,7 @@ function stepBullets(w: World) {
       }
       b.hits.push(h.id);
       const l = Math.hypot(b.vx, b.vy) || 1;
-      damage(w, h, b.damage, b.ownerId, hx, hy - BULLET_Z, { x: (b.vx / l) * b.knockback, y: (b.vy / l) * b.knockback }, false, b.gun === 'flamer' ? 'fire' : 'shot');
+      damage(w, h, b.damage, b.ownerId, hx, hy - BULLET_Z, { x: (b.vx / l) * b.knockback, y: (b.vy / l) * b.knockback }, false, b.gun === 'flamer' ? 'fire' : 'shot', b.src ?? b.gun);
       if (b.pierce-- <= 0 || h.invulnerable) {
         stopped = true;
         break;
@@ -760,7 +776,7 @@ function stepBullets(w: World) {
 }
 
 /** Area damage around a ground point (grenades): hurts enemies and breaks destructible cover. */
-export function explode(w: World, x: number, y: number, b: Pick<Bullet, 'blast' | 'damage' | 'team' | 'ownerId' | 'knockback'>) {
+export function explode(w: World, x: number, y: number, b: Pick<Bullet, 'blast' | 'damage' | 'team' | 'ownerId' | 'knockback'> & { gun?: string; src?: string }) {
   const r = b.blast;
   const area = { x: x - r, y: y - r - 30, w: r * 2, h: r * 2 + 30 };
   for (const h of w.humanGrid.query(area)) {
@@ -771,7 +787,7 @@ export function explode(w: World, x: number, y: number, b: Pick<Bullet, 'blast' 
     const d = Math.hypot(cx - x, cy - y);
     if (d > r) continue;
     const dir = normalize(cx - x, cy - y);
-    damage(w, h, b.damage * (1 - 0.4 * (d / r)), b.ownerId, cx, cy - BULLET_Z, { x: dir.x * b.knockback, y: dir.y * b.knockback }, false, 'blast');
+    damage(w, h, b.damage * (1 - 0.4 * (d / r)), b.ownerId, cx, cy - BULLET_Z, { x: dir.x * b.knockback, y: dir.y * b.knockback }, false, 'blast', b.src ?? b.gun);
   }
   for (const o of w.obsGrid.query(area)) {
     if (o.maxHp > 0 && distToRect(x, y, o) < r) damageObstacle(w, o, b.damage);
@@ -793,7 +809,7 @@ export function damageObstacle(w: World, o: Obstacle, amount: number) {
   // Demolitions: cover that breaks goes up with a bang, hurting whoever hid behind it
   const p0 = players(w)[0];
   const demo = p0 ? passiveLevel(p0, 'demolitions') : 0;
-  if (demo > 0) explode(w, o.x + o.w / 2, o.y + o.h / 2, { blast: 46 + 4 * demo, damage: 10 * demo, team: 'player', ownerId: p0!.id, knockback: 160 });
+  if (demo > 0) explode(w, o.x + o.w / 2, o.y + o.h / 2, { blast: 46 + 4 * demo, damage: 10 * demo, team: 'player', ownerId: p0!.id, knockback: 160, src: 'demolitions' });
   // breaking cover sometimes turns up supplies
   const roll = nextRandom(w.rng);
   const luck = (1 + 0.2 * luckOfPlayers(w)) * lootFactor(w);
@@ -808,7 +824,19 @@ const luckOfPlayers = (w: World) => Math.max(0, ...players(w).map((p) => passive
 /**
  * `trueDamage` ignores armor. `knock` is a push in px/s.
  */
-export function damage(w: World, h: Human, amount: number, ownerId: number, x: number, y: number, knock: Vec | null = null, trueDamage = false, cause: DeathCause = 'shot') {
+export function damage(
+  w: World,
+  h: Human,
+  amount: number,
+  ownerId: number,
+  x: number,
+  y: number,
+  knock: Vec | null = null,
+  trueDamage = false,
+  cause: DeathCause = 'shot',
+  /** what dealt it, for the damage report (a kit id, 'sidearm', 'demolitions'…) */
+  src?: string,
+) {
   if (!h.alive) return;
   if (dodging(h)) return;
   if (h.brain) h.brain.hurt = 0.6;
@@ -823,7 +851,10 @@ export function damage(w: World, h: Human, amount: number, ownerId: number, x: n
     const by = w.humans.find((p) => p.id === ownerId && p.team === 'player');
     const sup = by ? passiveLevel(by, 'suppression') : 0;
     if (sup > 0) h.suppressed = Math.max(h.suppressed, 0.4 * sup);
+    // a Colonel's rally: troops near him shrug off part of every hit
+    if (!h.boss && rallied(w, h)) amount *= 1 - RALLY_REDUCTION;
   }
+  const before = h.hp + h.armor;
   const soaked = trueDamage ? 0 : Math.min(h.armor, amount * ARMOR_ABSORB);
   h.armor -= soaked;
   h.hp -= amount - soaked;
@@ -832,6 +863,9 @@ export function damage(w: World, h: Human, amount: number, ownerId: number, x: n
     h.ky += knock.y * (1 - h.knockResist);
   }
   w.events.push({ type: 'hit', targetId: h.id, ownerId, x, y, damage: amount });
+  const lost = before - Math.max(0, h.hp) - h.armor;
+  if (h.team === 'player') w.stats.taken += lost;
+  else if (src) w.stats.dealt[src] = (w.stats.dealt[src] ?? 0) + lost;
   if (h.hp <= 0) {
     h.hp = 0;
     h.alive = false;
@@ -840,7 +874,11 @@ export function damage(w: World, h: Human, amount: number, ownerId: number, x: n
     w.events.push({ type: 'death', id: h.id, killerId: ownerId, x: h.x + BODY_WIDTH / 2, y: h.y + 20, kind: h.kind, colors: h.colors, facing: h.facing, fall, footX: f.x, footY: f.y, cause, knockX: knock?.x ?? 0, knockY: knock?.y ?? 0 });
     if (h.team === 'enemy') {
       w.kills++;
+      if (src) w.stats.kills[src] = (w.stats.kills[src] ?? 0) + 1;
+      if (h.boss) w.stats.bosses++;
+      else if (h.elite || h.affix) w.stats.elites++;
       dropLoot(w, h);
+      onEnemyDeath(w, h);
     }
   }
 }
@@ -852,12 +890,27 @@ function dropLoot(w: World, h: Human) {
   const loot = lootFactor(w);
   if (scav > 0 && nextRandom(w.rng) < 0.04 * scav * loot) spawnPickup(w, 'shield', f.x - 10, f.y - 2, SCAVENGER_SHARD);
   if (h.xpValue > 0) dropGem(w, f.x, f.y - 4, w.director.assault ? Math.max(1, Math.round(h.xpValue * ASSAULT_XP)) : h.xpValue);
+  if (h.boss) {
+    // a mini-boss leaves a stash: a chest, patch-up supplies and a magnet for the XP pile
+    spawnPickup(w, 'chest', f.x, f.y + 6, 1);
+    spawnPickup(w, 'heart', f.x - 22, f.y, HEART_HEAL);
+    spawnPickup(w, 'heart', f.x + 22, f.y, HEART_HEAL);
+    spawnPickup(w, 'shield', f.x, f.y - 18, SHIELD_AMOUNT);
+    spawnPickup(w, 'magnet', f.x + 30, f.y - 14, 1);
+    return;
+  }
   if (h.elite) {
     spawnPickup(w, 'chest', f.x + 14, f.y, 1);
     spawnPickup(w, 'heart', f.x - 14, f.y, HEART_HEAL);
     return;
   }
   const luck = (1 + 0.2 * luckOfPlayers(w)) * loot;
+  // elites with a modifier usually leave supplies
+  if (h.affix && nextRandom(w.rng) < 0.6 * loot) {
+    if (nextRandom(w.rng) < 0.5) spawnPickup(w, 'heart', f.x + 8, f.y, HEART_HEAL);
+    else spawnPickup(w, 'shield', f.x + 8, f.y, SHIELD_AMOUNT);
+    return;
+  }
   const roll = nextRandom(w.rng);
   if (roll < 0.015 * luck) spawnPickup(w, 'magnet', f.x + 8, f.y, 1);
   else if (roll < 0.075 * luck) spawnPickup(w, 'heart', f.x + 8, f.y, HEART_HEAL);

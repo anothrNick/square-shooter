@@ -269,6 +269,26 @@ const GEAR: Record<string, Gear> = {
     torso: [{ color: '#c9a227', rects: [[1, 2, 2, 2], [3, 4, 2, 2], [5, 6, 2, 2], [7, 8, 2, 2], [9, 10, 2, 2], [11, 12, 2, 2]] }],
     gloves: '#2b2f20',
   },
+  juggernaut: {
+    // bomb suit: a full helmet with a narrow visor, thick padded plates
+    head: [{ color: '#2c323b', rects: [[-2, -2, 14, 13]] }, { color: '#e8590c', rects: [[3, 4, 8, 2]], frontOnly: true }],
+    torso: [{ color: '#2c323b', rects: [[-2, 0, 20, 16], [-4, 0, 5, 7], [15, 0, 5, 7]] }, { color: '#1c2026', rects: [[2, 5, 12, 2], [2, 10, 12, 2]] }],
+    gloves: '#1c2026',
+    hideHair: true,
+  },
+  bombardier: {
+    // field cap, binoculars round the neck, a radio pack
+    head: [{ color: '#4a3c24', rects: [[0, -1, 11, 3], [9, 1, 4, 1]] }],
+    torso: [{ color: '#1a1a1a', rects: [[5, 2, 6, 3]], frontOnly: true }, { color: '#c9a227', rects: [[0, 14, 16, 2]] }],
+    back: { color: '#3d3524', rects: [[-6, 0, 6, 13]] },
+    gloves: '#2a2116',
+  },
+  colonel: {
+    // peaked cap with gold braid, sash and medals
+    head: [{ color: '#1e2638', rects: [[-1, -1, 12, 3], [8, 1, 5, 1]] }, { color: '#ffd54a', rects: [[1, 1, 9, 1]] }],
+    torso: [{ color: '#ffd54a', rects: [[-1, 0, 4, 2], [13, 0, 4, 2], [3, 5, 2, 2], [6, 5, 2, 2]] }, { color: '#8b1e1e', rects: [[1, 1, 3, 3], [4, 4, 3, 3], [7, 7, 3, 3], [10, 10, 3, 3]] }],
+    gloves: '#e9e9e9',
+  },
   commander: {
     head: [{ color: '#7a1a1a', rects: [[0, -1, 11, 3], [8, 0, 4, 2]] }, { color: '#ffd54a', rects: [[2, 0, 2, 2]] }], // beret + badge
     torso: [{ color: '#ffd54a', rects: [[-1, 0, 4, 2], [13, 0, 4, 2], [4, 6, 2, 2]] }], // epaulettes, medal

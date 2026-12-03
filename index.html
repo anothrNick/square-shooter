@@ -628,6 +628,203 @@
       #slot-tip span {
         color: #aab;
       }
+      /* meta progression: medals, locked operators, field upgrades */
+      #overlay .medal {
+        font-style: normal;
+        color: #ffd54a;
+      }
+      #overlay .medals {
+        text-transform: none;
+        letter-spacing: 0;
+        margin-left: 6px;
+        color: #fff;
+      }
+      #overlay .medals .gain {
+        color: #8ce99a;
+        margin-left: 6px;
+      }
+      #overlay .hint {
+        margin: 0 0 8px;
+        font-size: 12px;
+        color: #9aa49a;
+      }
+      #overlay .lead.locked {
+        opacity: 0.45;
+        filter: grayscale(0.85) brightness(0.7);
+      }
+      #overlay .lead.locked.can {
+        opacity: 0.85;
+        filter: grayscale(0.4);
+        border-color: #6b5a1c;
+      }
+      #overlay .lead.locked.can:hover {
+        opacity: 1;
+        filter: none;
+      }
+      #overlay .lead.locked:disabled {
+        cursor: default;
+      }
+      #overlay .lead .cost {
+        color: #ffd54a;
+      }
+      #overlay .upgrades {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+      #overlay .upgrade {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 3px;
+        padding: 8px 4px;
+        border: 3px solid #000;
+        background: #262c25;
+        color: #eee;
+        font: inherit;
+        cursor: pointer;
+        min-width: 0;
+      }
+      #overlay .upgrade:disabled {
+        cursor: default;
+        opacity: 0.6;
+      }
+      #overlay .upgrade.can {
+        border-color: #6b5a1c;
+      }
+      #overlay .upgrade.can:hover {
+        background: #3a3320;
+      }
+      #overlay .upgrade b {
+        font-size: 13px;
+      }
+      #overlay .upgrade .desc {
+        font-size: 11px;
+        color: #9aa49a;
+      }
+      #overlay .upgrade .cost {
+        font-size: 12px;
+        font-weight: 700;
+        color: #ffd54a;
+      }
+      #overlay .upgrade .pips {
+        color: #ffd54a;
+        letter-spacing: 1px;
+      }
+      #overlay .medal-gain {
+        margin: 4px 0 12px;
+        padding: 8px 10px;
+        background: #2a2614;
+        border: 2px solid #000;
+      }
+      #overlay .medal-total {
+        font-size: 18px;
+        font-weight: 800;
+      }
+      #overlay .medal-total small {
+        font-size: 12px;
+        color: #bbb;
+        font-weight: 600;
+      }
+      #overlay .medal-total .best {
+        display: inline-block;
+        margin-left: 6px;
+        font-size: 12px;
+        color: #8ce99a;
+      }
+      #overlay .medal-lines {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 4px 14px;
+        margin-top: 4px;
+        font-size: 12px;
+        color: #cfd8c8;
+      }
+      #overlay .medal-lines b {
+        color: #ffd54a;
+      }
+      /* damage report */
+      #overlay .report {
+        display: grid;
+        gap: 4px;
+        text-align: left;
+        margin-bottom: 6px;
+      }
+      #overlay .rrow {
+        display: grid;
+        grid-template-columns: minmax(0, 11em) 1fr auto 4.5em;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+      }
+      #overlay .rname {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: #cfd8c8;
+      }
+      #overlay .rname b {
+        color: #fff;
+      }
+      #overlay .rrow.evo .rname b {
+        color: #ffd54a;
+      }
+      #overlay .rbar {
+        height: 10px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid #000;
+      }
+      #overlay .rbar i {
+        display: block;
+        height: 100%;
+        background: #e8590c;
+      }
+      #overlay .rrow.evo .rbar i {
+        background: #ffd54a;
+      }
+      #overlay .rnum {
+        font-weight: 700;
+        text-align: right;
+        min-width: 4.5em;
+      }
+      #overlay .rnum small,
+      #overlay .rkills small {
+        color: #8a948a;
+        font-weight: 400;
+      }
+      #overlay .rkills {
+        text-align: right;
+      }
+      #overlay .report-extra {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 4px 16px;
+        font-size: 12px;
+        color: #9aa49a;
+        margin-bottom: 12px;
+      }
+      #overlay .report-extra b {
+        color: #fff;
+      }
+      @media (max-width: 720px) {
+        #overlay .upgrades {
+          grid-template-columns: repeat(3, 1fr);
+        }
+      }
+      @media (max-width: 480px) {
+        #overlay .rrow {
+          grid-template-columns: minmax(0, 8em) 1fr auto;
+        }
+        #overlay .rkills {
+          display: none;
+        }
+        #overlay .upgrade .desc {
+          font-size: 10px;
+        }
+      }
       #overlay .stats {
         display: flex;
         justify-content: center;

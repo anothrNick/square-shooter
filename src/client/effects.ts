@@ -5,7 +5,7 @@ import { OPERATORS } from '../shared/operators';
 import { CORPSE_LIFE, type Corpse, type DeathStyle, type Limbs } from './render/human';
 
 export const WRECK_LIFE = 30;
-import type { GameEvent } from '../shared/types';
+import type { BossId, GameEvent } from '../shared/types';
 
 interface Particle {
   x: number;
@@ -20,6 +20,12 @@ interface Particle {
 }
 
 /** Purely cosmetic, client-side effects driven by simulation events. */
+const BOSS_SUB: Record<BossId, string> = {
+  juggernaut: 'Mini-boss: when it glows, roll out of its path',
+  bombardier: 'Mini-boss: keep moving when the shells come down',
+  colonel: 'Mini-boss: his troops are tougher near him',
+};
+
 export class Effects {
   particles: Particle[] = [];
   flashes = new Map<number, number>(); // human id -> seconds of hit flash left
@@ -134,6 +140,17 @@ export class Effects {
           this.banner = { text: 'FINAL ASSAULT', sub: 'Everything they have. Hold out as long as you can.', life: 4 };
           this.flash = { color: '120,0,0', life: 1.2, maxLife: 1.2 };
           this.shake = 12;
+          break;
+        case 'boss':
+          if (e.phase === 'arrive') {
+            this.banner = { text: e.name.toUpperCase(), sub: BOSS_SUB[e.id], life: 3.2 };
+            this.flash = { color: '90,0,0', life: 0.6, maxLife: 0.6 };
+            this.shake = Math.max(this.shake, 7);
+          } else this.banner = { text: `${e.name} down`, sub: 'Grab the stash', life: 2.4 };
+          break;
+        case 'bossMove':
+          if (e.move === 'charge') this.shake = Math.max(this.shake, 5);
+          if (e.move === 'rally') this.rings.push({ x: e.x, y: e.y - 10, r: 120, life: 0.6, maxLife: 0.6, color: '120,160,255' });
           break;
         case 'tank':
           this.banner = { text: 'TANK!', sub: 'Heavy armor inbound: watch for its shells', life: 2.6 };

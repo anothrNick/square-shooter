@@ -80,7 +80,10 @@ function finish(w: World, m: Mission, state: 'complete' | 'failed') {
   m.endedAt = w.runTime;
   // whoever's left of the guards is off the leash now
   for (const h of w.humans) if (h.brain && m.enemyIds.includes(h.id)) h.brain.leashR = 0;
-  if (state === 'complete') reward(w, m);
+  if (state === 'complete') {
+    w.stats.missions++;
+    reward(w, m);
+  }
   w.events.push({ type: 'mission', phase: state, id: m.id, kind: m.kind, x: m.x, y: m.y });
 }
 

@@ -164,7 +164,7 @@ function dogs(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
         if (g.evolved) t.stunned = Math.max(t.stunned, BITE_STUN);
         if (d.cooldown <= 0) {
           d.cooldown = def.fireInterval;
-          damage(w, t, def.damage, p.id, tf.x, tf.y - 30, { x: (tf.x >= d.x ? 1 : -1) * def.knockback, y: 0 }, false, 'melee');
+          damage(w, t, def.damage, p.id, tf.x, tf.y - 30, { x: (tf.x >= d.x ? 1 : -1) * def.knockback, y: 0 }, false, 'melee', 'k9');
           w.events.push({ type: 'shot', ownerId: p.id, by: d.id, x: d.x, y: d.y - 10, gun: 'k9' });
         }
         continue;
@@ -231,6 +231,7 @@ function sidearm(w: World, p: Human, op: Human) {
     ownerId: p.id,
     team: 'player',
     gun: 'pistol',
+    src: 'sidearm',
     x: m.x,
     y: m.y + BULLET_Z,
     ox: m.x,
@@ -460,7 +461,7 @@ function shove(w: World, p: Human, _op: Human, g: GunState, def: GunStats) {
       const dx = ef.x - f.x;
       const dy = ef.y - f.y;
       const l = Math.hypot(dx, dy) || 1;
-      damage(w, e, def.damage, p.id, ef.x, ef.y - 30, { x: (dx / l) * def.knockback, y: (dy / l) * def.knockback }, false, 'melee');
+      damage(w, e, def.damage, p.id, ef.x, ef.y - 30, { x: (dx / l) * def.knockback, y: (dy / l) * def.knockback }, false, 'melee', 'shield');
     }
     w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: f.x, y: f.y - 30, gun: 'shield' });
   }
@@ -646,7 +647,7 @@ function stepCloud(w: World, a: Ally) {
       e.choked = Math.max(e.choked ?? 0, 0.6);
       if (choke) {
         const f = foot(e);
-        damage(w, e, (a.power ?? 0) * 0.5, a.ownerId, f.x, f.y - 30, null, false, 'shot');
+        damage(w, e, (a.power ?? 0) * 0.5, a.ownerId, f.x, f.y - 30, null, false, 'shot', 'smoke');
       }
     }
   }
@@ -740,7 +741,7 @@ function stepStrike(w: World, a: Ally) {
   a.cooldown = BOMB_GAP;
   for (let line = 0; line < (a.lines ?? 1); line++) {
     const at = bombSpot(a, a.index, line);
-    explode(w, at.x, at.y, { blast: a.radius ?? 50, damage: a.power ?? 50, team: 'player', ownerId: a.ownerId, knockback: 260 });
+    explode(w, at.x, at.y, { blast: a.radius ?? 50, damage: a.power ?? 50, team: 'player', ownerId: a.ownerId, knockback: 260, src: 'radio' });
   }
   a.index++;
 }

@@ -3,7 +3,10 @@ import type { GunId } from './guns';
 import { nextRandom, type Vec } from './math';
 import { isWalkable } from './nav';
 import { newGunState } from './progression';
-import type { Human, World } from './types';
+import { spawnBoss } from './bosses';
+import { maybeElite } from './elites';
+import type { BiomeId } from './level';
+import type { BossId, Human, World } from './types';
 import { DT, foot, footbox, placeAtFoot, players, spawnHuman } from './world';
 
 /**
@@ -125,7 +128,32 @@ export const MG_GUNNER: EnemyDef = {
   id: 'mg_gunner', name: 'Machine gunner', hp: 320, speed: 0, xp: 12, gun: 'mg', shirt: '#4b5320', pants: '#2b2f20', knockResist: 1, from: 0, weight: 0,
   role: role({ minD: 0, maxD: 620, aggression: 0, flank: 0, burst: [1.1, 1.8], wobble: 1, fireRate: 1.1 }),
 };
-export const ENEMY_BY_ID: Record<string, EnemyDef> = Object.fromEntries([...ENEMIES, ELITE, WARLORD, MG_GUNNER].map((e) => [e.id, e]));
+/** Mini-bosses (see bosses.ts for their special moves). */
+export const BOSS_DEFS: Record<BossId, EnemyDef> = {
+  juggernaut: {
+    id: 'juggernaut', name: 'Juggernaut', hp: 1700, speed: 0.48, xp: 120, gun: 'mg', shirt: '#3d4450', pants: '#1c2026', knockResist: 1, from: 0, weight: 0,
+    role: role({ minD: 90, maxD: 260, aggression: 1, flank: 0.2, peek: [2, 3], hide: [0.4, 0.8], burst: [1, 1.6], wobble: 1.1, fireRate: 1 }),
+  },
+  bombardier: {
+    id: 'bombardier', name: 'Bombardier', hp: 1400, speed: 0.5, xp: 120, gun: 'launcher', shirt: '#5c4a2e', pants: '#2a2116', knockResist: 0.9, from: 0, weight: 0,
+    role: role({ minD: 340, maxD: 520, aggression: 0.1, flank: 0.3, peek: [1.4, 2.2], hide: [1.2, 2], wobble: 0.7, fireRate: 0.8, dodge: 0.4 }),
+  },
+  colonel: {
+    id: 'colonel', name: 'The Colonel', hp: 1500, speed: 0.55, xp: 120, gun: 'rifle', shirt: '#2e3b55', pants: '#161c2a', knockResist: 0.9, from: 0, weight: 0,
+    role: role({ minD: 260, maxD: 460, aggression: 0.2, flank: 0.2, peek: [1.5, 2.5], hide: [1, 2], wobble: 0.45, fireRate: 1.1, charge: 0.45, dodge: 0.5 }),
+  },
+};
+/** a mini-boss at each of these times (seconds), which one depends on the stage */
+export const BOSS_TIMES = [300, 600];
+export const BOSS_ORDER: Record<BiomeId, [BossId, BossId]> = {
+  meadow: ['colonel', 'juggernaut'],
+  desert: ['bombardier', 'juggernaut'],
+  snow: ['juggernaut', 'colonel'],
+  suburb: ['colonel', 'bombardier'],
+  beach: ['bombardier', 'colonel'],
+  trench: ['juggernaut', 'bombardier'],
+};
+export const ENEMY_BY_ID: Record<string, EnemyDef> = Object.fromEntries([...ENEMIES, ELITE, WARLORD, MG_GUNNER, ...Object.values(BOSS_DEFS)].map((e) => [e.id, e]));
 export const DEFAULT_ROLE = ENEMIES[0].role;
 
 const minute = (w: World) => w.runTime / 60;
@@ -161,7 +189,7 @@ export function updateDirector(w: World) {
     while (d.spawnAcc >= 1) {
       d.spawnAcc -= 1;
       const at = spawnSpotNear(w, foot(p));
-      if (at) spawnEnemy(w, pickEnemy(w, m), at, m);
+      if (at) maybeElite(w, spawnEnemy(w, pickEnemy(w, m), at, m), m);
     }
   } else d.spawnAcc = 0;
 
@@ -174,6 +202,10 @@ export function updateDirector(w: World) {
       e.guns[0].level = Math.min(8, enemyGunLevel(m) + 2);
       w.events.push({ type: 'elite', x: at.x, y: at.y });
     }
+  }
+  if (d.bosses < BOSS_TIMES.length && w.runTime >= BOSS_TIMES[d.bosses]) {
+    spawnBoss(w, BOSS_ORDER[w.level.biome][d.bosses], foot(p), m);
+    d.bosses++;
   }
   if (w.runTime >= d.nextSwarm) {
     d.nextSwarm += d.assault ? 30 : SQUAD_EVERY;
@@ -283,6 +315,7 @@ function squad(w: World, p: Human, m: number) {
     if (!at) continue;
     first ??= at;
     const e = spawnEnemy(w, pickEnemy(w, m), at, m);
+    maybeElite(w, e, m);
     // squads are trained: everyone in one can dodge-roll, whatever their type
     e.brain!.agility = Math.max(e.brain!.agility, SQUAD_AGILITY);
   }

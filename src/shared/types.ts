@@ -135,6 +135,8 @@ export interface Progression {
   banished: string[];
   /** Doc the Medic, if he's in your squad (he levels and evolves like the gun operators) */
   medic: { level: number; evolved: boolean } | null;
+  /** extra XP from meta progression (Training): 0.04 = +4% */
+  xpBonus?: number;
 }
 
 export interface Human {
@@ -215,6 +217,62 @@ export interface Human {
   sidearmCooldown?: number;
   sidearmAmmo?: number;
   sidearmReload?: number;
+  /** an elite's modifier (tougher, with a twist: see elites.ts) */
+  affix?: Affix;
+  /** a mini-boss's state (see bosses.ts) */
+  boss?: BossState;
+  /** drawn (and hit) this much bigger than a person: mini-bosses */
+  size?: number;
+}
+
+export type Affix = 'armored' | 'swift' | 'regen' | 'volatile' | 'splitter';
+export type BossId = 'juggernaut' | 'bombardier' | 'colonel';
+
+export interface BossState {
+  id: BossId;
+  /** seconds until its next special move */
+  cooldown: number;
+  /** juggernaut: winding up (stands, glows), then charging in a straight line */
+  phase: 'idle' | 'wind' | 'charge';
+  /** seconds left in the current phase */
+  t: number;
+  /** charge direction */
+  dx: number;
+  dy: number;
+  /** the charge already hit you (once per charge) */
+  hit: boolean;
+}
+
+/**
+ * Something about to go off on the ground: a mini-boss's shell coming down, a volatile elite's
+ * fuse, a splitter about to burst into two. Shown as a warning ring that fills up.
+ */
+export interface Hazard {
+  id: number;
+  kind: 'shell' | 'fuse' | 'split';
+  x: number;
+  y: number;
+  /** blast radius (shell / fuse) */
+  r: number;
+  /** seconds until it goes off, of `total` */
+  t: number;
+  total: number;
+  damage: number;
+  /** split: the enemy type that bursts out */
+  enemy?: string;
+}
+
+/** Who did what this run, for the end-of-run report. Damage sources are kit ids (or 'sidearm', 'demolitions'). */
+export interface RunStats {
+  dealt: Record<string, number>;
+  kills: Record<string, number>;
+  /** damage you took (after armor: health and armor lost) */
+  taken: number;
+  /** health Doc patched back */
+  healed: number;
+  elites: number;
+  bosses: number;
+  missions: number;
 }
 
 /**
@@ -308,6 +366,8 @@ export interface Bullet {
   noWalls?: boolean;
   /** Penetration: extra chance to pass low cover */
   pen?: number;
+  /** damage-report source when it isn't `gun` (Rex's sidearm, rounds a Siege Wall sent back) */
+  src?: string;
   /** a smoke canister: where it lands it leaves a cloud */
   cloud?: { life: number; radius: number; dps: number };
   /** low cover it already sailed over */
@@ -368,6 +428,8 @@ export type GameEvent =
   | { type: 'mission'; phase: 'start' | 'complete' | 'failed'; id: number; kind: MissionKind; x: number; y: number }
   | { type: 'dodge'; id: number; x: number; y: number }
   | { type: 'tank'; x: number; y: number }
+  | { type: 'boss'; phase: 'arrive' | 'down'; id: BossId; name: string; x: number; y: number }
+  | { type: 'bossMove'; id: BossId; move: 'wind' | 'charge' | 'barrage' | 'rally'; x: number; y: number }
   | { type: 'area'; area: number; name: string; biome: BiomeId };
 
 export type MissionKind = 'hvt' | 'cargo' | 'nest' | 'rescue';
@@ -403,6 +465,8 @@ export interface DirectorState {
   nextElite: number;
   nextSwarm: number;
   nextTank: number;
+  /** mini-bosses already sent (one at each of BOSS_TIMES) */
+  bosses: number;
   /** the final assault has begun (after RUN_LENGTH) */
   assault: boolean;
 }
@@ -422,6 +486,8 @@ export interface World {
   allies: Ally[];
   bullets: Bullet[];
   pickups: Pickup[];
+  hazards: Hazard[];
+  stats: RunStats;
   nextId: number;
   rng: { seed: number };
   levelSeed: number;

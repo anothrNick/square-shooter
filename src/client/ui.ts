@@ -3,6 +3,7 @@ import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL, type GunId } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { canBanish, MAX_PASSIVES, MAX_SQUAD, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
+import { LEAD_COST, leadUnlocked, rank, UPGRADE_ORDER, UPGRADES, upgradeCost, type MetaState, type recordRun, type UpgradeId } from '../shared/meta';
 import type { Human, World } from '../shared/types';
 import { operatorAvatar } from './render/human';
 
@@ -13,6 +14,10 @@ export interface OverlayActions {
   /** the operator you'll start as, and choosing another */
   lead(): GunId;
   setLead(id: GunId): void;
+  /** medals, field upgrades, unlocks; what the last run earned; buying a field upgrade */
+  meta(): MetaState;
+  lastRun(): ReturnType<typeof recordRun> | null;
+  buyUpgrade(id: UpgradeId): void;
   choose(i: number): void;
   reroll(): void;
   skip(): void;
@@ -281,6 +286,10 @@ export class Overlay {
         a.setLead(LEADS[arg!]);
         this.key = '';
         return;
+      case 'upgrade':
+        a.buyUpgrade(UPGRADE_ORDER[arg!]);
+        this.key = '';
+        return;
       case 'choose':
         if (performance.now() - this.shownAt < PICK_GRACE_MS) return;
         if (this.banishMode) {
@@ -332,7 +341,7 @@ export class Overlay {
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
     const set = this.actions.settings();
-    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
+    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'title' || mode === 'gameover' ? JSON.stringify(this.actions.meta()) : ''}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
     const opening = mode === 'levelup' && this.mode !== 'levelup';
@@ -360,12 +369,31 @@ export class Overlay {
   private title() {
     const set = this.actions.settings();
     const lead = this.actions.lead();
+    const meta = this.actions.meta();
     const leads = LEADS.map((id, i) => {
       const op = OPERATORS[id];
       const who = id === 'pistol' ? 'Classic' : op.callsign;
+      if (!leadUnlocked(meta, id)) {
+        const cost = LEAD_COST[id];
+        const can = meta.medals >= cost;
+        return `<button class="lead locked ${can ? 'can' : ''}" data-act="lead:${i}" ${can ? '' : 'disabled'} title="${esc(`${op.role}: ${GUNS[id].desc}. Unlock for ${cost} medals.`)}">
+        <img src="${operatorAvatar(id)}" alt="" draggable="false"><b>${who}</b><span class="cost">${can ? 'Unlock' : '🔒'} ${cost} <i class="medal">★</i></span></button>`;
+      }
       return `<button class="lead ${id === lead ? 'sel' : ''}" data-act="lead:${i}" title="${esc(`${op.role}: ${GUNS[id].desc}`)}">
         <img src="${operatorAvatar(id)}" alt="" draggable="false"><b>${who}</b><span>${esc(GUNS[id].name)}</span></button>`;
     }).join('');
+    const upgrades = UPGRADE_ORDER.map((id, i) => {
+      const u = UPGRADES[id];
+      const r = rank(meta, id);
+      const cost = upgradeCost(meta, id);
+      const max = u.costs.length;
+      const can = cost !== null && meta.medals >= cost;
+      return `<button class="upgrade ${can ? 'can' : ''}" data-act="upgrade:${i}" ${can ? '' : 'disabled'}>
+        <b>${u.name}</b><span class="desc">${u.desc}</span>${pips(r, max)}
+        <span class="cost">${cost === null ? 'Maxed' : `${cost} <i class="medal">★</i>`}</span></button>`;
+    }).join('');
+    const unlockedLeads = LEADS.filter((id) => leadUnlocked(meta, id));
+    const last = this.actions.lastRun();
     const stages = BIOME_ORDER.map((b, i) => {
       const info = areaInfo(i);
       return `<button class="stage ${b} ${i === this.selected ? 'sel' : ''}" data-act="stage:${i}">
@@ -383,6 +411,9 @@ export class Overlay {
       <h3 class="section">Choose your operator <small class="lead-pick">${esc(leadLine(lead))}</small></h3>
       <div class="leads">${leads}</div>
       <div class="start"><button class="btn primary big" data-act="start">Start <kbd>Enter</kbd></button></div>
+      <h3 class="section">Field upgrades <small class="medals"><i class="medal">★</i> ${meta.medals} medals${last?.earned ? ` <span class="gain">+${last.earned} last run</span>` : ''}</small></h3>
+      <p class="hint">Earn medals every run. Spend them here on permanent upgrades, or above on new starting operators.</p>
+      <div class="upgrades">${upgrades}</div>
       <h3 class="section how-h">How it works</h3>
       <div class="how">
         <div><span class="ico gem">◆</span><span><b>Level up.</b> Kills drop XP. Each level, pick one upgrade from a few cards.</span></div>
@@ -402,8 +433,8 @@ export class Overlay {
       Enter: () => this.run('start'),
       ArrowLeft: () => this.run('stage', (this.selected + BIOME_ORDER.length - 1) % BIOME_ORDER.length),
       ArrowRight: () => this.run('stage', (this.selected + 1) % BIOME_ORDER.length),
-      ArrowUp: () => this.run('lead', (LEADS.indexOf(lead) + LEADS.length - 1) % LEADS.length),
-      ArrowDown: () => this.run('lead', (LEADS.indexOf(lead) + 1) % LEADS.length),
+      ArrowUp: () => this.run('lead', LEADS.indexOf(unlockedLeads[(unlockedLeads.indexOf(lead) + unlockedLeads.length - 1) % unlockedLeads.length])),
+      ArrowDown: () => this.run('lead', LEADS.indexOf(unlockedLeads[(unlockedLeads.indexOf(lead) + 1) % unlockedLeads.length])),
       Digit1: () => this.run('stage', 0),
       Digit2: () => this.run('stage', 1),
       Digit3: () => this.run('stage', 2),
@@ -487,12 +518,12 @@ export class Overlay {
   }
 
   private stats(world: World): string {
-    return `<div class="stats"><div><b>${clock(world.runTime)}</b>survived</div><div><b>${world.kills}</b>kills</div></div>`;
+    return `<div class="stats"><div><b>${clock(world.runTime)}</b>survived</div><div><b>${world.kills}</b>kills</div>${world.stats.bosses + world.stats.elites ? `<div><b>${world.stats.elites}</b>elites</div><div><b>${world.stats.bosses}</b>bosses</div>` : ''}</div>`;
   }
 
   private pause(world: World, me: Human) {
     this.root.innerHTML = `<div class="panel small">
-      <h1>Paused</h1>${this.stats(world)}${buildHtml(me)}
+      <h1>Paused</h1>${this.stats(world)}${buildHtml(me)}${reportHtml(world, me)}
       <div class="actions">
         <button class="btn primary" data-act="resume">Resume <kbd>Esc</kbd></button>
         <button class="btn" data-act="title">Quit to title</button>
@@ -508,7 +539,7 @@ export class Overlay {
     this.root.innerHTML = `<div class="panel small">
       <h1>${overrun ? 'Overrun' : 'You died'}</h1>
       <p class="tag">${overrun ? `You held out ${clock(world.runTime - RUN_LENGTH)} into the final assault.` : `${world.level.name} · level ${me.prog?.level ?? 1}`}</p>
-      ${this.stats(world)}${buildHtml(me)}
+      ${this.stats(world)}${medalsHtml(this.actions.lastRun(), this.actions.meta(), world)}${reportHtml(world, me)}${buildHtml(me)}
       <div class="actions">
         <button class="btn primary" data-act="start">Play again <kbd>Enter</kbd></button>
         <button class="btn" data-act="title">Change stage <kbd>T</kbd></button>
@@ -516,4 +547,53 @@ export class Overlay {
     </div>`;
     this.keys = { Enter: () => this.run('start'), KeyT: () => this.run('title') };
   }
+}
+
+const k = (n: number) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n)}`);
+
+/** Who to credit for a damage source: "You · Rifle", "Rex · Sidearm", "Demolitions"… */
+function sourceLabel(me: Human, src: string): { who: string; what: string } {
+  if (src === 'sidearm') return { who: carrierName(me, 'k9'), what: 'Sidearm' };
+  if (src === 'demolitions') return { who: 'Passive', what: 'Demolitions' };
+  const g = me.guns.find((x) => x.id === src);
+  const id = src as GunId;
+  if (!GUNS[id]) return { who: '', what: src };
+  return { who: carrierName(me, id), what: g?.evolved ? EVOLUTIONS[id].name : GUNS[id].name };
+}
+
+/** Damage report: every source's share of the damage dealt, with its kills, then what you took and what Doc healed. */
+export function reportHtml(world: World, me: Human): string {
+  const st = world.stats;
+  const rows = Object.entries(st.dealt)
+    .filter(([, d]) => d >= 1)
+    .sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return '';
+  const total = rows.reduce((n, [, d]) => n + d, 0);
+  const top = rows[0][1];
+  const bars = rows
+    .map(([src, d]) => {
+      const { who, what } = sourceLabel(me, src);
+      const evo = me.guns.find((g) => g.id === src)?.evolved;
+      return `<div class="rrow${evo ? ' evo' : ''}">
+        <span class="rname"><b>${esc(who)}</b>${who ? ' · ' : ''}${esc(what)}</span>
+        <span class="rbar"><i style="width:${((d / top) * 100).toFixed(1)}%"></i></span>
+        <span class="rnum">${k(d)} <small>${Math.round((d / total) * 100)}%</small></span>
+        <span class="rkills">${st.kills[src] ?? 0} <small>kills</small></span>
+      </div>`;
+    })
+    .join('');
+  const extra = [`<span>Damage taken <b>${k(st.taken)}</b></span>`];
+  if (st.healed >= 1) extra.push(`<span>Doc healed <b>${k(st.healed)}</b></span>`);
+  if (st.missions) extra.push(`<span>Missions <b>${st.missions}</b></span>`);
+  return `<h3 class="section">Damage report</h3><div class="report">${bars}</div><div class="report-extra">${extra.join('')}</div>`;
+}
+
+/** What the run earned toward meta progression. */
+function medalsHtml(run: ReturnType<typeof recordRun> | null, meta: MetaState, world: World): string {
+  if (!run) return '';
+  const lines = run.lines.map(([label, n]) => `<span>${esc(label)} <b>+${n}</b></span>`).join('');
+  return `<div class="medal-gain">
+    <div class="medal-total"><i class="medal">★</i> +${run.earned} medals <small>(${meta.medals} banked)</small>${run.best ? ` <span class="best">New best on ${esc(world.level.name)}!</span>` : ''}</div>
+    <div class="medal-lines">${lines}</div>
+  </div>`;
 }

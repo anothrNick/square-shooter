@@ -522,6 +522,24 @@ export class GameAudio {
           this.tone(60, t, 2.5, { type: 'sine', vol: 0.4, glideTo: 30 });
           this.noise(t, 1.2, { vol: 0.12, type: 'highpass', freq: 4000 });
           break;
+        case 'boss':
+          if (e.phase === 'arrive') {
+            // a siren wail under a low horn
+            this.tone(midi(62), t, 1.6, { type: 'sawtooth', vol: 0.08, attack: 0.2, filter: 1400, glideTo: midi(69) });
+            this.tone(midi(69), t + 1.6, 1.2, { type: 'sawtooth', vol: 0.08, filter: 1400, glideTo: midi(62) });
+            this.horn(t + 0.2, [36, 39, 36], 0.5);
+          } else [60, 64, 67, 72].forEach((n, i) => this.tone(midi(n), t + i * 0.1, 0.5, { type: 'triangle', vol: 0.2 }));
+          break;
+        case 'bossMove': {
+          const { pan } = place(e.x, e.y);
+          if (e.move === 'wind') this.tone(70, t, 0.9, { type: 'sawtooth', vol: 0.16, glideTo: 200, filter: 900, pan });
+          else if (e.move === 'charge') this.noise(t, 0.6, { vol: 0.25, freq: 600, freqTo: 200, pan });
+          else if (e.move === 'barrage') {
+            // incoming whistles
+            for (let i = 0; i < 3; i++) this.tone(1800, t + i * 0.15, 1.1, { type: 'sine', vol: 0.05, glideTo: 500 });
+          } else this.horn(t, [43, 47], 0.25);
+          break;
+        }
         case 'tank': {
           // a diesel rumble rolling in, then a horn
           const { pan } = place(e.x, e.y);
