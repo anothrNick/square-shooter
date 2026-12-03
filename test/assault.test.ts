@@ -97,3 +97,51 @@ describe('tanks', () => {
     expect(footbox(p).x + footbox(p).w).toBeLessThanOrEqual(footbox(tank).x + 1);
   });
 });
+
+describe('endgame supplies', () => {
+  it('drops thin out in the final assault, and kills are worth less XP', async () => {
+    const { lootFactor, ASSAULT_XP, damage } = await import('../src/shared/world');
+    const { RUN_LENGTH, ENEMIES, spawnEnemy } = await import('../src/shared/director');
+    const { emptyLevel } = await import('../src/shared/level');
+    const kill = (assault: boolean) => {
+      const w = createWorld(5, emptyLevel(2000, 1400));
+      w.spawning = false;
+      const p = spawnHuman(w, { team: 'player', name: 'P', x: 0, y: 0, guns: ['pistol'] });
+      placeAtFoot(p, { x: 300, y: 300 });
+      if (assault) {
+        w.director.assault = true;
+        w.runTime = RUN_LENGTH;
+      }
+      let supplies = 0;
+      let xp = 0;
+      for (let i = 0; i < 400; i++) {
+        const e = spawnEnemy(w, ENEMIES[0], { x: 800 + (i % 20) * 30, y: 500 + Math.floor(i / 20) * 20 }, 1);
+        const before = w.pickups.length;
+        damage(w, e, 1e6, p.id, e.x, e.y);
+        for (const k of w.pickups.slice(before)) {
+          if (k.kind === 'xp') xp += k.value;
+          else supplies++;
+        }
+      }
+      return { supplies, xp, factor: lootFactor(w) };
+    };
+    const normal = kill(false);
+    const late = kill(true);
+    expect(normal.factor).toBe(1);
+    expect(late.factor).toBeCloseTo(0.3, 5);
+    expect(late.supplies).toBeLessThan(normal.supplies * 0.5);
+    expect(late.xp).toBeLessThanOrEqual(Math.ceil(normal.xp * ASSAULT_XP) + 400 * 0.5);
+    expect(late.xp).toBeLessThan(normal.xp * 0.7);
+  });
+
+  it('and keep thinning the longer the assault lasts, down to a floor', async () => {
+    const { lootFactor } = await import('../src/shared/world');
+    const { RUN_LENGTH } = await import('../src/shared/director');
+    const w = createWorld(5);
+    w.director.assault = true;
+    w.runTime = RUN_LENGTH + 120;
+    expect(lootFactor(w)).toBeCloseTo(0.2, 5);
+    w.runTime = RUN_LENGTH + 600;
+    expect(lootFactor(w)).toBeCloseTo(0.1, 5);
+  });
+});

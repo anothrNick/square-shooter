@@ -684,6 +684,9 @@ export function smokeBlinds(w: World, h: Human): boolean {
 
 // --- Sparks: airstrike --------------------------------------------------------------------------
 
+/** Airstrike damage multiplier at `m` minutes into the run (enemy health grows ~5× by 15:00). */
+export const strikeScale = (m: number) => 1 + 0.12 * m + 0.006 * m * m;
+
 /** seconds the flare burns before the plane comes over, and between bombs */
 export const FLARE_TIME = 1.4;
 const BOMB_GAP = 0.07;
@@ -703,7 +706,8 @@ function radio(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
   s.life = FLARE_TIME;
   s.angle = nextRandom(w.rng) * Math.PI;
   s.radius = def.blast;
-  s.power = def.damage;
+  // heavier ordnance as the war drags on, so strikes keep up with tougher enemies late in the run
+  s.power = def.damage * strikeScale(w.runTime / 60);
   s.total = def.pellets;
   s.lines = g.evolved ? 2 : 1;
   s.index = 0;

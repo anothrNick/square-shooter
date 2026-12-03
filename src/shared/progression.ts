@@ -28,7 +28,7 @@ export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: numb
   quickhands: { name: 'Quick Hands', desc: '-8% reload time', max: 5 },
   vitality: { name: 'Vitality', desc: '+20 max health', max: 5 },
   plating: { name: 'Plating', desc: '+20 max armor (armor soaks 60% of each hit)', max: 5 },
-  swiftness: { name: 'Swiftness', desc: '+8% move speed', max: 5 },
+  swiftness: { name: 'Swiftness', desc: '+10% move speed, +15% faster stamina recovery', max: 5 },
   magnet: { name: 'Magnet', desc: '+35% pickup radius', max: 5 },
   growth: { name: 'Growth', desc: '+10% XP', max: 5 },
   luck: { name: 'Luck', desc: '+20% drop chance, sometimes a 4th choice', max: 5 },
@@ -94,6 +94,9 @@ export const START_BANISHES = 3;
 export const SKIP_REFUND = 0.4;
 
 export const passiveLevel = (h: Human, id: PassiveId) => h.prog?.passives[id] ?? 0;
+/** Swiftness: move (and roll) speed multiplier, and stamina recovery multiplier */
+export const swiftSpeed = (h: Human) => 1 + 0.1 * passiveLevel(h, 'swiftness');
+export const swiftRecovery = (h: Human) => 1 + 0.15 * passiveLevel(h, 'swiftness');
 
 // --- XP -----------------------------------------------------------------------------------------
 

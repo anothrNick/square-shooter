@@ -2,7 +2,7 @@ import { bearers, shieldDir, shieldPost } from './allies';
 import { clamp, nextRandom, type Vec } from './math';
 import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { OPERATORS, type OperatorRole } from './operators';
-import { gunStats, passiveLevel } from './progression';
+import { gunStats, swiftSpeed } from './progression';
 import type { Human, Operator, World } from './types';
 import { DODGE_SPEED, DODGE_TIME, DT, foot, makeHuman, moveAxis, MOVE_SPEED, pivot, placeAtFoot, players, SPRINT_SPEED } from './world';
 
@@ -156,7 +156,7 @@ export function stepSquad(w: World) {
     const dx = to.x - me.x;
     const dy = to.y - me.y;
     const dl = Math.hypot(dx, dy) || 1;
-    const ownerSpeed = MOVE_SPEED * owner.speed * (1 + 0.08 * passiveLevel(owner, 'swiftness')) * (owner.sprinting ? SPRINT_SPEED : 1);
+    const ownerSpeed = MOVE_SPEED * owner.speed * swiftSpeed(owner) * (owner.sprinting ? SPRINT_SPEED : 1);
     // ease in near the slot; hustle (and sprint) when falling behind
     const behind = d > 90;
     let speed = d < 5 ? 0 : Math.min(d * (3 + k), ownerSpeed * (behind ? 1.35 : 1.1) + (behind ? 30 : 0));

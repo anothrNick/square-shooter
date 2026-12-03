@@ -1,6 +1,6 @@
 import { updateBrain } from './ai';
 import { buildCover, type CoverSpot } from './cover';
-import { updateDirector } from './director';
+import { RUN_LENGTH, updateDirector } from './director';
 import { MISSION_FIRST, updateMissions } from './missions';
 import { activeShields, landSmoke, smokeBlinds, stepAllies } from './allies';
 import { operatorFor, stepSquad, syncSquad } from './squad';
@@ -8,7 +8,7 @@ import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
-import { addXp, ADRENALINE_AT, gunStats, medicStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
+import { addXp, ADRENALINE_AT, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
 import type { Bullet, DeathCause, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
@@ -427,14 +427,14 @@ function stepHuman(w: World, h: Human, inp: InputState) {
     }
   } else if (h.staminaDelay > 0) h.staminaDelay -= DT;
   else if (!rolling) {
-    h.stamina = Math.min(STAMINA_MAX, h.stamina + STAMINA_REGEN * DT);
+    h.stamina = Math.min(STAMINA_MAX, h.stamina + STAMINA_REGEN * swiftRecovery(h) * DT);
     if (h.winded && h.stamina >= STAMINA_RECOVER) h.winded = false;
   }
   const adrenaline = h.prog && h.hp < h.maxHp * ADRENALINE_AT ? 1 + 0.06 * passiveLevel(h, 'adrenaline') : 1;
   const choke = (h.choked ?? 0) > 0 ? 0.5 : 1;
-  const speed = MOVE_SPEED * h.speed * (1 + 0.08 * passiveLevel(h, 'swiftness')) * adrenaline * choke * (h.sprinting ? SPRINT_SPEED : 1);
+  const speed = MOVE_SPEED * h.speed * swiftSpeed(h) * adrenaline * choke * (h.sprinting ? SPRINT_SPEED : 1);
   if (rolling) {
-    const rs = MOVE_SPEED * DODGE_SPEED * (1 + 0.08 * passiveLevel(h, 'swiftness'));
+    const rs = MOVE_SPEED * DODGE_SPEED * swiftSpeed(h);
     moveAxis(w, h, h.dodgeX * rs * DT, 0);
     moveAxis(w, h, 0, h.dodgeY * rs * DT);
   } else {
@@ -796,7 +796,7 @@ export function damageObstacle(w: World, o: Obstacle, amount: number) {
   if (demo > 0) explode(w, o.x + o.w / 2, o.y + o.h / 2, { blast: 46 + 4 * demo, damage: 10 * demo, team: 'player', ownerId: p0!.id, knockback: 160 });
   // breaking cover sometimes turns up supplies
   const roll = nextRandom(w.rng);
-  const luck = 1 + 0.2 * luckOfPlayers(w);
+  const luck = (1 + 0.2 * luckOfPlayers(w)) * lootFactor(w);
   const at = { x: o.x + o.w / 2, y: o.y + o.h / 2 };
   if (roll < 0.03 * luck) spawnPickup(w, 'magnet', at.x, at.y, 1);
   else if (roll < 0.22 * luck) spawnPickup(w, 'heart', at.x, at.y, HEART_HEAL);
@@ -849,14 +849,15 @@ function dropLoot(w: World, h: Human) {
   const f = foot(h);
   // Scavenger: kills sometimes leave an armor shard
   const scav = Math.max(0, ...players(w).map((p) => passiveLevel(p, 'scavenger')));
-  if (scav > 0 && nextRandom(w.rng) < 0.04 * scav) spawnPickup(w, 'shield', f.x - 10, f.y - 2, SCAVENGER_SHARD);
-  if (h.xpValue > 0) dropGem(w, f.x, f.y - 4, h.xpValue);
+  const loot = lootFactor(w);
+  if (scav > 0 && nextRandom(w.rng) < 0.04 * scav * loot) spawnPickup(w, 'shield', f.x - 10, f.y - 2, SCAVENGER_SHARD);
+  if (h.xpValue > 0) dropGem(w, f.x, f.y - 4, w.director.assault ? Math.max(1, Math.round(h.xpValue * ASSAULT_XP)) : h.xpValue);
   if (h.elite) {
     spawnPickup(w, 'chest', f.x + 14, f.y, 1);
     spawnPickup(w, 'heart', f.x - 14, f.y, HEART_HEAL);
     return;
   }
-  const luck = 1 + 0.2 * luckOfPlayers(w);
+  const luck = (1 + 0.2 * luckOfPlayers(w)) * loot;
   const roll = nextRandom(w.rng);
   if (roll < 0.015 * luck) spawnPickup(w, 'magnet', f.x + 8, f.y, 1);
   else if (roll < 0.075 * luck) spawnPickup(w, 'heart', f.x + 8, f.y, HEART_HEAL);
@@ -941,6 +942,18 @@ function collect(w: World, p: Human, pk: Pickup) {
       break; // handled after the loop
   }
 }
+
+/**
+ * Supplies dry up in the final assault: health, armor and magnet drops (from kills, cover and
+ * Scavenger) fall to 30% when it starts and keep thinning, 5 points a minute, to 10%.
+ */
+export function lootFactor(w: World): number {
+  if (!w.director.assault) return 1;
+  const over = (w.runTime - RUN_LENGTH) / 60;
+  return Math.max(0.1, 0.3 - 0.05 * over);
+}
+/** ...and kills are worth less XP: fewer level-ups (and patch-up cards) to lean on. */
+export const ASSAULT_XP = 0.45;
 
 /** Convenience for AI: direction from a to b. */
 export function dirTo(a: Vec, b: Vec): Vec {

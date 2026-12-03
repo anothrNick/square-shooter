@@ -341,6 +341,26 @@ describe('new passives', () => {
     expect(e.hp).toBeLessThan(e.maxHp);
   });
 
+  it('Swiftness: faster on your feet, and your stamina comes back sooner', () => {
+    const walk = (lv: number) => {
+      const { w, p } = arena();
+      passive(p, 'swiftness', lv);
+      const x0 = foot(p).x;
+      p.input = { ...emptyInput(), moveX: 1 };
+      run(w, 1);
+      const moved = foot(p).x - x0;
+      p.stamina = 0;
+      p.staminaDelay = 0;
+      p.input = emptyInput();
+      run(w, 1);
+      return { moved, stamina: p.stamina };
+    };
+    const base = walk(0);
+    const fast = walk(5);
+    expect(fast.moved / base.moved).toBeCloseTo(1.5, 1);
+    expect(fast.stamina / base.stamina).toBeCloseTo(1.75, 1);
+  });
+
   it('Penetration: your rounds get an extra chance through low cover', () => {
     const { w, p } = arena();
     passive(p, 'penetration', 3);
@@ -432,7 +452,7 @@ describe('Longshot, Haze and Sparks', () => {
     });
     expect(flare).toBe(true);
     expect(run_).toBe(true);
-    expect(booms).toBe(5);
+    expect(booms).toBe(6);
     expect(es.every((e) => e.hp < e.maxHp)).toBe(true);
   });
 
@@ -445,8 +465,21 @@ describe('Longshot, Haze and Sparks', () => {
     let booms = 0;
     run(w, 4, () => (booms += w.events.filter((e) => e.type === 'explosion').length));
     const bombs = gunStats(p.guns[1], p.prog!.passives).pellets;
-    expect(bombs).toBe(9);
+    expect(bombs).toBe(10);
     expect(booms).toBe(bombs * 2);
+  });
+
+  it('airstrikes hit harder later in the run: a late-game heavy dies under a maxed strike', () => {
+    const { w, p } = arena();
+    recruit(p, 'radio');
+    p.guns[1].level = MAX_GUN_LEVEL;
+    w.runTime = 14 * 60;
+    const heavy = ENEMIES.find((e) => e.id === 'heavy')!;
+    const e = spawnEnemy(w, heavy, { x: 1000, y: 700 }, 14);
+    e.brain = undefined;
+    e.input = emptyInput();
+    run(w, 3);
+    expect(e.alive).toBe(false);
   });
 
   it('the squad now holds you plus four operators', () => {
