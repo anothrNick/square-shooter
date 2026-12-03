@@ -1240,6 +1240,9 @@ function drawCrosshair() {
 }
 
 resize();
+// co-op testing on the live site: `__game.addBot('smg')` in the console adds a computer-played teammate
+// (the full debugging hook below is dev-only)
+(window as unknown as { __game: object }).__game = { addBot: (as?: GunId) => (addBot(as) ? 'Bot joined' : 'Start a run first (max 4 players)') };
 if (import.meta.env.DEV) {
   // debugging/testing hook
   (window as unknown as { __game: object }).__game = {
@@ -1250,7 +1253,6 @@ if (import.meta.env.DEV) {
       return me;
     },
     start: (area = stage, as?: GunId) => newGame(area, as),
-    /** co-op testing: a computer-played teammate joins next to you */
     addBot,
     choose: (i: number) => world && chooseUpgrade(world, me, i),
     audio,
