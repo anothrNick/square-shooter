@@ -7,6 +7,15 @@ import { LEAD_COST, leadUnlocked, rank, UPGRADE_ORDER, UPGRADES, upgradeCost, ty
 import type { Human, World } from '../shared/types';
 import { operatorAvatar } from './render/human';
 
+export interface CoopInfo {
+  available: boolean;
+  role: 'none' | 'host' | 'guest';
+  code: string;
+  connected: boolean;
+  players: { name: string; lead: GunId; host?: boolean }[];
+  notice: string;
+}
+
 export type OverlayMode = 'none' | 'title' | 'levelup' | 'pause' | 'gameover';
 
 export interface OverlayActions {
@@ -18,6 +27,11 @@ export interface OverlayActions {
   meta(): MetaState;
   lastRun(): ReturnType<typeof recordRun> | null;
   buyUpgrade(id: UpgradeId): void;
+  /** online co-op: the room you're in (or not), hosting, joining, leaving */
+  coop(): CoopInfo;
+  hostCoop(): void;
+  joinCoop(code: string): void;
+  leaveCoop(): void;
   choose(i: number): void;
   reroll(): void;
   skip(): void;
@@ -237,6 +251,14 @@ export class Overlay {
     });
     window.addEventListener('keydown', (e) => {
       if (this.mode === 'none') return;
+      // typing a room code: only Enter (join) means anything
+      if (e.target instanceof HTMLInputElement) {
+        if (e.code === 'Enter') {
+          e.preventDefault();
+          this.run('join');
+        }
+        return;
+      }
       const fn = this.keys[e.code];
       if (fn) {
         e.preventDefault();
@@ -284,6 +306,20 @@ export class Overlay {
         return a.start(arg ?? this.selected);
       case 'lead':
         a.setLead(LEADS[arg!]);
+        this.key = '';
+        return;
+      case 'host':
+        a.hostCoop();
+        this.key = '';
+        return;
+      case 'join': {
+        const el = this.root.querySelector<HTMLInputElement>('#join-code');
+        if (el?.value.trim()) a.joinCoop(el.value);
+        this.key = '';
+        return;
+      }
+      case 'leave':
+        a.leaveCoop();
         this.key = '';
         return;
       case 'upgrade':
@@ -341,7 +377,7 @@ export class Overlay {
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
     const set = this.actions.settings();
-    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'title' || mode === 'gameover' ? JSON.stringify(this.actions.meta()) : ''}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' && world ? coopKey(world, me) : ''}${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
+    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'title' || mode === 'gameover' ? JSON.stringify(this.actions.meta()) + JSON.stringify(this.actions.coop()) : ''}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' && world ? coopKey(world, me) : ''}${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
     const opening = mode === 'levelup' && this.mode !== 'levelup';
@@ -411,7 +447,8 @@ export class Overlay {
       <div class="stages">${stages}</div>
       <h3 class="section">Choose your operator <small class="lead-pick">${esc(leadLine(lead))}</small></h3>
       <div class="leads">${leads}</div>
-      <div class="start"><button class="btn primary big" data-act="start">Start <kbd>Enter</kbd></button></div>
+      <div class="start">${startButton(this.actions.coop())}</div>
+      ${coopHtml(this.actions.coop())}
       <h3 class="section">Field upgrades <small class="medals"><i class="medal">★</i> ${meta.medals} medals${last?.earned ? ` <span class="gain">+${last.earned} last run</span>` : ''}</small></h3>
       <p class="hint">Earn medals every run. Spend them here on permanent upgrades, or above on new starting operators.</p>
       <div class="upgrades">${upgrades}</div>
@@ -451,14 +488,14 @@ export class Overlay {
     const secs = Math.max(0, ...left.map((h) => Math.ceil(h.prog!.pickTimer ?? 0)));
     this.root.innerHTML = `<div class="panel small">
       <h1>Waiting for teammates</h1>
-      <p class="tag">${left.map((h) => esc(h.name)).join(', ')} ${left.length > 1 ? 'are' : 'is'} still picking${secs ? ` · ${secs}s` : ''}</p>
+      <p class="tag">${left.length ? `${left.map((h) => esc(h.name)).join(', ')} ${left.length > 1 ? 'are' : 'is'} still picking${secs ? ` · ${secs}s` : ''}` : 'Your teammates are still picking their cards'}</p>
     </div>`;
     this.keys = {};
   }
 
   private levelUp(me: Human, world: World) {
     const p = me.prog!;
-    const coop = world.humans.filter((h) => h.prog).length > 1;
+    const coop = world.humans.filter((h) => h.team === 'player' && h.playerNo !== undefined).length > 1;
     const timer = coop ? ` <small class="pick-timer">${Math.ceil(p.pickTimer ?? 0)}s</small>` : '';
     const choices = p.choices ?? [];
     const cards = choices
@@ -550,16 +587,18 @@ export class Overlay {
 
   private gameOver(world: World, me: Human) {
     const overrun = world.director.assault;
+    const guest = this.actions.coop().role === 'guest';
     this.root.innerHTML = `<div class="panel small">
       <h1>${overrun ? 'Overrun' : 'You died'}</h1>
       <p class="tag">${overrun ? `You held out ${clock(world.runTime - RUN_LENGTH)} into the final assault.` : `${world.level.name} · level ${me.prog?.level ?? 1}`}</p>
       ${this.stats(world)}${medalsHtml(this.actions.lastRun(), this.actions.meta(), world)}${reportHtml(world, me)}${buildHtml(me)}
-      <div class="actions">
-        <button class="btn primary" data-act="start">Play again <kbd>Enter</kbd></button>
-        <button class="btn" data-act="title">Change stage <kbd>T</kbd></button>
-      </div>
+      <div class="actions">${
+        guest
+          ? '<button class="btn" disabled>Waiting for the host…</button><button class="btn" data-act="title">Leave room <kbd>T</kbd></button>'
+          : '<button class="btn primary" data-act="start">Play again <kbd>Enter</kbd></button><button class="btn" data-act="title">Change stage <kbd>T</kbd></button>'
+      }</div>
     </div>`;
-    this.keys = { Enter: () => this.run('start'), KeyT: () => this.run('title') };
+    this.keys = guest ? { KeyT: () => this.run('title') } : { Enter: () => this.run('start'), KeyT: () => this.run('title') };
   }
 }
 
@@ -577,7 +616,9 @@ function sourceLabel(me: Human, src: string): { who: string; what: string } {
 
 /** Damage report: every source's share of the damage dealt, with its kills, then what you took and what Doc healed. */
 export function reportHtml(world: World, me: Human): string {
-  const st = world.stats;
+  // co-op: your own squad's numbers (the party's totals would credit your teammates' guns to you)
+  const coop = world.humans.filter((h) => h.prog || (h.team === 'player' && h.playerNo !== undefined)).length > 1;
+  const st = coop ? (world.stats.byPlayer?.[me.id] ?? { dealt: {}, kills: {}, taken: 0, healed: 0 }) : world.stats;
   const rows = Object.entries(st.dealt)
     .filter(([, d]) => d >= 1)
     .sort((a, b) => b[1] - a[1]);
@@ -598,7 +639,7 @@ export function reportHtml(world: World, me: Human): string {
     .join('');
   const extra = [`<span>Damage taken <b>${k(st.taken)}</b></span>`];
   if (st.healed >= 1) extra.push(`<span>Doc healed <b>${k(st.healed)}</b></span>`);
-  if (st.missions) extra.push(`<span>Missions <b>${st.missions}</b></span>`);
+  if (world.stats.missions) extra.push(`<span>Missions <b>${world.stats.missions}</b></span>`);
   return `<h3 class="section">Damage report</h3><div class="report">${bars}</div><div class="report-extra">${extra.join('')}</div>`;
 }
 
@@ -614,7 +655,37 @@ function medalsHtml(run: ReturnType<typeof recordRun> | null, meta: MetaState, w
 
 /** what changes the co-op card screen: everyone's pick clock (by the second) and who's still picking */
 function coopKey(world: World, me: Human | null): string {
-  const party = world.humans.filter((h) => h.prog);
+  const party = world.humans.filter((h) => h.team === 'player' && h.playerNo !== undefined);
   if (party.length < 2) return '';
-  return party.map((h) => `${h.id}:${h.prog!.choices ? Math.ceil(h.prog!.pickTimer ?? 0) : '-'}`).join(',') + (me?.prog?.choices ? 'c' : 'w');
+  return party.map((h) => `${h.id}:${h.prog?.choices ? Math.ceil(h.prog.pickTimer ?? 0) : '-'}`).join(',') + (me?.prog?.choices ? 'c' : 'w');
+}
+
+function startButton(c: CoopInfo): string {
+  if (c.role === 'guest') return `<button class="btn big" disabled>${c.connected ? 'Waiting for the host to start…' : 'Connecting…'}</button>`;
+  const n = c.role === 'host' ? c.players.length : 1;
+  return `<button class="btn primary big" data-act="start">${n > 1 ? `Start co-op · ${n} players` : 'Start'} <kbd>Enter</kbd></button>`;
+}
+
+/** Online co-op on the title screen: host a room, or join one with its code. */
+function coopHtml(c: CoopInfo): string {
+  if (!c.available) return '';
+  const notice = c.notice ? `<p class="coop-notice">${esc(c.notice)}</p>` : '';
+  const list = c.players.map((p) => `<span class="coop-player">${esc(p.name)}${p.host ? ' <small>host</small>' : ''}</span>`).join('');
+  let body: string;
+  if (c.role === 'none') {
+    body = `<div class="coop-row">
+      <button class="btn" data-act="host">Host co-op</button>
+      <span class="coop-or">or</span>
+      <input id="join-code" maxlength="6" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <button class="btn" data-act="join">Join</button>
+    </div>`;
+  } else if (c.role === 'host') {
+    body = `<div class="coop-row"><span>Room code <b class="coop-code">${esc(c.code || '…')}</b></span><button class="btn" data-act="leave">Close room</button></div>
+      <p class="hint">Share the code with up to 3 friends. Their name shows here once they're connected; then press Start.</p>
+      <div class="coop-players">${list}</div>`;
+  } else {
+    body = `<div class="coop-row"><span>Room <b class="coop-code">${esc(c.code)}</b> · ${c.connected ? 'connected' : 'connecting…'}</span><button class="btn" data-act="leave">Leave</button></div>
+      <div class="coop-players">${list}</div>`;
+  }
+  return `<h3 class="section">Online co-op <small class="lead-pick">up to 4 players</small></h3>${notice}${body}`;
 }

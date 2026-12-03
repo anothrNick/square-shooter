@@ -282,6 +282,15 @@ export interface RunStats {
   elites: number;
   bosses: number;
   missions: number;
+  /** co-op: the same, per player id (so each player's report shows their own squad) */
+  byPlayer?: Record<number, PlayerStats>;
+}
+
+export interface PlayerStats {
+  dealt: Record<string, number>;
+  kills: Record<string, number>;
+  taken: number;
+  healed: number;
 }
 
 /**

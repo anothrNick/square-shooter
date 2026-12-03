@@ -137,6 +137,20 @@ describe('co-op', () => {
     expect(duo.w.pickups.filter((k) => k.kind === 'chest').length).toBe(2);
   });
 
+  it("each player's damage report only counts their own squad", () => {
+    const { w, ps } = coop(2);
+    const [a, b] = ps;
+    const e = spawnEnemy(w, ENEMIES[0], { x: 850, y: 600 }, 1);
+    e.brain = undefined;
+    e.input = emptyInput();
+    e.hp = e.maxHp = 1e6;
+    damage(w, e, 30, a.id, 0, 0, null, true, 'shot', 'pistol');
+    damage(w, e, 50, b.id, 0, 0, null, true, 'shot', 'pistol');
+    expect(w.stats.byPlayer![a.id].dealt.pistol).toBe(30);
+    expect(w.stats.byPlayer![b.id].dealt.pistol).toBe(50);
+    expect(w.stats.dealt.pistol).toBe(80);
+  });
+
   it('a bot teammate follows you, revives you, and fights', () => {
     const { w, ps } = coop(2);
     const [me, bot] = ps;

@@ -11,7 +11,7 @@ import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type Obstacle
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
 import { addXp, ADRENALINE_AT, chooseUpgrade, PICK_SECONDS, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
-import type { Bullet, DeathCause, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
+import type { Bullet, DeathCause, PlayerStats, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
 export const TICK_RATE = 60;
@@ -218,6 +218,22 @@ export function addObstacles(w: World, list: { kind: ObstacleKind; x: number; y:
   return added;
 }
 
+/**
+ * Network guests mirror the host's cover: drop obstacles by id, add new ones exactly as sent
+ * (same ids), and keep nav, cover and grids in step.
+ */
+export function mirrorObstacles(w: World, add: Obstacle[], del: number[]) {
+  if (!add.length && !del.length) return;
+  const gone = new Set(del);
+  const removed = w.level.obstacles.filter((o) => gone.has(o.id));
+  w.level.obstacles = w.level.obstacles.filter((o) => !gone.has(o.id));
+  w.level.obstacles.push(...add.map((o) => ({ ...o })));
+  for (const o of [...removed, ...add]) updateNavRegion(w.nav, w.level, o);
+  rebuildObstacleGrid(w);
+  w.cover = add.length ? buildCover(w.level, w.nav) : w.cover.filter((c) => !gone.has(c.obsId));
+  rebuildCoverGrid(w);
+}
+
 function rebuildObstacleGrid(w: World) {
   w.obsGrid.clear();
   for (const o of w.level.obstacles) w.obsGrid.insert(o, o);
@@ -376,6 +392,7 @@ export function step(w: World): void {
       const hps = med.hps * (p.hp < p.maxHp * 0.3 ? med.emergency : 1);
       const hp = Math.min(p.maxHp, p.hp + hps * DT);
       w.stats.healed += hp - p.hp;
+      playerStats(w, p.id).healed += hp - p.hp;
       p.hp = hp;
       p.armor = Math.min(p.maxArmor, p.armor + med.aps * DT);
     }
@@ -919,8 +936,14 @@ export function damage(
   }
   w.events.push({ type: 'hit', targetId: h.id, ownerId, x, y, damage: amount });
   const lost = before - Math.max(0, h.hp) - h.armor;
-  if (h.team === 'player') w.stats.taken += lost;
-  else if (src) w.stats.dealt[src] = (w.stats.dealt[src] ?? 0) + lost;
+  if (h.team === 'player') {
+    w.stats.taken += lost;
+    playerStats(w, h.id).taken += lost;
+  } else if (src) {
+    w.stats.dealt[src] = (w.stats.dealt[src] ?? 0) + lost;
+    const ps = playerStats(w, ownerId).dealt;
+    ps[src] = (ps[src] ?? 0) + lost;
+  }
   if (h.hp <= 0) {
     h.hp = 0;
     h.alive = false;
@@ -939,13 +962,23 @@ export function damage(
     w.events.push({ type: 'death', id: h.id, killerId: ownerId, x: h.x + BODY_WIDTH / 2, y: h.y + 20, kind: h.kind, colors: h.colors, facing: h.facing, fall, footX: f.x, footY: f.y, cause, knockX: knock?.x ?? 0, knockY: knock?.y ?? 0 });
     if (h.team === 'enemy') {
       w.kills++;
-      if (src) w.stats.kills[src] = (w.stats.kills[src] ?? 0) + 1;
+      if (src) {
+        w.stats.kills[src] = (w.stats.kills[src] ?? 0) + 1;
+        const pk = playerStats(w, ownerId).kills;
+        pk[src] = (pk[src] ?? 0) + 1;
+      }
       if (h.boss) w.stats.bosses++;
       else if (h.elite || h.affix) w.stats.elites++;
       dropLoot(w, h);
       onEnemyDeath(w, h);
     }
   }
+}
+
+/** One player's share of the run stats (created on first use). */
+export function playerStats(w: World, id: number): PlayerStats {
+  const by = (w.stats.byPlayer ??= {});
+  return (by[id] ??= { dealt: {}, kills: {}, taken: 0, healed: 0 });
 }
 
 function dropLoot(w: World, h: Human) {

@@ -5,10 +5,14 @@ import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
 import { AFFIX_INFO } from '../shared/elites';
 import { RALLY_RADIUS } from '../shared/bosses';
-import { applyMeta, buyLead, buyUpgrade, leadUnlocked, parseMeta, recordRun, type MetaState } from '../shared/meta';
+import { applyMeta, buyLead, buyUpgrade, leadUnlocked, newMeta, parseMeta, recordRun, type MetaState } from '../shared/meta';
 import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
-import type { Ally, Human, World } from '../shared/types';
+import { emptyInput, type Ally, type Human, type World } from '../shared/types';
 import { botTick } from '../shared/bot';
+import { Broadcaster, SNAPSHOT_EVERY } from '../net/broadcast';
+import { Mirror } from '../net/mirror';
+import { decodeInput, encodeInput, toInputState, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
+import { GuestSession, HostSession, ROOMS_URL, type Guest } from './net';
 import { MAX_PLAYERS, party, REVIVE_RADIUS, REVIVE_TIME } from '../shared/world';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
@@ -125,7 +129,8 @@ function newGame(area: number, as: GunId = lead) {
   stage = area;
   onTitle = false;
   paused = false;
-  world = createWorld(Date.now() | 0, undefined, area);
+  const seed = Date.now() | 0;
+  world = createWorld(seed, undefined, area);
   const info = OPERATORS[as];
   const classic = as === 'pistol';
   me = spawnHuman(world, { team: 'player', name: 'You', x: 0, y: 0, guns: [as], shirt: classic ? '#9a9a9a' : info.shirt, pants: classic ? undefined : info.pants });
@@ -136,6 +141,7 @@ function newGame(area: number, as: GunId = lead) {
   }
   applyMeta(me, meta);
   placeAtFoot(me, world.level.playerSpawn);
+  if (net?.role === 'host') startHosted(seed, area);
   const w = world;
   effects = new Effects(
     () => me.id,
@@ -148,10 +154,15 @@ const audio = new GameAudio();
 
 const overlay = new Overlay({
   start: (area) => {
+    if (net?.role === 'guest') return; // the host starts the run
     audio.unlock();
     audio.click();
     newGame(area);
   },
+  coop: () => coopInfo(),
+  hostCoop: () => hostCoop(),
+  joinCoop: (code) => joinCoop(code),
+  leaveCoop: () => leaveCoop(),
   lead: () => lead,
   setLead: (id) => {
     if (!leadUnlocked(meta, id)) {
@@ -169,18 +180,25 @@ const overlay = new Overlay({
     audio.click();
     saveMeta();
   },
+  // a guest's picks go to the host, who runs the game
   choose: (i) => {
     audio.click();
-    if (world) chooseUpgrade(world, me, i);
+    if (net?.role === 'guest') net.s.send({ t: 'act', a: 'choose', i });
+    else if (world) chooseUpgrade(world, me, i);
   },
   reroll: () => {
     audio.click();
-    if (world) rerollChoices(world, me);
+    if (net?.role === 'guest') net.s.send({ t: 'act', a: 'reroll' });
+    else if (world) rerollChoices(world, me);
   },
-  skip: () => world && skipLevelUp(world, me),
+  skip: () => {
+    if (net?.role === 'guest') net.s.send({ t: 'act', a: 'skip' });
+    else if (world) skipLevelUp(world, me);
+  },
   banish: (i) => {
     audio.click();
-    if (world) banishChoice(world, me, i);
+    if (net?.role === 'guest') net.s.send({ t: 'act', a: 'banish', i });
+    else if (world) banishChoice(world, me, i);
   },
   audio: () => ({ music: audio.musicOn, sfx: audio.sfxOn }),
   toggleMusic: () => audio.setMusic(!audio.musicOn),
@@ -203,6 +221,13 @@ const overlay = new Overlay({
     bankRun();
     onTitle = true;
     paused = false;
+    // a guest quitting leaves the room (a bot takes over their player); the host ends the run for everyone
+    if (net?.role === 'guest') leaveCoop();
+    else if (net?.role === 'host') {
+      net.s.sendAll({ t: 'stop' });
+      net.s.unlock();
+      net.bc = null;
+    }
   },
 });
 
@@ -383,7 +408,7 @@ function overlayMode(): OverlayMode {
 let last = performance.now();
 let acc = 0;
 let lastPhase = '';
-function frame(now: number) {
+function frame(now: number, manual = false) {
   const elapsed = Math.min(0.25, (now - last) / 1000); // clamp after tab switches
   last = now;
 
@@ -399,12 +424,16 @@ function frame(now: number) {
       autoFire = !autoFire;
       store.set('autoFire', autoFire ? '1' : '0');
     }
-    if (!paused && world.phase !== 'gameover') {
+    if (net?.role === 'guest') guestFrame(now, elapsed);
+    // online, pausing only opens your menu: the game goes on
+    else if ((!paused || net?.role === 'host') && world.phase !== 'gameover') {
       acc += elapsed;
       while (acc >= DT) {
-        if (me.alive) me.input = input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
+        if (me.alive) me.input = paused ? { ...emptyInput(), aimX: me.aimX, aimY: me.aimY } : input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
         for (const b of party(world)) if (bots.has(b.id)) botTick(world, b);
+        if (net?.role === 'host') remoteInputs(world);
         step(world);
+        if (net?.role === 'host') hostTick(world);
         effects.handle(world.events);
         buzzOnHit(world.events);
         markHits(world);
@@ -417,7 +446,7 @@ function frame(now: number) {
         }
       }
     }
-    const live = !paused && world.phase === 'playing';
+    const live = (!paused || !!net) && world.phase === 'playing';
     if (!live) input.takeDodge(); // a Space press in a menu shouldn't roll you on resume
     if (live) {
       for (const h of world.humans) if (h.kind === 'tank' && h.alive && h.hp < h.maxHp * 0.5 && Math.random() < elapsed * 8) effects.smoke(h.x + 8, h.y + 20);
@@ -432,6 +461,7 @@ function frame(now: number) {
     if (world.phase === 'gameover' && lastPhase !== 'gameover') {
       audio.gameOver();
       bankRun();
+      if (net?.role === 'host') broadcast(world); // so guests see it end
     }
     lastPhase = world.phase;
   }
@@ -440,10 +470,15 @@ function frame(now: number) {
     const theme = world.director.assault ? 'assault' : world.level.biome;
     audio.music(theme, world.runTime / 60, paused ? 0.35 : world.phase === 'levelup' ? 0.55 : 1);
   } else audio.music(null, 0, 1);
+  if (net?.role === 'guest' && onTitle && net.mirror?.ready) {
+    // the host started: in we go as soon as our player shows up
+    me = net.mirror.me!;
+    onTitle = false;
+  }
   input.endFrame();
   overlay.sync(overlayMode(), world, world ? me : null);
   render();
-  requestAnimationFrame(frame);
+  if (!manual) requestAnimationFrame((t) => frame(t));
 }
 
 const DUST: Record<string, [number, number, number]> = {
@@ -619,13 +654,211 @@ function render() {
   if (!overlay.isOpen && !input.touchMode && aimMode === 'manual') drawCrosshair();
 }
 
+// --- online co-op ---------------------------------------------------------------------------------
+
+type NetState =
+  | { role: 'host'; s: HostSession; bc: Broadcaster | null; remote: Map<Guest, { playerId: number; input: NetInput | null; dodges: number }>; ticks: number }
+  | { role: 'guest'; s: GuestSession; mirror: Mirror | null; seq: number; dodges: number; lobby: LobbyPlayer[] };
+let net: NetState | null = null;
+/** why the last co-op session ended (shown on the title screen) */
+let netNotice = '';
+
+const myName = () => OPERATORS[lead].callsign;
+
+function coopInfo() {
+  const players: LobbyPlayer[] =
+    net?.role === 'host'
+      ? [{ name: myName(), lead, host: true }, ...net.s.ready.map((g) => ({ name: g.hello!.name, lead: g.hello!.lead }))]
+      : net?.role === 'guest'
+        ? net.lobby
+        : [];
+  return {
+    available: !!ROOMS_URL,
+    role: net?.role ?? ('none' as const),
+    code: net?.s.code ?? '',
+    connected: net?.role === 'guest' ? net.s.connected : true,
+    players,
+    notice: netNotice,
+  };
+}
+
+function hostCoop() {
+  if (!ROOMS_URL || net) return;
+  netNotice = '';
+  const s = new HostSession();
+  const n: Extract<NetState, { role: 'host' }> = { role: 'host', s, bc: null, remote: new Map(), ticks: 0 };
+  net = n;
+  const lobby = () => s.sendAll({ t: 'lobby', players: coopInfo().players });
+  s.onChange = lobby;
+  s.onMsg = (g, m) => hostHandle(n, g, m);
+  s.onInput = (g, buf) => {
+    const r = n.remote.get(g);
+    const i = decodeInput(buf);
+    if (r && i && (!r.input || i.seq > r.input.seq)) r.input = i;
+  };
+  s.onLeave = (g) => {
+    // their player carries on, played by the computer
+    const r = n.remote.get(g);
+    if (r && world) bots.add(r.playerId);
+    n.remote.delete(g);
+    n.bc?.forget(r?.playerId ?? -1);
+  };
+  s.onError = (why) => {
+    netNotice = why;
+    if (net === n) net = null;
+  };
+  s.open();
+}
+
+function joinCoop(code: string) {
+  if (!ROOMS_URL || net || !code.trim()) return;
+  netNotice = '';
+  const s = new GuestSession(code, { t: 'hello', name: myName(), lead, upgrades: meta.upgrades });
+  const n: Extract<NetState, { role: 'guest' }> = { role: 'guest', s, mirror: null, seq: 0, dodges: 0, lobby: [] };
+  net = n;
+  s.onMsg = (m) => guestHandle(n, m);
+  s.onSnapshot = (buf) => n.mirror?.onSnapshot(buf, performance.now());
+  s.onEnd = (why) => {
+    if (net !== n) return;
+    net = null;
+    netNotice = why;
+    if (!onTitle) bankRun();
+    onTitle = true;
+    paused = false;
+  };
+  s.open();
+}
+
+function leaveCoop() {
+  if (!net) return;
+  const n = net;
+  net = null;
+  netNotice = '';
+  if (n.role === 'host') n.s.close();
+  else n.s.close();
+  onTitle = true;
+}
+
+/** Host, starting a run: everyone who's connected gets a player, then the go. */
+function startHosted(seed: number, area: number) {
+  if (net?.role !== 'host' || !world) return;
+  const n = net;
+  n.remote.clear();
+  me.name = myName();
+  const ready = n.s.ready;
+  ready.forEach((g, i) => {
+    const h = g.hello!;
+    const info = OPERATORS[h.lead];
+    const classic = h.lead === 'pistol';
+    const p = spawnHuman(world!, { team: 'player', name: h.name, x: 0, y: 0, guns: [h.lead], shirt: classic ? '#9a9a9a' : info.shirt, pants: classic ? undefined : info.pants });
+    if (!classic) {
+      p.look = `op_${h.lead}`;
+      p.colors.skin = info.skin;
+    }
+    applyMeta(p, { ...newMeta(), upgrades: h.upgrades });
+    placeAtFoot(p, { x: world!.level.playerSpawn.x + 36 * (i + 1), y: world!.level.playerSpawn.y + 12 * (i % 2) });
+    n.remote.set(g, { playerId: p.id, input: null, dodges: 0 });
+    n.s.send(g, { t: 'start', seed, area, you: p.id });
+  });
+  if (ready.length) n.s.lock();
+  n.bc = new Broadcaster(world);
+  n.ticks = 0;
+}
+
+function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMsg) {
+  if (m.t !== 'act' || !world) return;
+  const r = n.remote.get(g);
+  const h = r && world.humans.find((x) => x.id === r.playerId);
+  if (!h) return;
+  if (m.a === 'choose') chooseUpgrade(world, h, m.i ?? 0);
+  else if (m.a === 'reroll') rerollChoices(world, h);
+  else if (m.a === 'skip') skipLevelUp(world, h);
+  else if (m.a === 'banish') banishChoice(world, h, m.i ?? 0);
+}
+
+/** Host, before each step: guests' latest inputs drive their players. */
+function remoteInputs(w: World) {
+  if (net?.role !== 'host') return;
+  for (const r of net.remote.values()) {
+    const h = w.humans.find((x) => x.id === r.playerId);
+    if (!h?.alive || !r.input) continue;
+    const { input: inp, dodges } = toInputState(r.input, r.dodges);
+    h.input = inp;
+    r.dodges = dodges;
+  }
+}
+
+/** Host, after each step: gather events; every few ticks, send everyone a snapshot. */
+function hostTick(w: World) {
+  if (net?.role !== 'host' || !net.bc) return;
+  net.bc.collect(w.events);
+  if (++net.ticks % SNAPSHOT_EVERY === 0) broadcast(w);
+}
+
+function broadcast(w: World) {
+  if (net?.role !== 'host' || !net.bc || !net.remote.size) return;
+  const ids = [...net.remote.values()].map((r) => r.playerId);
+  const { snapshot, msgs } = net.bc.build(w, ids);
+  for (const [g, r] of net.remote) {
+    net.s.send(g, msgs.get(r.playerId)!);
+    net.s.sendFast(g, snapshot);
+  }
+}
+
+function guestHandle(n: Extract<NetState, { role: 'guest' }>, m: HostMsg) {
+  if (m.t === 'lobby') n.lobby = m.players;
+  else if (m.t === 'start') {
+    // build the same stage from the host's seed; the host fills it in
+    bankRun();
+    banked = false;
+    lastRun = null;
+    stage = m.area;
+    paused = false;
+    world = createWorld(m.seed, undefined, m.area);
+    n.mirror = new Mirror(world, m.you);
+    const w = world;
+    effects = new Effects(
+      () => n.mirror?.meId ?? -1,
+      (kind) => debrisColor(kind, w.level.biome),
+    );
+    effects.banner = { text: w.level.name, sub: `Survive ${RUN_LENGTH / 60} minutes`, life: 3 };
+    onTitle = true; // until our player arrives in a snapshot
+  } else if (m.t === 'stop') {
+    if (!onTitle) bankRun();
+    n.mirror = null;
+    onTitle = true;
+  } else if (m.t === 'tick' && n.mirror && world) {
+    const ev = n.mirror.onTick(m);
+    const mine = n.mirror.me;
+    if (!mine || !n.mirror.ready) return;
+    me = mine;
+    effects.handle(ev);
+    buzzOnHit(ev);
+    markHits(world);
+    audio.handle(ev, me.id, foot(me));
+  }
+}
+
+/** Guest, every frame: smooth the mirror along and send our input. */
+function guestFrame(now: number, elapsed: number) {
+  if (net?.role !== 'guest' || !net.mirror || !world) return;
+  net.mirror.frame(now, elapsed);
+  let inp = emptyInput();
+  if (me.alive && !paused && world.phase === 'playing') inp = input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
+  else input.endFrame();
+  if (inp.dodge) net.dodges++;
+  net.s.sendInput(encodeInput({ seq: ++net.seq, moveX: inp.moveX, moveY: inp.moveY, aimX: inp.aimX || me.aimX, aimY: inp.aimY || me.aimY, fire: inp.fire, reload: inp.reload, sprint: inp.sprint, dodges: net.dodges }));
+}
+
 // --- co-op ------------------------------------------------------------------------------------
 
+/** everyone playing, as far as this screen knows (a guest only has the full build of its own player) */
+const players4 = (w: World) => w.humans.filter((h) => h.team === 'player' && h.playerNo !== undefined);
 const mateColor = (h: Human) => PLAYER_COLORS[(h.playerNo ?? 0) % PLAYER_COLORS.length];
 
 /** Downed players lie where they fell, with a ring that fills as a teammate revives them. */
 function drawDowned(w: World) {
-  for (const h of party(w)) {
+  for (const h of players4(w)) {
     if (!h.downed) continue;
     const f = foot(h);
     ctx.save();
@@ -652,8 +885,8 @@ function drawDowned(w: World) {
 
 /** Co-op: a coloured name over every player (and "REVIVE" over the downed ones). */
 function drawNameTags(w: World) {
-  if (party(w).length < 2) return;
-  for (const h of party(w)) {
+  if (players4(w).length < 2) return;
+  for (const h of players4(w)) {
     if (!h.alive && !h.downed) continue;
     const f = foot(h);
     const y = h.downed ? f.y - 34 : h.y - 26;
@@ -667,7 +900,7 @@ function drawOffscreenMates(w: World) {
   const cx = viewW / 2;
   const cy = viewH / 2;
   const pad = 22;
-  for (const h of party(w)) {
+  for (const h of players4(w)) {
     if (h.id === me.id || (!h.alive && !h.downed)) continue;
     const f = foot(h);
     const sx = (f.x - camera.x) * zoom;
@@ -690,7 +923,7 @@ function drawOffscreenMates(w: World) {
 
 /** Co-op: teammates' health, bottom-left above yours. */
 function drawParty(w: World) {
-  const mates = party(w).filter((h) => h.id !== me.id);
+  const mates = players4(w).filter((h) => h.id !== me.id);
   if (!mates.length) return;
   let y = viewH - 64 - mates.length * 18;
   for (const h of mates) {
@@ -1262,6 +1495,10 @@ if (import.meta.env.DEV) {
       return effects;
     },
     step,
+    /** run the whole frame (sim, net, render) as if `ms` had passed: hidden tabs throttle rAF */
+    advance: (ms: number) => {
+      for (let t = 0; t < ms; t += 50) frame(last + 50, true);
+    },
     /** draw one frame now (handy when the tab is hidden and rAF is paused) */
     draw: () => {
       if (world) updateCamera(world);
@@ -1270,4 +1507,4 @@ if (import.meta.env.DEV) {
     },
   };
 }
-requestAnimationFrame(frame);
+requestAnimationFrame((t) => frame(t));
