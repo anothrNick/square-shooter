@@ -1,7 +1,7 @@
 import { RUN_LENGTH } from '../shared/director';
-import { EVOLUTIONS, GUNS } from '../shared/guns';
+import { EVOLUTIONS, GUNS, type GunId } from '../shared/guns';
 import { isFlat, type Obstacle } from '../shared/level';
-import { OPERATORS } from '../shared/operators';
+import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
 import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import type { Ally, Human, World } from '../shared/types';
@@ -69,12 +69,22 @@ function toggleFullscreen() {
   else fsRoot.webkitRequestFullscreen?.();
 }
 
-function newGame(area: number) {
+/** The operator you start as (you carry their kit); remembered between visits. */
+let lead: GunId = (LEADS as string[]).includes(store.get('lead') ?? '') ? (store.get('lead') as GunId) : 'pistol';
+
+function newGame(area: number, as: GunId = lead) {
   stage = area;
   onTitle = false;
   paused = false;
   world = createWorld(Date.now() | 0, undefined, area);
-  me = spawnHuman(world, { team: 'player', name: 'You', x: 0, y: 0, guns: ['pistol'], shirt: '#9a9a9a' });
+  const info = OPERATORS[as];
+  const classic = as === 'pistol';
+  me = spawnHuman(world, { team: 'player', name: 'You', x: 0, y: 0, guns: [as], shirt: classic ? '#9a9a9a' : info.shirt, pants: classic ? undefined : info.pants });
+  if (!classic) {
+    // you wear their outfit
+    me.look = `op_${as}`;
+    me.colors.skin = info.skin;
+  }
   placeAtFoot(me, world.level.playerSpawn);
   const w = world;
   effects = new Effects(
@@ -91,6 +101,11 @@ const overlay = new Overlay({
     audio.unlock();
     audio.click();
     newGame(area);
+  },
+  lead: () => lead,
+  setLead: (id) => {
+    lead = id;
+    store.set('lead', id);
   },
   choose: (i) => {
     audio.click();
@@ -850,7 +865,7 @@ function drawHud(w: World) {
   me.guns.forEach((g) => {
     const s = statsFor(me, g);
     const name = g.evolved ? EVOLUTIONS[g.id].name : GUNS[g.id].name;
-    const who = OPERATORS[g.id].callsign;
+    const who = carrierName(me, g.id);
     const ammo = s.special ? specialStatus(w, g.id) : s.noReload ? '∞' : g.reloadTimer > 0 ? 'reloading' : `${g.ammo}/${s.clip}`;
     const label = `${who} · ${name}  Lv${g.level}`;
     text(label, 16, y, 13, 'left', g.evolved ? '#ffd54a' : '#fff');
@@ -925,7 +940,7 @@ if (import.meta.env.DEV) {
     get me() {
       return me;
     },
-    start: (area = stage) => newGame(area),
+    start: (area = stage, as?: GunId) => newGame(area, as),
     choose: (i: number) => world && chooseUpgrade(world, me, i),
     audio,
     /** what auto-aim would aim at right now (testing) */

@@ -202,6 +202,10 @@ export interface Human {
   input: InputState;
   brain?: Brain;
   prog?: Progression;
+  /** whose outfit to wear (a gear key like 'op_smg'), when it isn't `kind` (you, starting as an operator) */
+  look?: string;
+  /** Rex's sidearm: seconds until his next pistol shot (whoever carries the K9 kit) */
+  sidearmCooldown?: number;
 }
 
 /**
@@ -220,8 +224,6 @@ export interface Operator extends Human {
   seed: number;
   /** the Medic has evolved (gold patch) */
   supportEvolved: boolean;
-  /** Rex's sidearm: seconds until his next pistol shot */
-  sidearmCooldown: number;
   /** several of one role (shield bearers): which one this is, 0.. */
   index: number;
 }

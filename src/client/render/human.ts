@@ -1,5 +1,6 @@
 import { GUNS, type GunDef, type GunId } from '../../shared/guns';
 import type { Vec } from '../../shared/math';
+import { OPERATORS } from '../../shared/operators';
 import type { Facing, Human, Operator } from '../../shared/types';
 import { DODGE_TIME, gunMount, isMelee } from '../../shared/world';
 
@@ -111,6 +112,12 @@ const HEADBAND = { color: '#c62828', rects: [[0, 2, 10, 2], [-3, 3, 3, 2], [-5, 
 
 const GEAR: Record<string, Gear> = {
   // --- your squad: one build per weapon, same headband ---
+  op_pistol: {
+    // Gunslinger: wide-brimmed hat, a neckerchief, a holster belt
+    head: [{ color: '#5a3e24', rects: [[-3, 0, 16, 2], [0, -3, 10, 4]] }, HEADBAND],
+    torso: [{ color: '#a33a2a', rects: [[3, 0, 10, 3]], frontOnly: true }, { color: '#4a3220', rects: [[0, 16, 16, 3], [12, 15, 4, 6]] }],
+    gloves: '#4a3220',
+  },
   op_smg: {
     // Runner: light chest rig, fingerless gloves
     head: [HEADBAND],
@@ -395,7 +402,7 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
   const back = h.facing[1] === 'b';
   const w = o.flash;
   const c = (hex: string, k = 1) => shade(hex, k, w);
-  const gear = GEAR[h.kind] ?? GEAR.grunt;
+  const gear = GEAR[h.look ?? h.kind] ?? GEAR.grunt;
   const hair = HAIR[h.id % HAIR.length];
   const skin = h.colors.skin;
   const cx = h.x + 8;
@@ -997,4 +1004,78 @@ export function drawCorpse(ctx: CanvasRenderingContext2D, k: Corpse) {
   limb(3.5, -27, L.legR, L.kneeR, 13, 13, 5, pants, pants, BOOTS, 6, 3);
   limb(8, -49, L.armR, L.elbowR, 8, 8, 4, sleeve, sleeve, skin, 4, 3);
   ctx.restore();
+}
+
+// --- avatars (operator picker) -----------------------------------------------------------------
+
+const avatarCache = new Map<string, string>();
+
+/**
+ * A portrait of an operator as an image URL: drawn with the same renderer as in play (their
+ * outfit, colors and kit), standing three-quarters toward you, scaled up crisp.
+ */
+export function operatorAvatar(id: GunId, scale = 3): string {
+  const key = `${id}|${scale}`;
+  const hit = avatarCache.get(key);
+  if (hit) return hit;
+  const info = OPERATORS[id];
+  const classic = id === 'pistol';
+  const W = 40;
+  const H = 74;
+  const c = document.createElement('canvas');
+  c.width = W * scale;
+  c.height = H * scale;
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.scale(scale, scale);
+  const x = 12;
+  const y = 14;
+  const h = {
+    id: 3,
+    team: 'player',
+    kind: classic ? 'player' : `op_${id}`,
+    name: info.callsign,
+    x,
+    y,
+    facing: 'rf',
+    moving: false,
+    animTime: 0,
+    aimX: x + 60,
+    aimY: y + 14,
+    hp: 1,
+    maxHp: 1,
+    armor: 0,
+    maxArmor: 0,
+    alive: true,
+    speed: 1,
+    touchDamage: 0,
+    touchCooldown: 0,
+    xpValue: 0,
+    kx: 0,
+    ky: 0,
+    knockResist: 0,
+    ghost: false,
+    invulnerable: false,
+    elite: false,
+    stamina: 100,
+    winded: false,
+    staminaDelay: 0,
+    sprinting: false,
+    dodgeTime: 0,
+    dodgeX: 0,
+    dodgeY: 0,
+    dodgeCooldown: 0,
+    guns: [{ id, level: 1, evolved: false, ammo: 1, cooldown: 0, reloadTimer: 0 }],
+    pinned: 0,
+    stunned: 0,
+    suppressed: 0,
+    still: 0,
+    box: null,
+    colors: { shirt: classic ? '#9a9a9a' : info.shirt, pants: classic ? '#333' : info.pants, skin: info.skin },
+    input: { moveX: 0, moveY: 0, aimX: x + 60, aimY: y + 14, fire: false, reload: false, sprint: false, dodge: false },
+  } as Human;
+  drawHuman(ctx, h, { flash: 0, recoil: 0, time: 0 });
+  const url = c.toDataURL();
+  avatarCache.set(key, url);
+  return url;
 }

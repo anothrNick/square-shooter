@@ -77,7 +77,8 @@ export function syncSquad(w: World) {
 function recruit(w: World, p: Human, role: OperatorRole): Operator {
   const info = OPERATORS[role];
   const base = makeHuman(w, { team: 'player', kind: role === 'medic' ? 'medic' : `op_${role}`, name: info.callsign, x: 0, y: 0, guns: [], shirt: info.shirt, pants: info.pants });
-  const op: Operator = { ...base, ownerId: p.id, role, slot: 0, heading: 0, seed: nextRandom(w.rng) * 1000, supportEvolved: false, sidearmCooldown: 0, index: 0 };
+  base.colors.skin = info.skin;
+  const op: Operator = { ...base, ownerId: p.id, role, slot: 0, heading: 0, seed: nextRandom(w.rng) * 1000, supportEvolved: false, index: 0 };
   delete op.prog;
   op.armor = op.maxArmor = 0;
   op.invulnerable = true;

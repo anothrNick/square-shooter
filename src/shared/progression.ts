@@ -1,6 +1,6 @@
 import { EVOLUTIONS, GUN_LEVELS, GUN_ORDER, GUNS, MAX_GUN_LEVEL, type GunDef, type GunId, type GunMod } from './guns';
 import { nextRandom } from './math';
-import { OPERATORS } from './operators';
+import { carrierName, OPERATORS } from './operators';
 import type { GunState, Human, Progression, World } from './types';
 
 // --- passives -----------------------------------------------------------------------------------
@@ -225,12 +225,12 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
 
   for (const id of evolvableGuns(h)) {
     const e = EVOLUTIONS[id];
-    out.push({ c: { kind: 'evolve', gun: id, name: `${OPERATORS[id].callsign}: ${GUNS[id].name} → ${e.name}`, desc: e.desc, level: MAX_GUN_LEVEL, maxLevel: MAX_GUN_LEVEL }, weight: 12 });
+    out.push({ c: { kind: 'evolve', gun: id, name: `${carrierName(h, id)}: ${GUNS[id].name} → ${e.name}`, desc: e.desc, level: MAX_GUN_LEVEL, maxLevel: MAX_GUN_LEVEL }, weight: 12 });
   }
   for (const g of h.guns) {
     if (g.level >= MAX_GUN_LEVEL) continue;
     const gunName = g.evolved ? EVOLUTIONS[g.id].name : GUNS[g.id].name;
-    const name = `${OPERATORS[g.id].callsign} · ${gunName}`;
+    const name = `${carrierName(h, g.id)} · ${gunName}`;
     out.push({ c: { kind: 'gunLevel', gun: g.id, name, desc: GUN_LEVELS[g.id][g.level - 1].desc, level: g.level + 1, maxLevel: MAX_GUN_LEVEL }, weight: 3 });
   }
   if (squadSize(h) < MAX_SQUAD) {

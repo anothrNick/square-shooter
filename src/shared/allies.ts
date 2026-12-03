@@ -21,7 +21,8 @@ export function stepAllies(w: World) {
     for (const g of p.guns) {
       const def = statsFor(p, g);
       if (!def.special) continue;
-      const op = operatorFor(w, p.id, g.id);
+      // your own kit is carried by you; the rest by their operators
+      const op: Human | undefined = g === p.guns[0] ? p : operatorFor(w, p.id, g.id);
       if (!op) continue;
       if (def.special === 'k9') dogs(w, p, op, g, def);
       else if (def.special === 'mortar') mortar(w, p, op, g, def);
@@ -112,7 +113,7 @@ function shoot(w: World, p: Human, gun: Bullet['gun'], from: Vec, to: Vec, def: 
 export const BITE_PIN = 0.35;
 export const BITE_STUN = 0.5;
 
-function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+function dogs(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
   sidearm(w, p, op);
   const mine = w.allies.filter((a) => a.kind === 'dog' && a.ownerId === p.id);
   while (mine.length < def.pellets) {
@@ -198,8 +199,8 @@ function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
 }
 
 /** Rex fires his plain pistol at your aim whenever you're shooting (it never levels up). */
-function sidearm(w: World, p: Human, op: Operator) {
-  if (op.sidearmCooldown > 0) op.sidearmCooldown -= DT;
+function sidearm(w: World, p: Human, op: Human) {
+  op.sidearmCooldown = Math.max(0, (op.sidearmCooldown ?? 0) - DT);
   if (!p.input.fire || p.sprinting || p.dodgeTime > 0 || op.sidearmCooldown > 0) return;
   op.sidearmCooldown = SIDEARM.fireInterval;
   const m = muzzle(op);
@@ -231,7 +232,7 @@ function sidearm(w: World, p: Human, op: Operator) {
 
 // --- Thump: mortar ------------------------------------------------------------------------------
 
-function mortar(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+function mortar(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
   if (g.cooldown > 0) {
     g.cooldown -= DT;
     return;
@@ -311,7 +312,7 @@ const DEPLOY_GAP = 1.2;
 const REPAIR_RADIUS = 90;
 const REPAIR_RATE = 0.12;
 
-function turrets(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+function turrets(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
   const mine = w.allies.filter((a) => a.kind === 'turret' && a.ownerId === p.id);
   if (g.cooldown > 0) g.cooldown -= DT;
   const pf = foot(p);
@@ -404,7 +405,7 @@ export function shieldPost(p: Human, i = 0, n = 1): Vec {
   return { x: f.x + d.x * 46, y: f.y + d.y * 46 * 0.75 };
 }
 
-function shove(w: World, p: Human, _op: Operator, g: GunState, def: GunStats) {
+function shove(w: World, p: Human, _op: Human, g: GunState, def: GunStats) {
   if (g.cooldown > 0) {
     g.cooldown -= DT;
     return;
@@ -434,7 +435,7 @@ function shove(w: World, p: Human, _op: Operator, g: GunState, def: GunStats) {
 const DRONE_SPEED = 260;
 const DRONE_ORBIT = 46;
 
-function drone(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+function drone(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
   let d = w.allies.find((a) => a.kind === 'drone' && a.ownerId === p.id);
   if (!d) {
     d = newAlly(w, 'drone', p.id, foot(op));

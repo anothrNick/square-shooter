@@ -1,14 +1,18 @@
 import { RUN_LENGTH } from '../shared/director';
-import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL } from '../shared/guns';
+import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL, type GunId } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
-import { OPERATORS } from '../shared/operators';
+import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { canBanish, MAX_PASSIVES, MAX_SQUAD, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
 import type { Human, World } from '../shared/types';
+import { operatorAvatar } from './render/human';
 
 export type OverlayMode = 'none' | 'title' | 'levelup' | 'pause' | 'gameover';
 
 export interface OverlayActions {
   start(area: number): void;
+  /** the operator you'll start as, and choosing another */
+  lead(): GunId;
+  setLead(id: GunId): void;
   choose(i: number): void;
   reroll(): void;
   skip(): void;
@@ -65,7 +69,7 @@ function buildHtml(me: Human): string {
     const tip = g.evolved
       ? `<b>${esc(e.name)}</b> <i>evolved ${esc(base.name)}</i><br>${esc(e.desc)}<br><span>Base: ${esc(base.desc)}</span>`
       : `<b>${esc(base.name)}</b> Lv ${g.level}/${MAX_GUN_LEVEL}<br>${esc(base.desc)}<br><span>Evolves into <b>${esc(e.name)}</b> at Lv ${MAX_GUN_LEVEL} with ${PASSIVES[e.passive].name}: ${esc(e.desc)}</span>`;
-    return { label: `${OPERATORS[g.id].callsign} · ${esc(g.evolved ? e.name : base.name)}`, level: g.level, max: MAX_GUN_LEVEL, evolved: g.evolved, partner: e.passive, tip };
+    return { label: `${carrierName(me, g.id)} · ${esc(g.evolved ? e.name : base.name)}`, level: g.level, max: MAX_GUN_LEVEL, evolved: g.evolved, partner: e.passive, tip };
   });
   const m = prog?.medic;
   if (m) {
@@ -140,6 +144,12 @@ function buildHtml(me: Human): string {
     })
     .join('');
   return `<div class="build slots"><h3>Squad <small>${members.length}/${MAX_SQUAD}</small></h3><span></span><h3>Passives <small>${owned.length}/${MAX_PASSIVES}</small></h3>${cells}</div>`;
+}
+
+/** One line about who you'd start as, under the operator picker's heading. */
+function leadLine(id: GunId): string {
+  const op = OPERATORS[id];
+  return id === 'pistol' ? 'You with a pistol (classic)' : `${op.callsign}, ${op.role} · ${GUNS[id].desc}`;
 }
 
 /** Hint about evolution partners on a card. */
@@ -267,6 +277,10 @@ export class Overlay {
         return;
       case 'start':
         return a.start(arg ?? this.selected);
+      case 'lead':
+        a.setLead(LEADS[arg!]);
+        this.key = '';
+        return;
       case 'choose':
         if (performance.now() - this.shownAt < PICK_GRACE_MS) return;
         if (this.banishMode) {
@@ -318,7 +332,7 @@ export class Overlay {
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
     const set = this.actions.settings();
-    const key = `${mode}|${this.selected}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
+    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
     const opening = mode === 'levelup' && this.mode !== 'levelup';
@@ -345,6 +359,13 @@ export class Overlay {
 
   private title() {
     const set = this.actions.settings();
+    const lead = this.actions.lead();
+    const leads = LEADS.map((id, i) => {
+      const op = OPERATORS[id];
+      const who = id === 'pistol' ? 'Classic' : op.callsign;
+      return `<button class="lead ${id === lead ? 'sel' : ''}" data-act="lead:${i}" title="${esc(`${op.role}: ${GUNS[id].desc}`)}">
+        <img src="${operatorAvatar(id)}" alt="" draggable="false"><b>${who}</b><span>${esc(GUNS[id].name)}</span></button>`;
+    }).join('');
     const stages = BIOME_ORDER.map((b, i) => {
       const info = areaInfo(i);
       return `<button class="stage ${b} ${i === this.selected ? 'sel' : ''}" data-act="stage:${i}">
@@ -359,6 +380,8 @@ export class Overlay {
       <p class="tag">Lead your squad through ${RUN_LENGTH / 60} minutes of firefights, then hold out against the final assault.</p>
       <h3 class="section">Choose a stage</h3>
       <div class="stages">${stages}</div>
+      <h3 class="section">Choose your operator <small class="lead-pick">${esc(leadLine(lead))}</small></h3>
+      <div class="leads">${leads}</div>
       <div class="start"><button class="btn primary big" data-act="start">Start <kbd>Enter</kbd></button></div>
       <h3 class="section how-h">How it works</h3>
       <div class="how">
@@ -379,6 +402,8 @@ export class Overlay {
       Enter: () => this.run('start'),
       ArrowLeft: () => this.run('stage', (this.selected + BIOME_ORDER.length - 1) % BIOME_ORDER.length),
       ArrowRight: () => this.run('stage', (this.selected + 1) % BIOME_ORDER.length),
+      ArrowUp: () => this.run('lead', (LEADS.indexOf(lead) + LEADS.length - 1) % LEADS.length),
+      ArrowDown: () => this.run('lead', (LEADS.indexOf(lead) + 1) % LEADS.length),
       Digit1: () => this.run('stage', 0),
       Digit2: () => this.run('stage', 1),
       Digit3: () => this.run('stage', 2),
