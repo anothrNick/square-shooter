@@ -1,0 +1,421 @@
+import type { GunStats } from './progression';
+import { passiveLevel } from './progression';
+import { nextRandom, type Rect, type Vec } from './math';
+import { flowTarget, isWalkable, lineWalkable } from './nav';
+import { operatorFor } from './squad';
+import type { Ally, Bullet, GunState, Human, Operator, World } from './types';
+import { clearShot, damage, DT, foot, pivot, players, statsFor } from './world';
+
+/**
+ * The specialists. Their kits are "guns" for leveling (see guns.ts `special`), but instead of
+ * firing at your aim point each fights its own way:
+ * - Rex (k9): dogs run down the nearest enemy and hold it in their jaws (pinned: can't move)
+ * - Thump (mortar): volleys lobbed over all cover onto the thickest crowd
+ * - Wrench (turret): sentry turrets dropped where he stands, and repairs to nearby cover
+ * - Bulwark (shield): walks in front of you blocking bullets (see activeShields), shoves the close
+ * - Ghost (drone): a drone that flies over cover and shoots down at enemies behind it
+ */
+export function stepAllies(w: World) {
+  for (const p of players(w)) {
+    for (const g of p.guns) {
+      const def = statsFor(p, g);
+      if (!def.special) continue;
+      const op = operatorFor(w, p.id, g.id);
+      if (!op) continue;
+      if (def.special === 'k9') dogs(w, p, op, g, def);
+      else if (def.special === 'mortar') mortar(w, p, op, g, def);
+      else if (def.special === 'turret') turrets(w, p, op, g, def);
+      else if (def.special === 'shield') shove(w, p, op, g, def);
+      else if (def.special === 'drone') drone(w, p, op, g, def);
+    }
+  }
+  // allies whose specialist is gone (or whose turret packed up) leave the field
+  const role = { dog: 'k9', turret: 'turret', drone: 'drone' } as const;
+  w.allies = w.allies.filter((a) => {
+    const owner = w.humans.find((h) => h.id === a.ownerId && h.alive);
+    if (!owner || !owner.guns.some((g) => g.id === role[a.kind])) return false;
+    return a.kind !== 'turret' || a.life > 0;
+  });
+}
+
+function newAlly(w: World, kind: Ally['kind'], ownerId: number, at: Vec, index = 0): Ally {
+  return { id: w.nextId++, kind, ownerId, x: at.x, y: at.y, z: kind === 'drone' ? 46 : 0, targetId: 0, cooldown: 0, life: 0, angle: 0, moving: false, animTime: 0, biting: false, seed: nextRandom(w.rng) * 1000, index };
+}
+
+const dist = (a: Vec, b: Vec) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** Living enemies whose feet are within `r` of `at` (tanks optional). */
+function enemiesNear(w: World, at: Vec, r: number, tanks = true): Human[] {
+  const out: Human[] = [];
+  for (const h of w.humanGrid.query({ x: at.x - r, y: at.y - r - 60, w: r * 2, h: r * 2 + 60 })) {
+    if (h.team !== 'enemy' || !h.alive || (!tanks && h.box)) continue;
+    if (dist(foot(h), at) <= r) out.push(h);
+  }
+  return out;
+}
+
+function nearest(at: Vec, list: Human[]): Human | undefined {
+  let best: Human | undefined;
+  let bd = Infinity;
+  for (const h of list) {
+    const d = dist(foot(h), at);
+    if (d < bd) {
+      bd = d;
+      best = h;
+    }
+  }
+  return best;
+}
+
+/** Where a chest-height shot should aim to hit someone (ground plane, like bullets). */
+const chestOf = (h: Human): Vec => {
+  const f = foot(h);
+  return { x: f.x, y: f.y - 12 };
+};
+
+function shoot(w: World, p: Human, gun: Bullet['gun'], from: Vec, to: Vec, def: GunStats, extra: Partial<Bullet> = {}) {
+  const base = Math.atan2(to.y - from.y, to.x - from.x);
+  for (let k = 0; k < def.pellets; k++) {
+    const a = base + (nextRandom(w.rng) - 0.5) * def.spread + (def.pellets > 1 ? (k - (def.pellets - 1) / 2) * 0.06 : 0);
+    const range = extra.range ?? def.range;
+    w.bullets.push({
+      id: w.nextId++,
+      ownerId: p.id,
+      team: 'player',
+      gun,
+      x: from.x,
+      y: from.y,
+      ox: from.x,
+      oy: from.y,
+      vx: Math.cos(a) * def.bulletSpeed,
+      vy: Math.sin(a) * def.bulletSpeed,
+      range,
+      maxRange: range,
+      damage: def.damage,
+      size: def.bulletSize,
+      color: def.bulletColor,
+      pierce: def.pierce,
+      hits: [],
+      passed: [],
+      blast: 0,
+      knockback: def.knockback,
+      pen: 0.15 * passiveLevel(p, 'penetration'),
+      ...extra,
+    });
+  }
+}
+
+// --- Rex: K9 ------------------------------------------------------------------------------------
+
+/** How long a bite holds an enemy in place (refreshed while the dog hangs on). */
+export const BITE_PIN = 0.35;
+export const BITE_STUN = 0.5;
+
+function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+  const mine = w.allies.filter((a) => a.kind === 'dog' && a.ownerId === p.id);
+  while (mine.length < def.pellets) {
+    const f = foot(op);
+    const d = newAlly(w, 'dog', p.id, { x: f.x + 10, y: f.y + 4 }, mine.length);
+    w.allies.push(d);
+    mine.push(d);
+  }
+  const pf = foot(p);
+  for (const d of mine) {
+    if (d.cooldown > 0) d.cooldown -= DT;
+    let t = d.targetId ? w.humans.find((h) => h.id === d.targetId && h.alive) : undefined;
+    // too far from you now: let it go and come back
+    if (t && dist(foot(t), pf) > def.range * 1.3) t = undefined;
+    if (!t) {
+      // the nearest enemy it can run straight at, preferring one the other dog isn't on
+      const taken = new Set(mine.filter((o) => o !== d).map((o) => o.targetId));
+      const options = enemiesNear(w, pf, def.range, false).filter((e) => lineWalkable(w.nav, d, foot(e)));
+      t = nearest(d, options.filter((e) => !taken.has(e.id))) ?? nearest(d, options);
+    }
+    d.targetId = t?.id ?? 0;
+    d.biting = false;
+
+    let goal: Vec;
+    if (t) {
+      const tf = foot(t);
+      goal = { x: tf.x + (d.x < tf.x ? -11 : 11), y: tf.y + 2 };
+      if (dist(d, goal) < 8) {
+        // jaws locked: it can't move, and with Pack Hunt it can't shoot either
+        d.moving = false;
+        d.biting = true;
+        d.angle = tf.x >= d.x ? 0 : Math.PI;
+        t.pinned = Math.max(t.pinned, BITE_PIN);
+        if (g.evolved) t.stunned = Math.max(t.stunned, BITE_STUN);
+        if (d.cooldown <= 0) {
+          d.cooldown = def.fireInterval;
+          damage(w, t, def.damage, p.id, tf.x, tf.y - 30, { x: (tf.x >= d.x ? 1 : -1) * def.knockback, y: 0 }, false, 'melee');
+          w.events.push({ type: 'shot', ownerId: p.id, by: d.id, x: d.x, y: d.y - 10, gun: 'k9' });
+        }
+        continue;
+      }
+    } else {
+      // heel: trot beside the handler
+      const hf = foot(op);
+      goal = { x: hf.x + (d.index ? -16 : 16), y: hf.y + 6 };
+    }
+    const far = dist(d, pf) > 520;
+    if (far && !t) {
+      // badly lost: rejoin at the handler's side
+      const hf = foot(op);
+      d.x = hf.x;
+      d.y = hf.y + 4;
+      continue;
+    }
+    // straight there when clear, else along the flow field (which leads back toward you)
+    const to = lineWalkable(w.nav, d, goal) ? goal : (flowTarget(w.nav, w.flow, d) ?? goal);
+    const dx = to.x - d.x;
+    const dy = to.y - d.y;
+    const dl = Math.hypot(dx, dy);
+    const speed = t ? def.bulletSpeed : Math.min(def.bulletSpeed, 60 + dl * 4);
+    if (dl < 3 || speed < 10) {
+      d.moving = false;
+      continue;
+    }
+    const step = Math.min(dl, speed * DT);
+    const nx = d.x + (dx / dl) * step;
+    const ny = d.y + (dy / dl) * step;
+    if (isWalkable(w.nav, { x: nx, y: d.y })) d.x = nx;
+    if (isWalkable(w.nav, { x: d.x, y: ny })) d.y = ny;
+    d.moving = true;
+    d.animTime += DT * (speed / 160);
+    d.angle = Math.atan2(dy, dx);
+  }
+}
+
+// --- Thump: mortar ------------------------------------------------------------------------------
+
+function mortar(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+  if (g.cooldown > 0) {
+    g.cooldown -= DT;
+    return;
+  }
+  const pf = foot(p);
+  const foes = enemiesNear(w, pf, def.range);
+  if (!foes.length) return;
+  // the enemy with the most others inside a blast of it
+  let best = foes[0];
+  let bestN = -1;
+  for (const e of foes) {
+    const ef = foot(e);
+    let n = 0;
+    for (const o of foes) if (dist(foot(o), ef) < def.blast) n++;
+    if (n > bestN) {
+      bestN = n;
+      best = e;
+    }
+  }
+  g.cooldown = def.fireInterval;
+  const from = foot(op);
+  const tgt = chestOf(best);
+  const shells = def.pellets;
+  const dir = { x: tgt.x - from.x, y: tgt.y - from.y };
+  const dl = Math.hypot(dir.x, dir.y) || 1;
+  dir.x /= dl;
+  dir.y /= dl;
+  for (let k = 0; k < shells; k++) {
+    let at: Vec;
+    let flight: number;
+    if (g.evolved) {
+      // Creeping Barrage: a line of bursts marching through the target and beyond, one after another
+      const off = (k - 1) * def.blast * 0.9;
+      at = { x: tgt.x + dir.x * off, y: tgt.y + dir.y * off * 0.75 };
+      flight = 0.7 + k * 0.14;
+    } else {
+      const a = nextRandom(w.rng) * Math.PI * 2;
+      const r = nextRandom(w.rng) * def.blast * 0.6;
+      at = { x: tgt.x + Math.cos(a) * r, y: tgt.y + Math.sin(a) * r * 0.75 };
+      flight = 0.75 + k * 0.06;
+    }
+    const d = Math.hypot(at.x - from.x, at.y - from.y) || 1;
+    const speed = d / flight;
+    w.bullets.push({
+      id: w.nextId++,
+      ownerId: p.id,
+      team: 'player',
+      gun: 'mortar',
+      x: from.x,
+      y: from.y,
+      ox: from.x,
+      oy: from.y,
+      vx: ((at.x - from.x) / d) * speed,
+      vy: ((at.y - from.y) / d) * speed,
+      range: d,
+      maxRange: d,
+      damage: def.damage,
+      size: def.bulletSize,
+      color: def.bulletColor,
+      pierce: 0,
+      hits: [],
+      passed: [],
+      blast: def.blast,
+      knockback: def.knockback,
+      lob: true,
+    });
+  }
+  const m = pivot(op);
+  w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: m.x, y: m.y - 6, gun: 'mortar' });
+}
+
+// --- Wrench: sentry turrets ---------------------------------------------------------------------
+
+/** at most this often a new turret goes down (even with two allowed) */
+const DEPLOY_GAP = 1.2;
+/** Wrench patches cover within this distance, this share of its health per second */
+const REPAIR_RADIUS = 90;
+const REPAIR_RATE = 0.12;
+
+function turrets(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+  const mine = w.allies.filter((a) => a.kind === 'turret' && a.ownerId === p.id);
+  if (g.cooldown > 0) g.cooldown -= DT;
+  const pf = foot(p);
+  for (const t of mine) {
+    t.life -= DT;
+    if (t.life <= 0) {
+      g.cooldown = Math.max(g.cooldown, def.reloadTime); // packed up: the next one takes a moment
+      continue;
+    }
+    if (t.cooldown > 0) t.cooldown -= DT;
+    const from = { x: t.x, y: t.y - 4 };
+    const options = enemiesNear(w, t, def.range).filter((e) => clearShot(w, from, chestOf(e)));
+    const e = nearest(t, options);
+    t.targetId = e?.id ?? 0;
+    if (!e) continue;
+    const to = chestOf(e);
+    // the head swings round toward the target before it opens up
+    const want = Math.atan2(to.y - from.y, to.x - from.x);
+    let da = want - t.angle;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    t.angle += Math.max(-DT * 9, Math.min(DT * 9, da));
+    if (Math.abs(da) > 0.3 || t.cooldown > 0) continue;
+    t.cooldown = def.fireInterval;
+    const muzzle = { x: from.x + Math.cos(t.angle) * 12, y: from.y + Math.sin(t.angle) * 8 };
+    shoot(w, p, 'turret', muzzle, to, { ...def, pellets: 1 });
+    w.events.push({ type: 'shot', ownerId: p.id, by: t.id, x: muzzle.x, y: muzzle.y - 20, gun: 'turret' });
+  }
+  // deploy another when there's a fight on and room for one
+  const live = mine.filter((t) => t.life > 0).length;
+  if (live < def.pellets && g.cooldown <= 0 && enemiesNear(w, pf, def.range * 1.4).length) {
+    const at = foot(op);
+    if (isWalkable(w.nav, at) && !mine.some((t) => t.life > 0 && dist(t, at) < 40)) {
+      const t = newAlly(w, 'turret', p.id, { x: at.x, y: at.y + 2 });
+      t.life = def.clip;
+      t.angle = Math.atan2(p.aimY - at.y, p.aimX - at.x);
+      w.allies.push(t);
+      g.cooldown = DEPLOY_GAP;
+      w.events.push({ type: 'deploy', ownerId: p.id, kind: 'turret', x: t.x, y: t.y });
+    }
+  }
+  // patch up shot-up cover around him
+  if (w.tick % 30 === 0) {
+    const f = foot(op);
+    const area = { x: f.x - REPAIR_RADIUS, y: f.y - REPAIR_RADIUS, w: REPAIR_RADIUS * 2, h: REPAIR_RADIUS * 2 };
+    for (const o of w.obsGrid.query(area)) if (o.maxHp > 0 && o.hp < o.maxHp) o.hp = Math.min(o.maxHp, o.hp + o.maxHp * REPAIR_RATE * 0.5);
+  }
+}
+
+// --- Bulwark: riot shield -----------------------------------------------------------------------
+
+/** Ground-plane direction the shield faces: from you toward your aim (3/4 view squash undone). */
+function shieldDir(p: Human): Vec {
+  const pv = pivot(p);
+  const dx = p.aimX - pv.x;
+  const dy = (p.aimY - pv.y) / 0.75;
+  const l = Math.hypot(dx, dy) || 1;
+  return { x: dx / l, y: dy / l };
+}
+
+/**
+ * Every riot shield on the field, as the ground-plane rect enemy bullets can't cross. It stands
+ * just in front of Bulwark, across the line from you to your aim.
+ */
+export function activeShields(w: World): { op: Operator; rect: Rect; reflect: boolean }[] {
+  const out: { op: Operator; rect: Rect; reflect: boolean }[] = [];
+  for (const op of w.squad) {
+    if (op.role !== 'shield') continue;
+    const p = w.humans.find((h) => h.id === op.ownerId && h.alive);
+    const g = p?.guns.find((x) => x.id === 'shield');
+    if (!p || !g) continue;
+    const half = statsFor(p, g).bulletSize;
+    const d = shieldDir(p);
+    const cx = op.x + 8 + d.x * 12;
+    const cy = op.y + 49 + d.y * 9;
+    const rect = Math.abs(d.x) >= Math.abs(d.y) ? { x: cx - 5, y: cy - half * 0.9, w: 10, h: half * 1.8 } : { x: cx - half, y: cy - 5, w: half * 2, h: 10 };
+    out.push({ op, rect, reflect: g.evolved });
+  }
+  return out;
+}
+
+/** Where Bulwark stands: a step in front of you, toward your aim. */
+export function shieldPost(p: Human): Vec {
+  const d = shieldDir(p);
+  const f = foot(p);
+  return { x: f.x + d.x * 46, y: f.y + d.y * 46 * 0.75 };
+}
+
+function shove(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+  if (g.cooldown > 0) {
+    g.cooldown -= DT;
+    return;
+  }
+  const f = foot(op);
+  const close = enemiesNear(w, f, def.range + 12);
+  if (!close.length) return;
+  g.cooldown = def.fireInterval;
+  for (const e of close) {
+    const ef = foot(e);
+    const dx = ef.x - f.x;
+    const dy = ef.y - f.y;
+    const l = Math.hypot(dx, dy) || 1;
+    damage(w, e, def.damage, p.id, ef.x, ef.y - 30, { x: (dx / l) * def.knockback, y: (dy / l) * def.knockback }, false, 'melee');
+  }
+  w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: f.x, y: f.y - 30, gun: 'shield' });
+}
+
+// --- Ghost: drone -------------------------------------------------------------------------------
+
+const DRONE_SPEED = 260;
+const DRONE_ORBIT = 46;
+
+function drone(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+  let d = w.allies.find((a) => a.kind === 'drone' && a.ownerId === p.id);
+  if (!d) {
+    d = newAlly(w, 'drone', p.id, foot(op));
+    w.allies.push(d);
+  }
+  if (d.cooldown > 0) d.cooldown -= DT;
+  const pf = foot(p);
+  let t = d.targetId ? w.humans.find((h) => h.id === d!.targetId && h.alive) : undefined;
+  if (t && dist(foot(t), pf) > def.range * 1.2) t = undefined;
+  if (!t) t = nearest(pf, enemiesNear(w, pf, def.range));
+  d.targetId = t?.id ?? 0;
+  // circle above the target (or above you, idling)
+  const spin = w.time * 1.7 + d.seed;
+  const c = t ? foot(t) : { x: pf.x, y: pf.y - 10 };
+  const r = t ? DRONE_ORBIT : 34;
+  const goal = { x: c.x + Math.cos(spin) * r, y: c.y + Math.sin(spin) * r * 0.6 };
+  const dx = goal.x - d.x;
+  const dy = goal.y - d.y;
+  const dl = Math.hypot(dx, dy);
+  const step = Math.min(dl, DRONE_SPEED * DT);
+  if (dl > 0.5) {
+    d.x += (dx / dl) * step;
+    d.y += (dy / dl) * step;
+  }
+  d.moving = dl > 2;
+  d.animTime += DT;
+  if (!t) return;
+  const to = chestOf(t);
+  d.angle = Math.atan2(to.y - d.y, to.x - d.x);
+  if (d.cooldown > 0 || dist(d, foot(t)) > DRONE_ORBIT * 2.2) return;
+  d.cooldown = def.fireInterval;
+  // shooting down from above: the rounds clear any cover between
+  const missile = g.evolved;
+  const blast = missile ? 34 * (1 + 0.1 * passiveLevel(p, 'demolitions')) : 0;
+  shoot(w, p, 'drone', { x: d.x, y: d.y }, to, def, { noWalls: true, range: 140, blast, size: missile ? 4 : def.bulletSize, knockback: missile ? 140 : def.knockback });
+  w.events.push({ type: 'shot', ownerId: p.id, by: d.id, x: d.x, y: d.y - d.z, gun: 'drone' });
+}

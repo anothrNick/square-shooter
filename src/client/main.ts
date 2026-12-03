@@ -4,11 +4,12 @@ import { isFlat, type Obstacle } from '../shared/level';
 import { OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
 import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
-import type { Human, World } from '../shared/types';
+import type { Ally, Human, World } from '../shared/types';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
 import { LocalInput, STICK_R } from './input';
+import { drawDog, drawDrone, drawDroneShadow, drawTurret } from './render/allies';
 import { drawCorpse, drawHostage, drawHuman } from './render/human';
 import { LEASH_RADIUS, MISSIONS, RESCUE_HOLD } from '../shared/missions';
 import type { Mission } from '../shared/types';
@@ -427,22 +428,36 @@ function render() {
   drawMissionSites(w);
   drawPickups(ctx, w.pickups, view, w.time);
 
-  // bullet shadows on the ground show how high the shots fly
+  // bullet shadows on the ground show how high the shots fly (a mortar shell's grows as it comes down)
   ctx.fillStyle = 'rgba(0,0,0,.18)';
-  for (const b of w.bullets) if (b.gun !== 'flamer') ctx.fillRect(b.x - 2, b.y - 1, 4, 2);
+  for (const b of w.bullets) {
+    if (b.gun === 'flamer') continue;
+    if (b.lob) {
+      const s = 3 + 5 * (1 - Math.sin((1 - b.range / b.maxRange) * Math.PI) * 0.7);
+      ctx.fillRect(b.x - s / 2, b.y - 1, s, 3);
+    } else ctx.fillRect(b.x - 2, b.y - 1, 4, 2);
+  }
+  const inView = (x: number, y: number) => x > view.x - 80 && x < view.x + view.w + 80 && y > view.y - 120 && y < view.y + view.h + 80;
+  for (const a of w.allies) if (a.kind === 'drone' && inView(a.x, a.y)) drawDroneShadow(ctx, a);
+  const evolvedKit = (id: string) => !!me.guns.find((g) => g.id === id)?.evolved;
 
   // obstacles and people share one depth order: whatever touches the ground lower on screen is in front
   const humans = w.humans.filter((h) => h.alive);
   const onScreen = humans.filter((h) => h.x > view.x - 80 && h.x < view.x + view.w + 80 && h.y > view.y - 120 && h.y < view.y + view.h + 80);
-  type Drawable = { key: number; h?: Human; o?: Obstacle };
+  type Drawable = { key: number; h?: Human; o?: Obstacle; a?: Ally };
   const items: Drawable[] = [];
   for (const h of onScreen) items.push({ key: h.y + 56, h });
   // your squad, depth-sorted with everyone else
   for (const op of w.squad) if (op.x > view.x - 80 && op.x < view.x + view.w + 80 && op.y > view.y - 120 && op.y < view.y + view.h + 80) items.push({ key: op.y + 56, h: op });
   for (const o of level.obstacles) if (!isFlat(o.kind) && visible(o, view, 80)) items.push({ key: o.y + o.h, o });
+  // dogs and turrets stand on the ground with everyone else
+  for (const a of w.allies) if (a.kind !== 'drone' && inView(a.x, a.y)) items.push({ key: a.y, a });
   items.sort((a, b) => a.key - b.key);
   for (const it of items) {
-    if (it.h) {
+    if (it.a) {
+      if (it.a.kind === 'dog') drawDog(ctx, it.a, w.time);
+      else drawTurret(ctx, it.a, w.time, evolvedKit('turret'));
+    } else if (it.h) {
       if (it.h.kind === 'tank') drawTank(ctx, it.h, { flash: effects.flashes.has(it.h.id) ? 0.6 : 0, time: w.time });
       else drawHuman(ctx, it.h, { flash: effects.flashes.has(it.h.id) ? 0.8 : 0, recoil: effects.recoil.get(it.h.id) ?? 0, time: w.time });
     } else drawObstacle(ctx, it.o!, level.biome);
@@ -461,6 +476,7 @@ function render() {
 
   drawLasers(onScreen);
   drawBullets(w);
+  for (const a of w.allies) if (a.kind === 'drone' && inView(a.x, a.y)) drawDrone(ctx, a, w.time, evolvedKit('drone'));
   effects.draw(ctx);
   drawCanopies(ctx, level, [me], view);
   drawTargetBrackets(w); // on top of canopies, so you can see the target under a tree
@@ -697,6 +713,17 @@ function drawTouchControls() {
   input.pauseRect = { x: bx + insets.left - 6, y: by + insets.top - 6, w: 52, h: 52 };
 }
 
+/** One word on what a specialist is up to, for the squad list. */
+function specialStatus(w: World, id: string): string {
+  if (id === 'k9') return w.allies.some((a) => a.kind === 'dog' && a.ownerId === me.id && a.targetId) ? 'hunting' : 'heel';
+  if (id === 'turret') {
+    const n = w.allies.filter((a) => a.kind === 'turret' && a.ownerId === me.id).length;
+    return n ? `${n} up` : 'ready';
+  }
+  if (id === 'drone') return w.allies.some((a) => a.kind === 'drone' && a.ownerId === me.id && a.targetId) ? 'engaging' : 'overwatch';
+  return '';
+}
+
 /** Marksmen telegraph their shot with a laser that brightens as they line it up. */
 function drawLasers(humans: Human[]) {
   for (const h of humans) {
@@ -718,6 +745,17 @@ function drawLasers(humans: Human[]) {
 function drawBullets(w: World) {
   for (const b of w.bullets) {
     const y = b.y - BULLET_Z;
+    if (b.lob) {
+      // a mortar shell: up in a high arc, then down onto the spot
+      const t = 1 - b.range / b.maxRange;
+      const hgt = Math.sin(t * Math.PI) * (60 + b.maxRange * 0.35);
+      const sy = b.y - 12 - hgt;
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x - 3, sy - 4, 6, 8);
+      ctx.fillStyle = '#c9b88a';
+      ctx.fillRect(b.x - 3, sy + (t < 0.5 ? 3 : -4), 6, 1); // fins
+      continue;
+    }
     if (b.gun === 'flamer') {
       // flames grow and cool from yellow to red as they travel
       const t = 1 - b.range / b.maxRange;
@@ -813,7 +851,7 @@ function drawHud(w: World) {
     const s = statsFor(me, g);
     const name = g.evolved ? EVOLUTIONS[g.id].name : GUNS[g.id].name;
     const who = OPERATORS[g.id].callsign;
-    const ammo = s.noReload ? '∞' : g.reloadTimer > 0 ? 'reloading' : `${g.ammo}/${s.clip}`;
+    const ammo = s.special ? specialStatus(w, g.id) : s.noReload ? '∞' : g.reloadTimer > 0 ? 'reloading' : `${g.ammo}/${s.clip}`;
     const label = `${who} · ${name}  Lv${g.level}`;
     text(label, 16, y, 13, 'left', g.evolved ? '#ffd54a' : '#fff');
     ctx.font = 'bold 13px system-ui, sans-serif';

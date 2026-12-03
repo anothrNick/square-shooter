@@ -1,3 +1,4 @@
+import { shieldPost } from './allies';
 import { clamp, nextRandom, type Vec } from './math';
 import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { OPERATORS, type OperatorRole } from './operators';
@@ -123,6 +124,11 @@ export function stepSquad(w: World) {
       x: clamp(of.x + s.x * ch - s.y * sh + drift.x, 20, w.width - 20),
       y: clamp(of.y + (s.x * sh + s.y * ch) * 0.75 + drift.y, 70, w.height - 12), // squashed: 3/4 view
     };
+    // Bulwark doesn't trail behind: he walks a step ahead of you, between you and your aim
+    if (op.role === 'shield') {
+      const post = shieldPost(owner);
+      target = { x: clamp(post.x, 20, w.width - 20), y: clamp(post.y, 70, w.height - 12) };
+    }
     if (!isWalkable(w.nav, target)) target = of;
 
     const me = foot(op);

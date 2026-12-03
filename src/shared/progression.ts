@@ -5,7 +5,22 @@ import type { GunState, Human, Progression, World } from './types';
 
 // --- passives -----------------------------------------------------------------------------------
 
-export type PassiveId = 'might' | 'haste' | 'quickhands' | 'vitality' | 'plating' | 'swiftness' | 'magnet' | 'growth' | 'luck';
+export type PassiveId =
+  | 'might'
+  | 'haste'
+  | 'quickhands'
+  | 'vitality'
+  | 'plating'
+  | 'swiftness'
+  | 'magnet'
+  | 'growth'
+  | 'luck'
+  | 'suppression'
+  | 'fortify'
+  | 'penetration'
+  | 'adrenaline'
+  | 'scavenger'
+  | 'demolitions';
 
 export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: number }> = {
   might: { name: 'Might', desc: '+10% damage for all guns', max: 5 },
@@ -17,7 +32,16 @@ export const PASSIVES: Record<PassiveId, { name: string; desc: string; max: numb
   magnet: { name: 'Magnet', desc: '+35% pickup radius', max: 5 },
   growth: { name: 'Growth', desc: '+10% XP', max: 5 },
   luck: { name: 'Luck', desc: '+20% drop chance, sometimes a 4th choice', max: 5 },
+  suppression: { name: 'Suppression', desc: 'Your hits pin enemies down: they shoot slower and wilder (+0.4s per level)', max: 5 },
+  fortify: { name: 'Fortify', desc: 'Hold still to dig in: -6% damage taken and +0.6 armor per second', max: 5 },
+  penetration: { name: 'Penetration', desc: 'Your shots punch through low cover (+15% chance)', max: 5 },
+  adrenaline: { name: 'Adrenaline', desc: 'Under 40% health: +8% fire rate and +6% move speed', max: 5 },
+  scavenger: { name: 'Scavenger', desc: '+4% chance a kill drops an armor shard', max: 5 },
+  demolitions: { name: 'Demolitions', desc: '+10% blast radius and explosive damage; cover you break bursts', max: 5 },
 };
+
+/** Adrenaline kicks in under this share of max health. */
+export const ADRENALINE_AT = 0.4;
 export const PASSIVE_ORDER = Object.keys(PASSIVES) as PassiveId[];
 
 /** Squad size: you plus three operators (gun carriers and the Medic share the slots). */
@@ -103,9 +127,9 @@ export interface GunStats extends GunDef {
 }
 
 /** Effective stats of a held gun: base + its levels + evolution + the owner's passives. */
-export function gunStats(g: GunState, passives: Progression['passives'] = {}): GunStats {
+export function gunStats(g: GunState, passives: Progression['passives'] = {}, lowHp = false): GunStats {
   const d = GUNS[g.id];
-  const m: Required<GunMod> = { dmg: 0, rate: 0, pellets: 0, pierce: 0, clip: 0, range: 0, blast: 0 };
+  const m: Required<GunMod> = { dmg: 0, rate: 0, pellets: 0, pierce: 0, clip: 0, range: 0, blast: 0, speed: 0, reload: 0, size: 0 };
   const add = (mod: GunMod) => {
     for (const k of Object.keys(mod) as (keyof GunMod)[]) m[k] += mod[k] ?? 0;
   };
@@ -114,18 +138,22 @@ export function gunStats(g: GunState, passives: Progression['passives'] = {}): G
   const evo = g.evolved ? EVOLUTIONS[g.id] : null;
   if (evo) add(evo.mod);
   const lv = (id: PassiveId) => passives[id] ?? 0;
+  const explosive = d.blast > 0 ? 1 + 0.1 * lv('demolitions') : 1;
+  const adrenaline = lowHp ? 1 + 0.08 * lv('adrenaline') : 1;
   return {
     ...d,
     name: evo ? evo.name : d.name,
     bulletColor: evo ? evo.bulletColor : d.bulletColor,
-    damage: d.damage * (1 + m.dmg) * (1 + 0.1 * lv('might')),
-    fireInterval: d.fireInterval / ((1 + m.rate) * (1 + 0.08 * lv('haste'))),
+    damage: d.damage * (1 + m.dmg) * (1 + 0.1 * lv('might')) * explosive,
+    fireInterval: d.fireInterval / ((1 + m.rate) * (1 + 0.08 * lv('haste')) * adrenaline),
     clip: Math.round(d.clip * (1 + m.clip)),
-    reloadTime: d.reloadTime * (1 - 0.08 * lv('quickhands')),
+    reloadTime: d.reloadTime * (1 - m.reload) * (1 - 0.08 * lv('quickhands')),
     pellets: d.pellets + m.pellets,
     pierce: d.pierce + m.pierce,
     range: d.range * (1 + m.range),
-    blast: d.blast * (1 + m.blast),
+    blast: d.blast * (1 + m.blast) * explosive,
+    bulletSpeed: d.bulletSpeed * (1 + m.speed),
+    bulletSize: d.bulletSize * (1 + m.size),
     noReload: !!evo?.noReload,
   };
 }

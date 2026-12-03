@@ -155,6 +155,11 @@ const GUN_SOUND: Record<GunId, { cutoff: number; decay: number; thump: number; t
   launcher: { cutoff: 600, decay: 0.15, thump: 210, thumpTo: 70, vol: 0.5, gap: 0.1 },
   cannon: { cutoff: 500, decay: 0.55, thump: 90, thumpTo: 28, vol: 0.8, gap: 0.3 },
   mg: { cutoff: 3000, decay: 0.05, thump: 130, thumpTo: 60, vol: 0.32, gap: 0.08 },
+  k9: { cutoff: 900, decay: 0.07, thump: 150, thumpTo: 90, vol: 0.22, gap: 0.12 },
+  mortar: { cutoff: 600, decay: 0.32, thump: 120, thumpTo: 45, vol: 0.55, gap: 0.2 },
+  turret: { cutoff: 3800, decay: 0.045, thump: 160, thumpTo: 80, vol: 0.2, gap: 0.06 },
+  shield: { cutoff: 1500, decay: 0.12, thump: 130, thumpTo: 60, vol: 0.38, gap: 0.2 },
+  drone: { cutoff: 5200, decay: 0.035, thump: 0, thumpTo: 0, vol: 0.16, gap: 0.08 },
 };
 
 export class GameAudio {
@@ -343,6 +348,22 @@ export class GameAudio {
           else this.noise(t, s.decay, { vol, freq: cutoff, freqTo: cutoff * 0.3, pan });
           if (s.thump) this.tone(s.thump, t, s.decay * 0.9, { vol: vol * 0.8, glideTo: s.thumpTo, pan });
           if (e.gun === 'rifle') this.noise(t, 0.03, { vol: vol * 0.6, type: 'highpass', freq: 3500, pan });
+          // the dog barks now and then as it goes in
+          if (e.gun === 'k9' && this.gate('bark', 1.4)) {
+            this.tone(520, t, 0.07, { type: 'square', vol: 0.08, glideTo: 300, filter: 1400, pan });
+            this.tone(480, t + 0.12, 0.08, { type: 'square', vol: 0.07, glideTo: 260, filter: 1400, pan });
+          }
+          // the mortar: a hollow tube "thoonk"
+          if (e.gun === 'mortar') this.noise(t, 0.12, { vol: vol * 0.5, type: 'bandpass', freq: 350, q: 3, pan });
+          // a metal clang off the riot shield
+          if (e.gun === 'shield') this.tone(900, t, 0.12, { type: 'triangle', vol: vol * 0.25, glideTo: 700, pan });
+          break;
+        }
+        case 'deploy': {
+          if (e.ownerId !== meId) break;
+          // clank, then a rising servo whine
+          this.noise(t, 0.08, { vol: 0.2, type: 'bandpass', freq: 1800, q: 3 });
+          this.tone(300, t + 0.08, 0.3, { type: 'sawtooth', vol: 0.05, glideTo: 900, filter: 2000 });
           break;
         }
         case 'hit': {
@@ -376,6 +397,13 @@ export class GameAudio {
           break;
         }
         case 'impact': {
+          if (e.kind === 'shield') {
+            // a round smacking into the riot shield: a bright ping
+            if (!this.gate('shieldhit', 0.07)) break;
+            const { pan, near } = place(e.x, e.y);
+            this.tone(1500 + Math.random() * 300, t, 0.06, { type: 'triangle', vol: 0.09 * near, glideTo: 1100, pan });
+            break;
+          }
           if (!this.gate('impact', 0.09)) break;
           const { pan, near } = place(e.x, e.y);
           this.noise(t, 0.035, { vol: 0.05 * near, type: 'bandpass', freq: 2200, q: 2, pan });

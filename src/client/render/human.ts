@@ -142,6 +142,41 @@ const GEAR: Record<string, Gear> = {
     torso: [{ color: '#2e2a22', rects: [[1, 3, 14, 2], [3, 5, 2, 2], [6, 7, 2, 2], [9, 9, 2, 2]] }, { color: '#4b5320', rects: [[3, 6, 3, 3], [7, 8, 3, 3], [11, 10, 3, 3]] }],
     back: { color: '#4b4a30', rects: [[-4, 2, 5, 10]] },
   },
+  op_k9: {
+    // K9 handler: patched vest, a coiled leash on the hip, a ball cap
+    head: [HEADBAND, { color: '#3a3226', rects: [[-1, -1, 12, 3], [8, 1, 4, 2]], frontOnly: true }],
+    torso: [{ color: '#3e3328', rects: [[1, 2, 14, 12]] }, { color: '#c9a35a', rects: [[10, 4, 4, 3]], frontOnly: true }, { color: '#7a3a1a', rects: [[12, 13, 4, 4]] }],
+    gloves: '#2e261c',
+  },
+  op_mortar: {
+    // Mortarman: steel helmet, shell bag on the back
+    head: [{ color: '#4a5232', rects: [[-1, -2, 12, 5], [-2, 1, 14, 2]] }, HEADBAND],
+    torso: [{ color: '#3f4528', rects: [[2, 3, 12, 10]] }],
+    back: { color: '#5a5a3a', rects: [[-5, 1, 6, 13]] },
+    gloves: '#2e2e22',
+    hideHair: true,
+  },
+  op_turret: {
+    // Engineer: orange hard hat, hi-vis stripes, a tool belt
+    head: [{ color: '#e8890c', rects: [[-1, -2, 12, 4], [-2, 1, 14, 2]] }, HEADBAND],
+    torso: [{ color: '#d9d24a', rects: [[0, 6, 16, 2], [0, 11, 16, 2]] }, { color: '#4a3a22', rects: [[0, 16, 16, 3], [2, 15, 3, 4], [10, 15, 3, 4]] }],
+    gloves: '#c97a1a',
+    hideHair: true,
+  },
+  op_shield: {
+    // Shield: riot helmet with a visor, heavy armor
+    head: [{ color: '#20262e', rects: [[-1, -2, 12, 9]] }, { color: '#7a8a9a', rects: [[5, 3, 6, 4]], frontOnly: true }, HEADBAND],
+    torso: [{ color: '#1c222a', rects: [[0, 0, 16, 16], [-2, 0, 4, 7], [14, 0, 4, 7]] }],
+    gloves: '#14181d',
+    hideHair: true,
+  },
+  op_drone: {
+    // Drone pilot: headset with a mic, antenna on the back pack
+    head: [HEADBAND, { color: '#1a1a1a', rects: [[2, 1, 2, 7], [-1, 3, 3, 4]] }, { color: '#1a1a1a', rects: [[4, 7, 5, 1]], frontOnly: true }],
+    torso: [{ color: '#2c323b', rects: [[2, 3, 12, 9]] }],
+    back: { color: '#2a2e35', rects: [[-4, 2, 5, 10], [-3, -10, 1, 12]] },
+    gloves: '#1f2228',
+  },
   medic: {
     // Medic: red-cross armband and back pack
     head: [HEADBAND],
@@ -224,6 +259,11 @@ const GRIPS: Record<GunId, { rear: Vec; fore: Vec }> = {
   rifle: { rear: { x: 21, y: 6 }, fore: { x: 33, y: 3 } },
   flamer: { rear: { x: 9, y: 7 }, fore: { x: 24, y: 3 } },
   launcher: { rear: { x: 14, y: 8 }, fore: { x: 27, y: 6 } },
+  k9: { rear: { x: 2, y: 1 }, fore: { x: 5, y: 1 } },
+  mortar: { rear: { x: 6, y: 3 }, fore: { x: 20, y: 1 } },
+  turret: { rear: { x: 2, y: 1 }, fore: { x: 6, y: 1 } },
+  shield: { rear: { x: 0, y: 0 }, fore: { x: 0, y: 0 } },
+  drone: { rear: { x: 1, y: 3 }, fore: { x: 9, y: 3 } },
   cannon: { rear: { x: 10, y: 2 }, fore: { x: 20, y: 2 } },
   mg: { rear: { x: 8, y: 1 }, fore: { x: 16, y: 1 } },
 };
@@ -294,6 +334,47 @@ function gunPoint(def: GunDef, at: Vec, angle: number, p: Vec, kick: number): Ve
   const lx = p.x - kick;
   const ly = (p.y + def.yOffset) * flip;
   return { x: at.x + lx * Math.cos(angle) - ly * Math.sin(angle), y: at.y + lx * Math.sin(angle) + ly * Math.cos(angle) };
+}
+
+/** Specialists carry their kit at a fixed angle (radians, facing right) instead of aiming it. */
+const CARRY: Partial<Record<GunId, number>> = { k9: 0.9, mortar: -0.55, turret: 0.95, drone: 0.4 };
+
+/** Is the riot shield seen edge-on (aiming sideways) or face-on (aiming toward / away from us)? */
+function shieldProfile(h: Human, cx: number, top: number) {
+  const a = Math.atan2(h.aimY - top, h.aimX - cx);
+  return { side: Math.abs(Math.cos(a)) > 0.72, up: Math.sin(a) < 0 };
+}
+
+/** Bulwark's riot shield, held out toward the aim. */
+function drawRiotShield(ctx: CanvasRenderingContext2D, h: Human, cx: number, top: number, side: number, evolved: boolean, c: (hex: string, k?: number) => string) {
+  const prof = shieldProfile(h, cx, top);
+  const rim = evolved ? '#ffd54a' : '#5d6874';
+  if (prof.side) {
+    // edge-on: a tall slab in front of him
+    const x = Math.round(cx + side * 10 - 3);
+    ctx.fillStyle = c('#1c2228');
+    ctx.fillRect(x, top - 8, 7, 48);
+    ctx.fillStyle = c(rim);
+    ctx.fillRect(x + (side > 0 ? 5 : 0), top - 8, 2, 48);
+    ctx.fillStyle = c('#8fa3b5');
+    ctx.fillRect(x + 2, top - 4, 2, 10); // viewport
+    return;
+  }
+  // face-on: the whole shield across his front
+  const wd = evolved ? 32 : 26;
+  const x = Math.round(cx - wd / 2);
+  const y = top - 6;
+  ctx.fillStyle = c('#1c2228');
+  ctx.fillRect(x, y, wd, 46);
+  ctx.fillStyle = c(rim);
+  ctx.fillRect(x, y, wd, 2);
+  ctx.fillRect(x, y + 44, wd, 2);
+  ctx.fillRect(x, y, 2, 46);
+  ctx.fillRect(x + wd - 2, y, 2, 46);
+  ctx.fillStyle = c('#8fa3b5');
+  ctx.fillRect(x + 5, y + 5, wd - 10, 6); // viewport
+  ctx.fillStyle = c('#e9eef2');
+  ctx.fillRect(x + 6, y + 20, wd - 12, 3); // a white stripe
 }
 
 // --- the person ---------------------------------------------------------------------------------
@@ -442,11 +523,18 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     angle = m.angle - o.recoil * 0.12 * (Math.cos(m.angle) < 0 ? -1 : 1); // muzzle climbs a touch
     // sprinting: gun drops to a low-ready carry, muzzle down and forward
     if (h.sprinting) angle = side > 0 ? 0.95 : Math.PI - 0.95;
+    // specialists don't point their kit at the enemy: they carry it
+    const carry = CARRY[gun.id];
+    if (carry !== undefined) angle = side > 0 ? carry : Math.PI - carry;
     gunAt = { x: cx, y: top + 3 };
     const kick = o.recoil * 4;
     const g = GRIPS[gun.id];
     hands = { rear: gunPoint(def, gunAt, angle, g.rear, kick), fore: gunPoint(def, gunAt, angle, g.fore, kick) };
     gunAt = gunPoint(def, gunAt, angle, { x: 0, y: -def.yOffset }, kick);
+  }
+  if (gun?.id === 'shield') {
+    const prof = shieldProfile(h, cx, top);
+    hands = prof.side ? { rear: { x: cx + side * 6, y: top + 12 }, fore: { x: cx + side * 8, y: top + 18 } } : { rear: { x: cx - 8, y: top + 14 }, fore: { x: cx + 8, y: top + 14 } };
   } else if (h.kind === 'medic') {
     // the Medic carries a med kit in front of the chest, a hand on each side of it
     hands = { rear: { x: cx + 10 * side, y: top + 15 }, fore: { x: cx - 1 * side, y: top + 15 } };
@@ -471,7 +559,8 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     ctx.fillRect(Math.round(end.x - 2), Math.round(end.y - 2), 4, 4);
   };
   const drawGunNow = () => {
-    if (def && gunAt) drawGunAt(ctx, def, gunAt, angle, 1, gun!.evolved, w);
+    if (gun?.id === 'shield') drawRiotShield(ctx, h, cx, top, side, gun.evolved, c);
+    else if (def && gunAt) drawGunAt(ctx, def, gunAt, angle, 1, gun!.evolved, w);
     else if (h.kind === 'medic') {
       const kx = Math.round(cx + (side > 0 ? 0 : -10));
       const ky = Math.round(top + 12);

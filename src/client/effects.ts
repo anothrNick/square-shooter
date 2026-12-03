@@ -46,7 +46,9 @@ export class Effects {
     for (const e of events) {
       switch (e.type) {
         case 'shot':
-          if (e.gun !== 'flamer') this.muzzle.push({ x: e.x, y: e.y, life: 0.05 });
+          if (e.gun !== 'flamer' && e.gun !== 'k9' && e.gun !== 'shield') this.muzzle.push({ x: e.x, y: e.y, life: 0.05 });
+          if (e.gun === 'mortar') for (let i = 0; i < 5; i++) this.smoke(e.x, e.y);
+          if (e.gun === 'shield') this.rings.push({ x: e.x, y: e.y + 20, r: 34, life: 0.25, maxLife: 0.25, color: '200,215,230' });
           this.recoil.set(e.by, e.gun === 'flamer' ? 0.25 : e.gun === 'smg' ? 0.6 : 1);
           if (e.ownerId === this.localId()) this.shake = Math.max(this.shake, e.gun === 'shotgun' || e.gun === 'launcher' ? 4 : 1);
           break;
@@ -137,9 +139,12 @@ export class Effects {
           this.banner = { text: 'TANK!', sub: 'Heavy armor inbound: watch for its shells', life: 2.6 };
           this.shake = Math.max(this.shake, 6);
           break;
+        case 'deploy':
+          for (let i = 0; i < 6; i++) this.dust(e.x + (Math.random() - 0.5) * 16, e.y, [150, 140, 120]);
+          break;
         case 'impact': {
-          const c = hexToRgb(this.debris(e.kind));
-          for (let i = 0; i < 3; i++) {
+          const c = e.kind === 'shield' ? ([220, 230, 240] as [number, number, number]) : hexToRgb(this.debris(e.kind));
+          for (let i = 0; i < (e.kind === 'shield' ? 5 : 3); i++) {
             const a = Math.random() * Math.PI * 2;
             const s = 30 + Math.random() * 60;
             this.add(e.x, e.y, Math.cos(a) * s, Math.sin(a) * s - 20, 2, 0, 0.3, c);

@@ -2,13 +2,14 @@ import { updateBrain } from './ai';
 import { buildCover, type CoverSpot } from './cover';
 import { updateDirector } from './director';
 import { MISSION_FIRST, updateMissions } from './missions';
+import { activeShields, stepAllies } from './allies';
 import { operatorFor, stepSquad, syncSquad } from './squad';
 import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
-import { addXp, gunStats, medicStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
-import type { Bullet, DeathCause, GunState, Human, InputState, Pickup, PickupKind, Team, World } from './types';
+import { addXp, ADRENALINE_AT, gunStats, medicStats, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
+import type { Bullet, DeathCause, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
 export const TICK_RATE = 60;
@@ -61,6 +62,8 @@ export const PICKUP_RADIUS = 70;
 export const MAX_GEMS = 300;
 export const HEART_HEAL = 30;
 export const SHIELD_AMOUNT = 35;
+/** armor in a Scavenger shard */
+export const SCAVENGER_SHARD = 10;
 
 // --- body geometry (relative to the human's anchor = top-left of the torso) --------------------
 
@@ -112,7 +115,11 @@ export function muzzle(h: Human): Vec {
 }
 
 /** Effective stats of a gun held by `h` (player passives applied). */
-export const statsFor = (h: Human, g: GunState) => gunStats(g, h.prog?.passives);
+export const statsFor = (h: Human, g: GunState) => gunStats(g, h.prog?.passives, !!h.prog && h.hp < h.maxHp * ADRENALINE_AT);
+
+/** Fortify: standing still this long digs you in. */
+export const FORTIFY_AFTER = 0.6;
+export const fortified = (h: Human) => h.still >= FORTIFY_AFTER && passiveLevel(h, 'fortify') > 0;
 
 export const isMelee = (h: Human) => h.guns.length === 0;
 
@@ -132,6 +139,7 @@ export function createWorld(seed = Date.now() | 0, level?: Level, area = 0): Wor
     height: lvl.height,
     humans: [],
     squad: [],
+    allies: [],
     bullets: [],
     pickups: [],
     nextId: 1,
@@ -270,6 +278,10 @@ export function makeHuman(w: World, opts: SpawnOpts): Human {
     invulnerable: false,
     elite: false,
     guns: opts.guns.map((id) => newGunState(id)),
+    pinned: 0,
+    stunned: 0,
+    suppressed: 0,
+    still: 0,
     box: null,
     colors: { shirt: opts.shirt ?? '#9a9a9a', pants: opts.pants ?? '#333', skin },
     input: emptyInput(),
@@ -303,6 +315,7 @@ export function step(w: World): void {
   for (const h of w.humans) if (h.alive) stepHuman(w, h, h.input);
   stepSquad(w);
   rebuildHumanGrid(w);
+  stepAllies(w);
   separate(w);
   rebuildHumanGrid(w);
   contactDamage(w);
@@ -324,6 +337,8 @@ export function step(w: World): void {
       p.hp = Math.min(p.maxHp, p.hp + hps * DT);
       p.armor = Math.min(p.maxArmor, p.armor + med.aps * DT);
     }
+    // Fortify: dug in, your armor knits back together
+    if (fortified(p)) p.armor = Math.min(p.maxArmor, p.armor + 0.6 * passiveLevel(p, 'fortify') * DT);
     if (p.prog && (p.prog.pending > 0 || p.prog.chests > 0) && w.phase === 'playing') openLevelUp(w, p);
   }
 }
@@ -365,9 +380,12 @@ export function moveAxis(w: World, h: Human, dx: number, dy: number) {
 }
 
 function stepHuman(w: World, h: Human, inp: InputState) {
+  if (h.pinned > 0) h.pinned -= DT;
+  if (h.stunned > 0) h.stunned -= DT;
+  if (h.suppressed > 0) h.suppressed -= DT;
   // movement (normalized so diagonals aren't 41% faster); axes separately so we slide on walls
-  let mx = inp.moveX;
-  let my = inp.moveY;
+  let mx = h.pinned > 0 ? 0 : inp.moveX;
+  let my = h.pinned > 0 ? 0 : inp.moveY;
   const ml = Math.hypot(mx, my);
   if (ml > 1) {
     mx /= ml;
@@ -410,7 +428,8 @@ function stepHuman(w: World, h: Human, inp: InputState) {
     h.stamina = Math.min(STAMINA_MAX, h.stamina + STAMINA_REGEN * DT);
     if (h.winded && h.stamina >= STAMINA_RECOVER) h.winded = false;
   }
-  const speed = MOVE_SPEED * h.speed * (1 + 0.08 * passiveLevel(h, 'swiftness')) * (h.sprinting ? SPRINT_SPEED : 1);
+  const adrenaline = h.prog && h.hp < h.maxHp * ADRENALINE_AT ? 1 + 0.06 * passiveLevel(h, 'adrenaline') : 1;
+  const speed = MOVE_SPEED * h.speed * (1 + 0.08 * passiveLevel(h, 'swiftness')) * adrenaline * (h.sprinting ? SPRINT_SPEED : 1);
   if (rolling) {
     const rs = MOVE_SPEED * DODGE_SPEED * (1 + 0.08 * passiveLevel(h, 'swiftness'));
     moveAxis(w, h, h.dodgeX * rs * DT, 0);
@@ -423,6 +442,7 @@ function stepHuman(w: World, h: Human, inp: InputState) {
   h.kx *= decay;
   h.ky *= decay;
   h.moving = rolling || ml > 0.01;
+  h.still = h.moving ? 0 : h.still + DT;
   h.animTime = h.moving ? h.animTime + DT * (h.sprinting ? 1.45 : 1) : 0; // quicker steps when sprinting
   if (h.touchCooldown > 0) h.touchCooldown -= DT;
 
@@ -436,6 +456,7 @@ function stepHuman(w: World, h: Human, inp: InputState) {
   for (let i = 0; i < h.guns.length; i++) {
     const g = h.guns[i];
     const def = statsFor(h, g);
+    if (def.special) continue; // specialists fight their own way (allies.ts)
     if (g.cooldown > 0) g.cooldown -= DT;
     if (g.reloadTimer > 0) {
       g.reloadTimer -= DT;
@@ -445,7 +466,7 @@ function stepHuman(w: World, h: Human, inp: InputState) {
       }
     }
     if (inp.reload && g.reloadTimer <= 0 && g.ammo < def.clip && !def.noReload) g.reloadTimer = def.reloadTime;
-    if (inp.fire && !h.sprinting && !rolling && g.cooldown <= 0 && g.reloadTimer <= 0) {
+    if (inp.fire && !h.sprinting && !rolling && h.stunned <= 0 && g.cooldown <= 0 && g.reloadTimer <= 0) {
       if (g.ammo > 0 || def.noReload) fire(w, h, i);
       else g.reloadTimer = def.reloadTime;
     }
@@ -456,7 +477,9 @@ function fire(w: World, h: Human, gi: number) {
   const g = h.guns[gi];
   const def = statsFor(h, g);
   if (!def.noReload) g.ammo--;
-  g.cooldown += def.fireInterval;
+  // pinned down by your fire, they shoot slower (and wilder, below)
+  const pinned = h.suppressed > 0;
+  g.cooldown += def.fireInterval * (pinned ? 1.5 : 1);
   if (g.cooldown < 0) g.cooldown = 0;
   // extra guns are carried by squad operators: the shot comes from them
   const shooter = (gi > 0 && operatorFor(w, h.id, g.id)) || h;
@@ -474,6 +497,7 @@ function fire(w: World, h: Human, gi: number) {
       const width = Math.max(def.spread, 0.09 * (n - 1));
       a = base - width / 2 + (width * k) / (n - 1) + (nextRandom(w.rng) - 0.5) * def.spread * 0.3;
     } else a = base + (nextRandom(w.rng) - 0.5) * def.spread;
+    if (pinned) a += (nextRandom(w.rng) - 0.5) * 0.35;
     // enemy shots are slow enough to see and sidestep
     const speed = def.bulletSpeed * (n > 1 && !def.fan ? 0.85 + nextRandom(w.rng) * 0.3 : 1) * (enemy ? ENEMY_BULLET_SPEED : 1);
     const b: Bullet = {
@@ -497,6 +521,7 @@ function fire(w: World, h: Human, gi: number) {
       passed: [],
       blast: def.blast,
       knockback: def.knockback,
+      pen: enemy ? 0 : 0.15 * passiveLevel(h, 'penetration'),
     };
     w.bullets.push(b);
   }
@@ -631,12 +656,22 @@ export function hasLineOfSight(w: World, h: Human, target: Human): boolean {
 
 function stepBullets(w: World) {
   const survivors: Bullet[] = [];
+  const shields = activeShields(w);
   for (const b of w.bullets) {
     const nx = b.x + b.vx * DT;
     const ny = b.y + b.vy * DT;
-    // low cover stops most shots from afar; some sail over it (grenades always do)
-    let wall = shotBlocker(w, b.ox, b.oy, b.x, b.y, nx, ny, { skipLow: b.blast > 0, ignore: b.passed });
-    while (wall && OBSTACLE_PROPS[wall.o.kind].low && nextRandom(w.rng) < LOW_COVER_PASS) {
+    // mortar shells arc over everything and burst where they come down
+    if (b.lob) {
+      b.x = nx;
+      b.y = ny;
+      b.range -= Math.hypot(b.vx, b.vy) * DT;
+      if (b.range > 0) survivors.push(b);
+      else explode(w, b.x, b.y, b);
+      continue;
+    }
+    // low cover stops most shots from afar; some sail over it (grenades always do; drone rounds come from above)
+    let wall = b.noWalls ? null : shotBlocker(w, b.ox, b.oy, b.x, b.y, nx, ny, { skipLow: b.blast > 0, ignore: b.passed });
+    while (wall && OBSTACLE_PROPS[wall.o.kind].low && nextRandom(w.rng) < LOW_COVER_PASS + (b.pen ?? 0)) {
       b.passed.push(wall.o.id);
       wall = shotBlocker(w, b.ox, b.oy, b.x, b.y, nx, ny, { ignore: b.passed });
     }
@@ -650,6 +685,35 @@ function stepBullets(w: World) {
       if (t >= 0 && t < wallT) hits.push({ h, t });
     }
     hits.sort((a, c) => a.t - c.t);
+
+    // a riot shield in the way stops enemy rounds (Siege Wall sends them back)
+    if (b.team === 'enemy' && shields.length) {
+      const firstT = Math.min(wallT, hits[0]?.t ?? 2);
+      let block: { op: Operator; t: number; reflect: boolean } | null = null;
+      for (const sh of shields) {
+        const t = segmentRectHit(b.x, b.y, nx, ny, sh.rect);
+        if (t >= 0 && t < firstT && (!block || t < block.t)) block = { op: sh.op, t, reflect: sh.reflect };
+      }
+      if (block) {
+        const hx = b.x + (nx - b.x) * block.t;
+        const hy = b.y + (ny - b.y) * block.t;
+        w.events.push({ type: 'impact', x: hx, y: hy - BULLET_Z, kind: 'shield' });
+        if (block.reflect) {
+          b.team = 'player';
+          b.ownerId = block.op.ownerId;
+          b.vx = -b.vx;
+          b.vy = -b.vy;
+          b.x = b.ox = hx - b.vx * DT * 0.5;
+          b.y = b.oy = hy - b.vy * DT * 0.5;
+          b.hits = [];
+          b.passed = [];
+          b.range = b.maxRange;
+          b.color = '#9be7ff';
+          survivors.push(b);
+        }
+        continue;
+      }
+    }
 
     let stopped = false;
     for (const { h, t } of hits) {
@@ -690,7 +754,7 @@ function stepBullets(w: World) {
 }
 
 /** Area damage around a ground point (grenades): hurts enemies and breaks destructible cover. */
-function explode(w: World, x: number, y: number, b: Bullet) {
+export function explode(w: World, x: number, y: number, b: Pick<Bullet, 'blast' | 'damage' | 'team' | 'ownerId' | 'knockback'>) {
   const r = b.blast;
   const area = { x: x - r, y: y - r - 30, w: r * 2, h: r * 2 + 30 };
   for (const h of w.humanGrid.query(area)) {
@@ -720,6 +784,10 @@ export function damageObstacle(w: World, o: Obstacle, amount: number) {
   rebuildCoverGrid(w);
   w.flowTimer = 0;
   w.events.push({ type: 'destroy', x: o.x, y: o.y, w: o.w, h: o.h, kind: o.kind });
+  // Demolitions: cover that breaks goes up with a bang, hurting whoever hid behind it
+  const p0 = players(w)[0];
+  const demo = p0 ? passiveLevel(p0, 'demolitions') : 0;
+  if (demo > 0) explode(w, o.x + o.w / 2, o.y + o.h / 2, { blast: 46 + 4 * demo, damage: 10 * demo, team: 'player', ownerId: p0!.id, knockback: 160 });
   // breaking cover sometimes turns up supplies
   const roll = nextRandom(w.rng);
   const luck = 1 + 0.2 * luckOfPlayers(w);
@@ -741,6 +809,14 @@ export function damage(w: World, h: Human, amount: number, ownerId: number, x: n
   if (h.invulnerable) {
     w.events.push({ type: 'hit', targetId: h.id, ownerId, x, y, damage: 0 });
     return;
+  }
+  // Fortify: dug in, you shrug off part of every hit
+  if (fortified(h)) amount *= 1 - 0.06 * passiveLevel(h, 'fortify');
+  // Suppression: your hits pin enemies down
+  if (h.team === 'enemy') {
+    const by = w.humans.find((p) => p.id === ownerId && p.team === 'player');
+    const sup = by ? passiveLevel(by, 'suppression') : 0;
+    if (sup > 0) h.suppressed = Math.max(h.suppressed, 0.4 * sup);
   }
   const soaked = trueDamage ? 0 : Math.min(h.armor, amount * ARMOR_ABSORB);
   h.armor -= soaked;
@@ -765,6 +841,9 @@ export function damage(w: World, h: Human, amount: number, ownerId: number, x: n
 
 function dropLoot(w: World, h: Human) {
   const f = foot(h);
+  // Scavenger: kills sometimes leave an armor shard
+  const scav = Math.max(0, ...players(w).map((p) => passiveLevel(p, 'scavenger')));
+  if (scav > 0 && nextRandom(w.rng) < 0.04 * scav) spawnPickup(w, 'shield', f.x - 10, f.y - 2, SCAVENGER_SHARD);
   if (h.xpValue > 0) dropGem(w, f.x, f.y - 4, h.xpValue);
   if (h.elite) {
     spawnPickup(w, 'chest', f.x + 14, f.y, 1);

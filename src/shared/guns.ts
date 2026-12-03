@@ -1,8 +1,25 @@
 import type { Rect } from './math';
 import type { PassiveId } from './progression';
 
-/** The last two are mounted on tanks only: never offered to the player. */
-export type GunId = 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'flamer' | 'launcher' | 'cannon' | 'mg';
+/**
+ * Every operator's kit is a "gun" (so levels, cards and evolutions work the same for all of them).
+ * The specialists (k9 … drone) don't shoot like guns: `special` says how they fight (see allies.ts).
+ * The last two are mounted on tanks only: never offered to the player.
+ */
+export type GunId = 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'flamer' | 'launcher' | 'k9' | 'mortar' | 'turret' | 'shield' | 'drone' | 'cannon' | 'mg';
+
+/**
+ * How a specialist fights, and what its stats mean:
+ * - k9: a dog that runs down and bites enemies. damage = per bite, fireInterval = between bites,
+ *   pellets = dogs, bulletSpeed = run speed, range = how far from you it hunts
+ * - mortar: shells lobbed over everything onto the thickest crowd. pellets = shells per volley
+ * - turret: deploys sentry guns. clip = seconds a turret lasts, reloadTime = before the next one,
+ *   pellets = turrets at once, the rest = the turret's gun
+ * - shield: walks in front of you blocking bullets, shoves enemies. bulletSize = shield half-width,
+ *   range = shove reach, fireInterval = between shoves
+ * - drone: flies over cover and shoots down at enemies. range = how far from you it hunts
+ */
+export type Special = 'k9' | 'mortar' | 'turret' | 'shield' | 'drone';
 
 export interface GunDef {
   id: GunId;
@@ -39,6 +56,7 @@ export interface GunDef {
   color: string;
   rects: Rect[];
   arms: Rect[];
+  special?: Special;
 }
 
 // Pistol/shotgun sprites are the original hand-drawn "left" shapes, converted so the barrel
@@ -191,6 +209,132 @@ export const GUNS: Record<GunId, GunDef> = {
     rects: [r(0, -1, 34, 7), r(34, -2, 8, 9), r(12, 6, 4, 6), r(22, 6, 3, 5)],
     arms: [r(0, 3, 14, 3), r(14, 2, 14, 3)],
   },
+  // --- specialists (see Special) ---
+  k9: {
+    id: 'k9',
+    name: 'K9',
+    desc: 'His dog runs down enemies and pins them in place with its bite.',
+    clip: 1,
+    reloadTime: 1,
+    fireInterval: 0.55,
+    pellets: 1,
+    spread: 0,
+    fan: true,
+    bulletSpeed: 290,
+    range: 420,
+    damage: 18,
+    bulletSize: 0,
+    bulletColor: '#ffffff',
+    pierce: 0,
+    blast: 0,
+    knockback: 40,
+    length: 14,
+    yOffset: 1,
+    color: '#5a3a1a',
+    rects: [r(0, 0, 12, 3), r(10, -1, 4, 5)],
+    arms: [],
+    special: 'k9',
+  },
+  mortar: {
+    id: 'mortar',
+    name: 'Mortar',
+    desc: 'Lobs shells over any cover onto the thickest crowd of enemies.',
+    clip: 1,
+    reloadTime: 1,
+    fireInterval: 3.2,
+    pellets: 2,
+    spread: 0,
+    fan: true,
+    bulletSpeed: 0,
+    range: 640,
+    damage: 45,
+    bulletSize: 6,
+    bulletColor: '#3a3a2a',
+    pierce: 0,
+    blast: 60,
+    knockback: 220,
+    length: 32,
+    yOffset: 2,
+    color: '#4a5232',
+    rects: [r(0, -2, 30, 7), r(28, -3, 4, 9), r(10, 5, 2, 8), r(18, 5, 2, 8)],
+    arms: [],
+    special: 'mortar',
+  },
+  turret: {
+    id: 'turret',
+    name: 'Sentry Turret',
+    desc: 'Deploys an auto-turret where he stands and patches up nearby cover.',
+    clip: 14,
+    reloadTime: 4,
+    fireInterval: 0.32,
+    pellets: 1,
+    spread: 0.06,
+    fan: true,
+    bulletSpeed: 950,
+    range: 420,
+    damage: 14,
+    bulletSize: 3,
+    bulletColor: '#cfe8ff',
+    pierce: 0,
+    blast: 0,
+    knockback: 60,
+    length: 22,
+    yOffset: 1,
+    color: '#8a9099',
+    rects: [r(0, 0, 18, 3), r(16, -3, 6, 9), r(18, -1, 4, 5)],
+    arms: [],
+    special: 'turret',
+  },
+  shield: {
+    id: 'shield',
+    name: 'Riot Shield',
+    desc: 'Walks in front of you, blocking bullets, and shoves back anyone who gets close.',
+    clip: 1,
+    reloadTime: 1,
+    fireInterval: 0.9,
+    pellets: 1,
+    spread: 0,
+    fan: true,
+    bulletSpeed: 0,
+    range: 30,
+    damage: 24,
+    bulletSize: 16,
+    bulletColor: '#ffffff',
+    pierce: 0,
+    blast: 0,
+    knockback: 340,
+    length: 10,
+    yOffset: 0,
+    color: '#2a2f36',
+    rects: [],
+    arms: [],
+    special: 'shield',
+  },
+  drone: {
+    id: 'drone',
+    name: 'Drone',
+    desc: 'His drone flies over cover and shoots down at enemies hiding behind it.',
+    clip: 1,
+    reloadTime: 1,
+    fireInterval: 0.4,
+    pellets: 1,
+    spread: 0.08,
+    fan: true,
+    bulletSpeed: 700,
+    range: 500,
+    damage: 12,
+    bulletSize: 3,
+    bulletColor: '#b2f2bb',
+    pierce: 0,
+    blast: 0,
+    knockback: 50,
+    length: 12,
+    yOffset: 2,
+    color: '#2a2a2a',
+    rects: [r(0, 0, 10, 6), r(2, -4, 1, 4), r(7, -4, 1, 4), r(3, 1, 4, 3)],
+    arms: [],
+    special: 'drone',
+  },
   // --- tank weapons (enemy-only) ---
   cannon: {
     id: 'cannon',
@@ -243,7 +387,7 @@ export const GUNS: Record<GunId, GunDef> = {
 };
 
 /** Guns the player can unlock (the tank's weapons aren't among them). */
-export const GUN_ORDER: GunId[] = ['pistol', 'smg', 'shotgun', 'rifle', 'flamer', 'launcher'];
+export const GUN_ORDER: GunId[] = ['pistol', 'smg', 'shotgun', 'rifle', 'flamer', 'launcher', 'k9', 'mortar', 'turret', 'shield', 'drone'];
 
 // --- leveling ------------------------------------------------------------------------------------
 
@@ -256,6 +400,12 @@ export interface GunMod {
   clip?: number;
   range?: number;
   blast?: number;
+  /** faster projectiles / a faster dog */
+  speed?: number;
+  /** shorter reload / redeploy, as a fraction */
+  reload?: number;
+  /** bigger: the shield's width */
+  size?: number;
 }
 
 export const MAX_GUN_LEVEL = 8;
@@ -318,6 +468,51 @@ export const GUN_LEVELS: Record<GunId, { desc: string; mod: GunMod }[]> = {
     L('+30% damage', { dmg: 0.3 }),
     L('+1 grenade', { pellets: 1 }),
   ],
+  k9: [
+    L('+25% bite damage', { dmg: 0.25 }),
+    L('The dog runs 20% faster', { speed: 0.2 }),
+    L('+20% bite rate', { rate: 0.2 }),
+    L('Hunts 30% further from you', { range: 0.3 }),
+    L('+30% bite damage', { dmg: 0.3 }),
+    L('+20% bite rate', { rate: 0.2 }),
+    L('+40% bite damage', { dmg: 0.4 }),
+  ],
+  mortar: [
+    L('+1 shell per volley', { pellets: 1 }),
+    L('+25% damage', { dmg: 0.25 }),
+    L('+25% blast radius', { blast: 0.25 }),
+    L('+20% fire rate', { rate: 0.2 }),
+    L('+1 shell per volley', { pellets: 1 }),
+    L('+30% damage', { dmg: 0.3 }),
+    L('+25% blast radius, +20% range', { blast: 0.25, range: 0.2 }),
+  ],
+  turret: [
+    L('+25% turret damage', { dmg: 0.25 }),
+    L('Turrets last 40% longer', { clip: 0.4 }),
+    L('+20% turret fire rate', { rate: 0.2 }),
+    L('+25% turret range', { range: 0.25 }),
+    L('+30% turret damage', { dmg: 0.3 }),
+    L('Redeploys 35% sooner', { reload: 0.35 }),
+    L('Turret rounds pierce +1 enemy', { pierce: 1 }),
+  ],
+  shield: [
+    L('+30% shove damage', { dmg: 0.3 }),
+    L('+20% shove rate', { rate: 0.2 }),
+    L('Shoves reach 30% further', { range: 0.3 }),
+    L('30% wider shield', { size: 0.3 }),
+    L('+40% shove damage', { dmg: 0.4 }),
+    L('+20% shove rate', { rate: 0.2 }),
+    L('30% wider shield', { size: 0.3 }),
+  ],
+  drone: [
+    L('+25% damage', { dmg: 0.25 }),
+    L('+20% fire rate', { rate: 0.2 }),
+    L('Hunts 30% further from you', { range: 0.3 }),
+    L('+1 round per shot', { pellets: 1 }),
+    L('+30% damage', { dmg: 0.3 }),
+    L('+20% fire rate', { rate: 0.2 }),
+    L('+40% damage', { dmg: 0.4 }),
+  ],
   cannon: [],
   mg: [],
 };
@@ -341,6 +536,11 @@ export const EVOLUTIONS: Record<GunId, Evolution> = {
   rifle: { name: 'Railgun', passive: 'luck', desc: 'Pierces everything, double damage', mod: { pierce: 99, dmg: 1 }, bulletColor: '#5ff2ff' },
   flamer: { name: "Dragon's Breath", passive: 'plating', desc: '+60% damage, +40% range, +1 flame, burns through everything', mod: { dmg: 0.6, range: 0.4, pellets: 1, pierce: 99 }, bulletColor: '#b26bff' },
   launcher: { name: 'Cluster Bomb', passive: 'magnet', desc: '+60% blast radius, +1 grenade, +50% damage', mod: { blast: 0.6, pellets: 1, dmg: 0.5 }, bulletColor: '#ff5a3c' },
+  k9: { name: 'Pack Hunt', passive: 'swiftness', desc: 'A second dog, +40% bite damage, dogs run 25% faster, and bites stun (no shooting back)', mod: { pellets: 1, dmg: 0.4, speed: 0.25 }, bulletColor: '#ffffff' },
+  mortar: { name: 'Creeping Barrage', passive: 'demolitions', desc: 'Each volley becomes a line of shells walking through the enemy, +30% damage', mod: { pellets: 3, dmg: 0.3 }, bulletColor: '#5a2a1a' },
+  turret: { name: 'Twin Sentries', passive: 'fortify', desc: 'Two turrets at once, +30% fire rate, turrets last 50% longer', mod: { pellets: 1, rate: 0.3, clip: 0.5 }, bulletColor: '#9be7ff' },
+  shield: { name: 'Siege Wall', passive: 'suppression', desc: '50% wider shield that reflects blocked shots back at the shooter, +50% shove damage', mod: { size: 0.5, dmg: 0.5 }, bulletColor: '#ffffff' },
+  drone: { name: 'Hunter-Killer', passive: 'growth', desc: 'The drone fires mini-missiles that burst on impact, +40% damage', mod: { dmg: 0.4 }, bulletColor: '#ff922b' },
   // tank weapons never evolve (never offered); entries only keep the table complete
   cannon: { name: 'Tank cannon', passive: 'might', desc: '', mod: {}, bulletColor: '#2a2a2a' },
   mg: { name: 'Tank machine gun', passive: 'might', desc: '', mod: {}, bulletColor: '#ffffff' },

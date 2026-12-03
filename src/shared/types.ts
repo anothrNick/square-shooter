@@ -188,6 +188,14 @@ export interface Human {
   dodgeY: number;
   dodgeCooldown: number;
   guns: GunState[];
+  /** held in a dog's jaws: can't move (seconds left) */
+  pinned: number;
+  /** stunned (Pack Hunt bites): can't shoot (seconds left) */
+  stunned: number;
+  /** pinned down by fire (Suppression): shoots slower and wilder (seconds left) */
+  suppressed: number;
+  /** seconds standing still (Fortify digs you in) */
+  still: number;
   /** a bigger body than a person (tanks): footprint for movement, and ground area bullets hit */
   box: { fw: number; fh: number; hw: number; hh: number } | null;
   colors: { shirt: string; pants: string; skin: string };
@@ -214,6 +222,37 @@ export interface Operator extends Human {
   supportEvolved: boolean;
 }
 
+/**
+ * Something a specialist puts on the field: Rex's dogs, Wrench's turrets, Ghost's drone. Not a
+ * Human: enemies ignore them and bullets pass by. Positions are on the ground (feet / base).
+ */
+export interface Ally {
+  id: number;
+  kind: 'dog' | 'turret' | 'drone';
+  /** the player whose squad it belongs to */
+  ownerId: number;
+  x: number;
+  y: number;
+  /** height off the ground (the drone flies) */
+  z: number;
+  /** enemy it's after (0 = none) */
+  targetId: number;
+  /** seconds until it can bite / shoot again */
+  cooldown: number;
+  /** turrets: seconds left before it packs up */
+  life: number;
+  /** which way it faces / aims, radians */
+  angle: number;
+  moving: boolean;
+  animTime: number;
+  /** dog: biting right now (renderer) */
+  biting: boolean;
+  /** per-ally randomness */
+  seed: number;
+  /** dog number (0, 1) so two dogs pick different targets and spots */
+  index: number;
+}
+
 /** Bullet positions are on the ground plane (see BULLET_Z). */
 export interface Bullet {
   id: number;
@@ -237,6 +276,12 @@ export interface Bullet {
   pierce: number;
   /** ids already hit (a piercing round hits each enemy once) */
   hits: number[];
+  /** mortar shell: arcs over everything and bursts where it lands (range runs out) */
+  lob?: boolean;
+  /** fired from above (drone): flies over cover, still hits people */
+  noWalls?: boolean;
+  /** Penetration: extra chance to pass low cover */
+  pen?: number;
   /** low cover it already sailed over */
   passed: number[];
   blast: number;
@@ -260,6 +305,7 @@ export interface Pickup {
 export type DeathCause = 'shot' | 'blast' | 'fire' | 'melee';
 
 export type GameEvent =
+  | { type: 'deploy'; ownerId: number; kind: 'turret'; x: number; y: number }
   | { type: 'shot'; ownerId: number; /** who actually pulled the trigger (an operator, or the owner) */ by: number; x: number; y: number; gun: GunId }
   | { type: 'hit'; targetId: number; ownerId: number; x: number; y: number; damage: number }
   | {
@@ -280,7 +326,7 @@ export type GameEvent =
       knockX: number;
       knockY: number;
     }
-  | { type: 'impact'; x: number; y: number; kind: ObstacleKind }
+  | { type: 'impact'; x: number; y: number; kind: ObstacleKind | 'shield' }
   | { type: 'destroy'; x: number; y: number; w: number; h: number; kind: ObstacleKind }
   | { type: 'explosion'; x: number; y: number; r: number }
   | { type: 'pickup'; id: number; kind: PickupKind; x: number; y: number; value: number }
@@ -343,6 +389,8 @@ export interface World {
   humans: Human[];
   /** the player's squad members */
   squad: Operator[];
+  /** dogs, turrets and drones the specialists field */
+  allies: Ally[];
   bullets: Bullet[];
   pickups: Pickup[];
   nextId: number;

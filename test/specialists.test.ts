@@ -1,0 +1,236 @@
+import { describe, expect, it } from 'vitest';
+import { ENEMIES, spawnEnemy } from '../src/shared/director';
+import { MAX_GUN_LEVEL, type GunId } from '../src/shared/guns';
+import { emptyLevel, OBSTACLE_PROPS, type Level } from '../src/shared/level';
+import { applyChoice, gunStats, type PassiveId } from '../src/shared/progression';
+import { squadOf } from '../src/shared/squad';
+import { emptyInput, type Human } from '../src/shared/types';
+import { createWorld, damage, foot, pivot, placeAtFoot, spawnHuman, step } from '../src/shared/world';
+
+function arena(level: Level = emptyLevel(2000, 1400)) {
+  const w = createWorld(21, level);
+  w.spawning = false;
+  const p = spawnHuman(w, { team: 'player', name: 'P', x: 0, y: 0, guns: ['pistol'] });
+  placeAtFoot(p, { x: 700, y: 700 });
+  p.hp = p.maxHp = 1e9;
+  p.input = { ...emptyInput(), aimX: 1200, aimY: 650 };
+  return { w, p };
+}
+
+const recruit = (p: Human, gun: GunId) => applyChoice(p, { kind: 'newGun', gun, name: '', desc: '', level: 1, maxLevel: 8 });
+const passive = (p: Human, id: PassiveId, times = 1) => {
+  for (let i = 0; i < times; i++) applyChoice(p, { kind: 'newPassive', passive: id, name: '', desc: '', level: 1, maxLevel: 5 });
+};
+/** a target dummy: stands still (no brain), lots of health */
+function dummy(w: ReturnType<typeof createWorld>, at: { x: number; y: number }, hp = 5000) {
+  const e = spawnEnemy(w, ENEMIES[0], at, 1);
+  e.brain = undefined;
+  e.input = emptyInput();
+  e.hp = e.maxHp = hp;
+  return e;
+}
+const run = (w: ReturnType<typeof createWorld>, seconds: number, each?: () => void) => {
+  for (let i = 0; i < Math.round(seconds * 60); i++) {
+    each?.();
+    step(w);
+  }
+};
+const wallBetween = (lvl: Level, x: number) => lvl.obstacles.push({ id: 900, kind: 'wall', x, y: 500, w: 12, h: 400, hp: 0, maxHp: OBSTACLE_PROPS.wall.hp });
+
+describe('specialists', () => {
+  it('Rex: his dog runs down an enemy, pins it in place and bites it', () => {
+    const { w, p } = arena();
+    recruit(p, 'k9');
+    const e = dummy(w, { x: 950, y: 720 });
+    let pinned = false;
+    run(w, 4, () => (pinned ||= e.pinned > 0));
+    expect(w.allies.filter((a) => a.kind === 'dog').length).toBe(1);
+    expect(pinned).toBe(true);
+    expect(e.hp).toBeLessThan(e.maxHp);
+    expect(e.stunned).toBeLessThanOrEqual(0); // only Pack Hunt stuns
+  });
+
+  it('Pack Hunt: two dogs, and their bites stun', () => {
+    const { w, p } = arena();
+    recruit(p, 'k9');
+    p.guns[1].level = MAX_GUN_LEVEL;
+    p.guns[1].evolved = true;
+    const a = dummy(w, { x: 950, y: 700 });
+    const b = dummy(w, { x: 500, y: 760 });
+    let stunned = false;
+    run(w, 4, () => (stunned ||= a.stunned > 0 || b.stunned > 0));
+    expect(w.allies.filter((x) => x.kind === 'dog').length).toBe(2);
+    expect(stunned).toBe(true);
+    // each dog took one
+    expect(a.hp).toBeLessThan(a.maxHp);
+    expect(b.hp).toBeLessThan(b.maxHp);
+  });
+
+  it('Thump: mortar shells sail over a wall and land on the enemies behind it', () => {
+    const lvl = emptyLevel(2000, 1400);
+    wallBetween(lvl, 860);
+    const { w, p } = arena(lvl);
+    recruit(p, 'mortar');
+    const es = [dummy(w, { x: 1000, y: 700 }), dummy(w, { x: 1030, y: 720 })];
+    let lobbed = false;
+    run(w, 6, () => (lobbed ||= w.bullets.some((b) => b.gun === 'mortar' && b.lob)));
+    expect(lobbed).toBe(true);
+    expect(es.some((e) => e.hp < e.maxHp)).toBe(true);
+  });
+
+  it('Wrench: deploys a turret when a fight is on; it shoots, then packs up and he redeploys', () => {
+    const { w, p } = arena();
+    recruit(p, 'turret');
+    run(w, 1);
+    expect(w.allies.some((a) => a.kind === 'turret')).toBe(false); // nothing to shoot at yet
+    const e = dummy(w, { x: 950, y: 700 });
+    run(w, 2);
+    const t = w.allies.find((a) => a.kind === 'turret');
+    expect(t).toBeDefined();
+    expect(e.hp).toBeLessThan(e.maxHp);
+    const life = gunStats(p.guns[1], p.prog!.passives).clip;
+    run(w, life + 0.5);
+    expect(w.allies.includes(t!)).toBe(false); // that one packed up…
+    run(w, gunStats(p.guns[1], p.prog!.passives).reloadTime + 1.5);
+    expect(w.allies.some((a) => a.kind === 'turret')).toBe(true); // …and a new one went down
+  });
+
+  it('Wrench patches up shot-up cover near him', () => {
+    const { w, p } = arena();
+    recruit(p, 'turret');
+    run(w, 0.5);
+    const op = squadOf(w, p.id)[0];
+    const f = foot(op);
+    const crate = { id: 950, kind: 'crate' as const, x: f.x + 20, y: f.y - 10, w: 26, h: 26, hp: 20, maxHp: OBSTACLE_PROPS.crate.hp };
+    w.level.obstacles.push(crate);
+    w.obsGrid.insert(crate, crate);
+    run(w, 3);
+    expect(crate.hp).toBeGreaterThan(20);
+  });
+
+  it('Bulwark: stands between you and your aim and stops the bullets coming at you', () => {
+    const { w, p } = arena();
+    p.hp = p.maxHp = 1000;
+    p.armor = p.maxArmor = 0;
+    recruit(p, 'shield');
+    run(w, 1.5); // he takes up his post in front of you
+    const op = squadOf(w, p.id)[0];
+    expect(foot(op).x).toBeGreaterThan(foot(p).x + 20);
+    const e = spawnHuman(w, { team: 'enemy', name: 'E', x: 0, y: 0, guns: ['rifle'] });
+    placeAtFoot(e, { x: 1100, y: 690 });
+    let blocked = 0;
+    run(w, 3, () => {
+      const t = pivot(p);
+      e.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
+      blocked += w.events.filter((ev) => ev.type === 'impact' && ev.kind === 'shield').length;
+    });
+    expect(blocked).toBeGreaterThan(0);
+    expect(p.hp).toBe(1000);
+  });
+
+  it('Bulwark shoves back enemies who get close; Siege Wall sends their shots back at them', () => {
+    const { w, p } = arena();
+    recruit(p, 'shield');
+    run(w, 1.5);
+    const op = squadOf(w, p.id)[0];
+    const close = dummy(w, { x: foot(op).x + 20, y: foot(op).y });
+    run(w, 1);
+    expect(close.hp).toBeLessThan(close.maxHp);
+
+    p.guns[1].level = MAX_GUN_LEVEL;
+    p.guns[1].evolved = true;
+    const e = spawnHuman(w, { team: 'enemy', name: 'E', x: 0, y: 0, guns: ['rifle'] });
+    placeAtFoot(e, { x: 1150, y: 690 });
+    e.hp = e.maxHp = 5000;
+    run(w, 3, () => {
+      const t = pivot(p);
+      e.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
+    });
+    expect(e.hp).toBeLessThan(e.maxHp); // hit by his own reflected rounds
+  });
+
+  it('Ghost: his drone hits enemies hiding behind a wall your guns cannot reach', () => {
+    const lvl = emptyLevel(2000, 1400);
+    wallBetween(lvl, 860);
+    const { w, p } = arena(lvl);
+    recruit(p, 'drone');
+    const e = dummy(w, { x: 900, y: 700 });
+    run(w, 4);
+    expect(w.allies.some((a) => a.kind === 'drone')).toBe(true);
+    expect(e.hp).toBeLessThan(e.maxHp);
+  });
+});
+
+describe('new passives', () => {
+  it('Suppression: your hits pin enemies down', () => {
+    const { w, p } = arena();
+    passive(p, 'suppression', 2);
+    const e = dummy(w, { x: 900, y: 700 });
+    damage(w, e, 1, p.id, e.x, e.y);
+    expect(e.suppressed).toBeCloseTo(0.8, 5);
+  });
+
+  it('Fortify: standing still you take less damage and your armor comes back', () => {
+    const { w, p } = arena();
+    p.hp = p.maxHp = 1000;
+    passive(p, 'fortify', 5);
+    p.armor = 0;
+    run(w, 2);
+    expect(p.armor).toBeGreaterThan(0);
+    p.armor = 0;
+    damage(w, p, 100, 0, p.x, p.y);
+    expect(p.hp).toBeCloseTo(1000 - 70, 5);
+    // moving: no protection
+    p.input = { ...emptyInput(), moveX: 1 };
+    step(w);
+    p.armor = 0;
+    damage(w, p, 100, 0, p.x, p.y);
+    expect(p.hp).toBeCloseTo(1000 - 170, 5);
+  });
+
+  it('Adrenaline: faster guns and feet when you are hurt badly', () => {
+    const { p } = arena();
+    passive(p, 'adrenaline', 5);
+    const healthy = gunStats(p.guns[0], p.prog!.passives, false).fireInterval;
+    const hurt = gunStats(p.guns[0], p.prog!.passives, true).fireInterval;
+    expect(hurt).toBeLessThan(healthy);
+  });
+
+  it('Scavenger: kills sometimes drop armor shards', () => {
+    const { w, p } = arena();
+    passive(p, 'scavenger', 5);
+    let shards = 0;
+    for (let i = 0; i < 60; i++) {
+      const e = dummy(w, { x: 900 + (i % 10) * 20, y: 600 + Math.floor(i / 10) * 20 }, 1);
+      const before = w.pickups.length;
+      damage(w, e, 10, p.id, e.x, e.y);
+      shards += w.pickups.slice(before).filter((k) => k.kind === 'shield').length;
+    }
+    expect(shards).toBeGreaterThan(0);
+  });
+
+  it('Demolitions: bigger blasts, and cover you break goes off', () => {
+    const { w, p } = arena();
+    recruit(p, 'mortar');
+    const before = gunStats(p.guns[1], p.prog!.passives).blast;
+    passive(p, 'demolitions', 3);
+    expect(gunStats(p.guns[1], p.prog!.passives).blast).toBeGreaterThan(before);
+    const crate = { id: 960, kind: 'crate' as const, x: 1000, y: 690, w: 26, h: 26, hp: 1, maxHp: 80 };
+    w.level.obstacles.push(crate);
+    const e = dummy(w, { x: 1013, y: 740 });
+    w.events = [];
+    // break it with a shot
+    p.input = { ...emptyInput(), aimX: 1013, aimY: 703 - 36, fire: true };
+    run(w, 1.5);
+    expect(e.hp).toBeLessThan(e.maxHp);
+  });
+
+  it('Penetration: your rounds get an extra chance through low cover', () => {
+    const { w, p } = arena();
+    passive(p, 'penetration', 3);
+    p.input = { ...emptyInput(), aimX: 1200, aimY: 650, fire: true };
+    run(w, 0.5);
+    const b = w.bullets.find((x) => x.team === 'player');
+    expect(b?.pen).toBeCloseTo(0.45, 5);
+  });
+});
