@@ -38,6 +38,8 @@ export interface OverlayActions {
   banish(i: number): void;
   resume(): void;
   toTitle(): void;
+  /** co-op host: end the run for everyone (instead of handing it over and leaving) */
+  endRun(): void;
   audio(): { music: boolean; sfx: boolean };
   settings(): { aim: 'manual' | 'auto'; fullscreen: 'on' | 'off' | 'unsupported'; touch: boolean; standalone: boolean };
   toggleAim(): void;
@@ -350,6 +352,8 @@ export class Overlay {
         return a.resume();
       case 'title':
         return a.toTitle();
+      case 'endrun':
+        return a.endRun();
       case 'music':
         a.toggleMusic();
         this.key = '';
@@ -580,11 +584,19 @@ export class Overlay {
         : c.role === 'guest'
           ? '<p class="tag">Online: the game keeps going while you&rsquo;re here.</p>'
           : '';
+    // a host with friends playing can leave the run to them, or end it for everyone
+    const successor = c.role === 'host' ? (c.players.find((p) => !p.host)?.name ?? '') : '';
+    const hosting = !!successor;
     this.root.innerHTML = `<div class="panel small">
       <h1>Paused</h1>${room}${this.stats(world)}${buildHtml(me)}${reportHtml(world, me)}
-      <div class="actions">
+      <div class="actions${hosting ? ' three' : ''}">
         <button class="btn primary" data-act="resume">Resume <kbd>Esc</kbd></button>
-        <button class="btn" data-act="title">Quit to title</button>
+        ${
+          hosting
+            ? `<button class="btn" data-act="title" title="The game carries on without you: ${esc(successor)} becomes the host">Leave · ${esc(successor)} hosts</button>
+               <button class="btn" data-act="endrun" title="Everyone goes back to the lobby">End run for all</button>`
+            : `<button class="btn" data-act="title">${c.role === 'guest' ? 'Leave room' : 'Quit to title'}</button>`
+        }
       </div>
       <h3 class="section">Settings</h3>
       ${this.settingsGrid()}

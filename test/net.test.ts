@@ -127,3 +127,46 @@ describe('co-op netcode', () => {
     expect(snapshot.byteLength).toBeLessThan(16000);
   });
 });
+
+describe('host hand-off', () => {
+  it('a saved world restores and plays on: same people, same cover, same clock and dice', async () => {
+    const { saveWorld, loadWorld } = await import('../src/shared/save');
+    const { w, host, guest } = game();
+    host.input = { ...emptyInput(), fire: true, aimX: foot(host).x + 300, aimY: foot(host).y };
+    w.runTime = 200;
+    for (let t = 0; t < 900; t++) {
+      botTick(w, guest);
+      step(w);
+      if (w.phase === 'levelup') for (const p of [host, guest]) if (p.prog!.choices) applyChoice(p, p.prog!.choices[0]);
+      if (w.phase === 'levelup') w.phase = 'playing';
+    }
+    for (const o of w.level.obstacles.filter((o) => o.maxHp > 0).slice(0, 4)) damageObstacle(w, o, 1e9);
+    const json = saveWorld(w);
+    const r = loadWorld(json);
+    expect(r.humans.length).toBe(w.humans.length);
+    expect(r.squad.length).toBe(w.squad.length);
+    expect(r.level.obstacles.map((o) => o.id)).toEqual(w.level.obstacles.map((o) => o.id));
+    expect(r.level.decor.length).toBeGreaterThan(0);
+    expect(r.runTime).toBe(w.runTime);
+    expect(r.rng.seed).toBe(w.rng.seed);
+    expect(r.nextId).toBe(w.nextId);
+    expect(r.kills).toBe(w.kills);
+    const g2 = r.humans.find((h) => h.id === guest.id)!;
+    expect(g2.prog!.level).toBe(guest.prog!.level);
+    expect(g2.guns.map((g) => g.id)).toEqual(guest.guns.map((g) => g.id));
+    // and the restored world keeps running: enemies fight, time passes
+    const h2 = r.humans.find((h) => h.id === host.id)!;
+    h2.hp = h2.maxHp = 1e6;
+    const k0 = r.kills;
+    for (let t = 0; t < 600; t++) {
+      botTick(r, g2);
+      step(r);
+      if (r.phase === 'levelup') for (const p of [h2, g2]) if (p.prog!.choices) applyChoice(p, p.prog!.choices[0]);
+      if (r.phase === 'levelup') r.phase = 'playing';
+    }
+    expect(r.runTime).toBeGreaterThan(w.runTime + 9);
+    expect(r.kills).toBeGreaterThan(k0);
+    // (a few hundred KB of JSON at most)
+    expect(json.length).toBeLessThan(800_000);
+  });
+});

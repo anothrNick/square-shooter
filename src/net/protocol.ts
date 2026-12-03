@@ -14,7 +14,9 @@ import type { Meta } from './snapshot';
 export type GuestMsg =
   | { t: 'hello'; name: string; lead: GunId; upgrades: Partial<Record<UpgradeId, number>> }
   | { t: 'act'; a: 'choose' | 'reroll' | 'skip' | 'banish'; i?: number }
-  | { t: 'chat'; text: string };
+  | { t: 'chat'; text: string }
+  /** the successor has the game and is ready to take over */
+  | { t: 'taken' };
 
 /** A chat line as everyone sees it (the host relays every message, so all see the same order). */
 export interface ChatLine {
@@ -86,6 +88,13 @@ export type HostMsg =
   /** the host went back to the title: the run's over, stay in the room */
   | { t: 'stop' }
   | ({ t: 'chat' } & ChatLine)
+  /** the host is leaving; `to` is taking over (link drops until then are expected) */
+  | { t: 'migrating'; to: string }
+  /**
+   * To the successor: the whole game (saveWorld, gzipped, base64), which player is yours, which
+   * player the leaving host had, who's playing which player, and who's a bot.
+   */
+  | { t: 'handoff'; state: string; you: number; oldHost: number; roster: { peer: number; playerId: number }[]; bots: number[] }
   | { t: 'end'; reason: string };
 
 // --- inputs (guest → host, unreliable, binary) -------------------------------------------------

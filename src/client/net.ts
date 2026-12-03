@@ -200,6 +200,27 @@ export class HostSession {
 
   private ice: RTCIceServer[] = STUN;
 
+  /** A guest promoted to host takes over its own room socket (same room code). */
+  static adopt(ws: WebSocket, code: string, ice: RTCIceServer[]): HostSession {
+    const s = new HostSession();
+    s.code = code;
+    s.ice = ice;
+    s.ws = ws;
+    ws.onmessage = (e) => {
+      try {
+        s.fromServer(JSON.parse(e.data as string));
+      } catch {
+        /* ignore */
+      }
+    };
+    ws.onclose = (e) => {
+      if (s.ended) return;
+      s.ended = true;
+      s.onError(REFUSALS[e.code] ?? 'Lost the connection to the co-op server');
+    };
+    return s;
+  }
+
   async open(tries = 3) {
     if (tries === 3) this.ice = (await iceServers()).servers;
     this.code = newCode();
@@ -276,6 +297,17 @@ export class HostSession {
     for (const g of [...this.guests.values()]) g.link.close();
     this.ws?.close(1000);
   }
+
+  /** Leaving after handing the game to guest `to`: the room promotes them, then we go (no 'end' for anyone). */
+  handOff(to: Guest) {
+    this.ended = true;
+    this.ws?.send(JSON.stringify({ t: 'handoff', to: to.peer }));
+    // give the room a moment to pass the word before our links drop
+    setTimeout(() => {
+      for (const g of [...this.guests.values()]) g.link.close();
+      this.ws?.close(1000);
+    }, 600);
+  }
 }
 
 /** Joining someone's room. */
@@ -290,6 +322,12 @@ export class GuestSession {
   onMsg = (_m: HostMsg) => {};
   onSnapshot = (_buf: ArrayBuffer) => {};
   onEnd = (_why: string) => {};
+  /** the host is leaving and handing the game over: a new host will connect (show a notice) */
+  onMigrate = (_to: string) => {};
+  /** we've been made the host: here's our room socket to keep */
+  onPromoted = (_ws: WebSocket, _ice: RTCIceServer[]) => {};
+  /** between the host saying it's leaving and the new host connecting: link drops don't end the session */
+  private migrating = 0;
 
   constructor(
     code: string,
@@ -308,14 +346,42 @@ export class GuestSession {
       (m) => this.fromServer(m),
       (why) => {
         // once the direct link is up, the room's socket going away doesn't matter
+        if (this.ended) return;
         if (!this.connected || why) this.end(why || 'Lost the connection to the host');
       },
     );
   }
 
+  /** The host said it's leaving and handing over to `to`. */
+  migrate(to: string) {
+    if (this.migrating) return;
+    this.migrating = window.setTimeout(() => this.end('The host left'), 10000);
+    this.onMigrate(to);
+  }
+
   private fromServer(m: Record<string, unknown>) {
     if (m.t === 'id') this.peer = Number(m.peer);
     else if (m.t === 'closed') this.end('The host closed the room');
+    else if (m.t === 'newhost') {
+      // drop the old host's link; the new host will connect through the room
+      if (!this.migrating) this.migrate('');
+      const old = this.link;
+      this.link = null;
+      this.connected = false;
+      old?.close();
+      this.onChange();
+    } else if (m.t === 'promoted') {
+      // we're the host now: hand our room socket over and stop being a guest
+      clearTimeout(this.migrating);
+      this.migrating = 0;
+      this.ended = true;
+      const ws = this.ws!;
+      this.ws = null;
+      const old = this.link;
+      this.link = null;
+      old?.close();
+      this.onPromoted(ws, this.ice);
+    }
     else if (m.t === 'signal') {
       if (!this.link) {
         const link = (this.link = new Link(false, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: 0, data })), this.ice, (diag) =>
@@ -323,17 +389,25 @@ export class GuestSession {
         ));
         link.onOpen = () => {
           this.connected = true;
+          if (this.migrating) {
+            clearTimeout(this.migrating);
+            this.migrating = 0;
+          }
           link.sendRel(this.hello);
           this.onChange();
         };
         link.onRel = (msg) => {
           const hm = msg as HostMsg;
           if (hm.t === 'end') this.end(hm.reason);
+          else if (hm.t === 'migrating') this.migrate(hm.to);
           else this.onMsg(hm);
         };
         link.onFast = (buf) => this.onSnapshot(buf);
-        link.onClose = () =>
+        link.onClose = () => {
+          // (an old host's link closing during a hand-off is expected)
+          if (this.link !== link || this.migrating) return;
           this.end(link.everOpened ? 'Lost the connection to the host' : "Couldn't connect to the host: one of your networks blocks direct connections");
+        };
       }
       void this.link.signal(m.data as Signal);
     }

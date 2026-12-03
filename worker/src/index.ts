@@ -13,6 +13,9 @@
  *   server → guests { t: 'closed' }                 the host left
  *   any → server    { t: 'signal', to, data }       relayed as { t: 'signal', from, data }
  *   host → server   { t: 'lock' } / { t: 'unlock' }  a run started (no more joins) / back in the lobby
+ *   host → server   { t: 'handoff', to }             leaving: guest `to` takes over as host
+ *   server → old host { t: 'handedoff' }; → new host { t: 'promoted' } then { t: 'join', peer } per guest;
+ *   server → other guests { t: 'newhost' }           connect to the new host (signals from peer 0 again)
  */
 
 export interface Env {
@@ -94,7 +97,7 @@ export class Room {
       log(code, 'host connected');
       this.locked = false;
       this.nextPeer = 1;
-      ws.addEventListener('message', (e) => this.fromHost(e.data, code));
+      ws.addEventListener('message', (e) => this.host === ws && this.fromHost(e.data, code));
       ws.addEventListener('close', (e) => {
         log(code, 'host socket closed', e.code);
         this.hostGone(ws);
@@ -112,8 +115,13 @@ export class Room {
       log(code, `guest ${peer} joined`);
       send(ws, { t: 'id', peer });
       send(this.host, { t: 'join', peer });
-      ws.addEventListener('message', (e) => this.fromGuest(peer, e.data, code));
+      // (a guest can be promoted to host when the host hands the game over: route by current role)
+      ws.addEventListener('message', (e) => (this.host === ws ? this.fromHost(e.data, code) : this.fromGuest(peer, e.data, code)));
       const gone = (e?: Event) => {
+        if (this.host === ws) {
+          log(code, `host (was guest ${peer}) socket closed`, (e as CloseEvent | undefined)?.code ?? e?.type);
+          return this.hostGone(ws);
+        }
         if (this.guests.get(peer) !== ws) return;
         log(code, `guest ${peer} socket closed`, (e as CloseEvent | undefined)?.code ?? e?.type);
         this.guests.delete(peer);
@@ -137,7 +145,8 @@ export class Room {
     if (msg.t === 'signal') log(code, `host → guest ${msg.to}: ${describe(msg.data)}`);
     else if (msg.t === 'diag') log(code, 'host link', JSON.stringify(msg));
     else log(code, `host: ${msg.t}`);
-    if (msg.t === 'lock') this.locked = true;
+    if (msg.t === 'handoff') this.promote(Number(msg.to), code);
+    else if (msg.t === 'lock') this.locked = true;
     else if (msg.t === 'unlock') this.locked = false;
     else if (msg.t === 'signal') {
       const to = this.guests.get(Number(msg.to));
@@ -150,6 +159,25 @@ export class Room {
     if (msg?.t === 'signal') log(code, `guest ${peer} → host: ${describe(msg.data)}`);
     if (msg?.t === 'diag') log(code, `guest ${peer} link`, JSON.stringify(msg));
     if (msg?.t === 'signal' && this.host) send(this.host, { t: 'signal', from: peer, data: msg.data });
+  }
+
+  /**
+   * The host is leaving and has handed the game to guest `peer`: that guest becomes the host
+   * (same room code), and the other guests are told to connect to it.
+   */
+  private promote(peer: number, code?: string) {
+    const next = this.guests.get(peer);
+    if (!next || !this.host) return;
+    const old = this.host;
+    this.guests.delete(peer);
+    this.host = next;
+    log(code, `host handed off to guest ${peer}`);
+    send(old, { t: 'handedoff' });
+    send(next, { t: 'promoted' });
+    for (const [p, g] of this.guests) {
+      send(g, { t: 'newhost' });
+      send(next, { t: 'join', peer: p });
+    }
   }
 
   private hostGone(ws: WebSocket) {

@@ -9,6 +9,9 @@ import { applyMeta, buyLead, buyUpgrade, leadUnlocked, newMeta, parseMeta, recor
 import { banishChoice, catchUp, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import { emptyInput, type Ally, type Human, type World } from '../shared/types';
 import { botTick } from '../shared/bot';
+import { generateLevel } from '../shared/level';
+import { loadWorld, saveWorld } from '../shared/save';
+import { pack, unpack } from './pack';
 import { Broadcaster, SNAPSHOT_EVERY } from '../net/broadcast';
 import { Mirror } from '../net/mirror';
 import { cleanChat, decodeInput, encodeInput, toInputState, type ChatLine, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
@@ -224,11 +227,19 @@ const overlay = new Overlay({
     paused = false;
     // a guest quitting leaves the room (a bot takes over their player); the host ends the run for everyone
     if (net?.role === 'guest') leaveCoop();
-    else if (net?.role === 'host') {
-      net.s.sendAll({ t: 'stop' });
-      net.s.unlock();
-      net.bc = null;
+    else if (net?.role === 'host' && world) {
+      // leaving mid-run: hand the game to a guest so it carries on without you
+      const n = net;
+      void handOffAndLeave(n, world).then((handed) => {
+        if (!handed) endRun();
+      });
     }
+  },
+  endRun: () => {
+    bankRun();
+    onTitle = true;
+    paused = false;
+    endRun();
   },
 });
 
@@ -698,13 +709,32 @@ try {
 // --- online co-op ---------------------------------------------------------------------------------
 
 type NetState =
-  | { role: 'host'; s: HostSession; bc: Broadcaster | null; remote: Map<Guest, { playerId: number; input: NetInput | null; dodges: number }>; ticks: number; seed: number }
+  | {
+      role: 'host';
+      s: HostSession;
+      bc: Broadcaster | null;
+      remote: Map<Guest, { playerId: number; input: NetInput | null; dodges: number }>;
+      ticks: number;
+      seed: number;
+      /** taken over mid-run: which room peer had which player (they reconnect and get it back) */
+      roster?: Map<number, number>;
+      /** leaving: waiting for the successor to confirm it has the game */
+      leaving?: { to: Guest; timer: number };
+    }
   | { role: 'guest'; s: GuestSession; mirror: Mirror | null; seq: number; dodges: number; lobby: LobbyPlayer[] };
 let net: NetState | null = null;
 /** why the last co-op session ended (shown on the title screen) */
 let netNotice = '';
 
 const myName = () => OPERATORS[lead].callsign;
+
+/** Host: the run's over for everyone, but the room stays open (back to the lobby). */
+function endRun() {
+  if (net?.role !== 'host') return;
+  net.s.sendAll({ t: 'stop' });
+  net.s.unlock();
+  net.bc = null;
+}
 
 const chat = new Chat();
 chat.onOpen = () => input.release(); // typing shouldn't leave you running in circles
@@ -752,6 +782,13 @@ function hostCoop() {
   const s = new HostSession();
   const n: Extract<NetState, { role: 'host' }> = { role: 'host', s, bc: null, remote: new Map(), ticks: 0, seed: 0 };
   net = n;
+  wireHost(n);
+  s.open();
+}
+
+/** A host session's handlers (a fresh room, or a guest who's taken over one). */
+function wireHost(n: Extract<NetState, { role: 'host' }>) {
+  const s = n.s;
   const lobby = () => s.sendAll({ t: 'lobby', players: coopInfo().players });
   s.onChange = lobby;
   s.onMsg = (g, m) => hostHandle(n, g, m);
@@ -773,7 +810,6 @@ function hostCoop() {
     if (net === n) net = null;
     chat.clear();
   };
-  s.open();
 }
 
 function joinCoop(code: string) {
@@ -782,7 +818,13 @@ function joinCoop(code: string) {
   const s = new GuestSession(code, { t: 'hello', name: myName(), lead, upgrades: meta.upgrades });
   const n: Extract<NetState, { role: 'guest' }> = { role: 'guest', s, mirror: null, seq: 0, dodges: 0, lobby: [] };
   net = n;
-  s.onMsg = (m) => guestHandle(n, m);
+  s.onMsg = (m) => void guestHandle(n, m);
+  s.onMigrate = (to) => {
+    const t = to ? `The host left. ${to} is taking over…` : 'The host left. Someone is taking over…';
+    chat.add({ from: '', text: t, color: -1 });
+    if (effects && !onTitle) effects.banner = { text: 'Host left', sub: to ? `${to} is taking over` : 'Switching hosts', life: 3 };
+  };
+  s.onPromoted = (ws, ice) => becomeHost(n, ws, ice);
   s.onSnapshot = (buf) => n.mirror?.onSnapshot(buf, performance.now());
   s.onEnd = (why) => {
     if (net !== n) return;
@@ -864,7 +906,25 @@ function joinRun(n: Extract<NetState, { role: 'host' }>, g: Guest) {
 }
 
 function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMsg) {
+  if (m.t === 'taken' && n.leaving?.to === g) {
+    // the successor has the game: hand over the room and go
+    clearTimeout(n.leaving.timer);
+    n.s.handOff(g);
+    if (net === n) net = null;
+    chat.clear();
+    return;
+  }
   if (m.t === 'hello') {
+    // after a hand-off: a guest reconnecting to us gets their own player back
+    const rid = n.roster?.get(g.peer);
+    if (rid !== undefined && world?.humans.some((h) => h.id === rid)) {
+      n.roster!.delete(g.peer);
+      bots.delete(rid);
+      n.remote.set(g, { playerId: rid, input: null, dodges: 0 });
+      n.bc?.welcome(rid);
+      n.s.send(g, { t: 'start', seed: n.seed, area: stage, you: rid });
+      return;
+    }
     // a run's going: in they come (a finished run waits for Play again)
     if (world && !onTitle && n.bc && world.phase !== 'gameover') joinRun(n, g);
     else notice(`${m.name} joined`);
@@ -916,25 +976,102 @@ function broadcast(w: World) {
   }
 }
 
-function guestHandle(n: Extract<NetState, { role: 'guest' }>, m: HostMsg) {
+/**
+ * The host is leaving mid-run: send the whole game to the first connected guest, wait for them to
+ * confirm, then the room promotes them and everyone else reconnects to them. Returns false if
+ * there's nobody to hand to (the run just ends, as before).
+ */
+async function handOffAndLeave(n: Extract<NetState, { role: 'host' }>, w: World): Promise<boolean> {
+  const cands = [...n.remote].filter(([g]) => g.link.open && g.hello);
+  if (!cands.length || w.phase === 'gameover') return false;
+  const [to, r] = cands[0];
+  const state = await pack(saveWorld(w));
+  n.s.sendAll({ t: 'migrating', to: to.hello!.name });
+  n.s.send(to, {
+    t: 'handoff',
+    state,
+    you: r.playerId,
+    oldHost: me.id,
+    roster: [...n.remote].filter(([g]) => g !== to).map(([g, rr]) => ({ peer: g.peer, playerId: rr.playerId })),
+    bots: [...bots],
+  });
+  // no word back in time: end it for everyone the old way
+  n.leaving = { to, timer: window.setTimeout(() => n.s.close(), 6000) };
+  return true;
+}
+
+/** Successor, step 1: unpack the game, take charge of it (frozen until the room promotes us), and confirm. */
+let takeOverRoster: { peer: number; playerId: number }[] = [];
+async function takeOver(n: Extract<NetState, { role: 'guest' }>, m: Extract<HostMsg, { t: 'handoff' }>) {
+  const w = loadWorld(await unpack(m.state));
+  const mine = w.humans.find((h) => h.id === m.you);
+  if (!mine) return;
+  n.mirror = null; // the old host's last snapshots don't matter now
+  world = w;
+  me = mine;
+  stage = w.area;
+  paused = false;
+  onTitle = false;
+  acc = 0;
+  bots.clear();
+  for (const id of m.bots) bots.add(id);
+  bots.add(m.oldHost); // the old host's player carries on as a bot
+  // the others' players are played by bots until they reconnect to us
+  for (const r of m.roster) bots.add(r.playerId);
+  takeOverRoster = m.roster;
+  effects = new Effects(
+    () => me.id,
+    (kind) => debrisColor(kind, w.level.biome),
+  );
+  effects.banner = { text: "You're the host now", sub: 'Keep this tab in front', life: 3.5 };
+  n.s.send({ t: 'taken' });
+}
+
+/** Successor, step 2: the room made us host. Our room socket becomes the host's; the others reconnect. */
+function becomeHost(g: Extract<NetState, { role: 'guest' }>, ws: WebSocket, ice: RTCIceServer[]) {
+  if (net !== g || !world) return;
+  const w = world;
+  const s = HostSession.adopt(ws, g.s.code, ice);
+  const n: Extract<NetState, { role: 'host' }> = {
+    role: 'host',
+    s,
+    bc: new Broadcaster(w, generateLevel(w.area, w.levelSeed).obstacles),
+    remote: new Map(),
+    ticks: 0,
+    seed: w.levelSeed,
+    roster: new Map(takeOverRoster.map((r) => [r.peer, r.playerId])),
+  };
+  net = n;
+  wireHost(n);
+  chat.add({ from: '', text: "You're the host now", color: -1 });
+}
+
+async function guestHandle(n: Extract<NetState, { role: 'guest' }>, m: HostMsg) {
+  if (m.t === 'handoff') return takeOver(n, m);
   if (m.t === 'chat') chat.add(m);
   else if (m.t === 'lobby') n.lobby = m.players;
   else if (m.t === 'start') {
-    // build the same stage from the host's seed; the host fills it in
-    bankRun();
-    banked = false;
-    lastRun = null;
+    // build the same stage from the host's seed; the host fills it in.
+    // (the same run again, from a new host after a hand-off: just resync, no new-run fanfare)
+    const resync = !onTitle && !!world && world.levelSeed === m.seed;
+    if (!resync) {
+      bankRun();
+      banked = false;
+      lastRun = null;
+      paused = false;
+    }
     stage = m.area;
-    paused = false;
     world = createWorld(m.seed, undefined, m.area);
     n.mirror = new Mirror(world, m.you);
     const w = world;
-    effects = new Effects(
-      () => n.mirror?.meId ?? -1,
-      (kind) => debrisColor(kind, w.level.biome),
-    );
-    effects.banner = { text: w.level.name, sub: `Survive ${RUN_LENGTH / 60} minutes`, life: 3 };
-    onTitle = true; // until our player arrives in a snapshot
+    if (!resync) {
+      effects = new Effects(
+        () => n.mirror?.meId ?? -1,
+        (kind) => debrisColor(kind, w.level.biome),
+      );
+      effects.banner = { text: w.level.name, sub: `Survive ${RUN_LENGTH / 60} minutes`, life: 3 };
+      onTitle = true; // until our player arrives in a snapshot
+    }
   } else if (m.t === 'stop') {
     if (!onTitle) bankRun();
     n.mirror = null;

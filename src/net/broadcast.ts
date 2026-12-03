@@ -32,11 +32,10 @@ export class Broadcaster {
   /** guests who just joined: their next message carries the whole picture */
   private fresh = new Set<number>();
 
-  constructor(w: World) {
-    for (const o of w.level.obstacles) {
-      this.obsHp.set(o.id, o.hp);
-      this.baseline.set(o.id, { ...o });
-    }
+  /** `generated`: the stage as built from the seed, when the world's cover has changed already (a new host taking over mid-run) */
+  constructor(w: World, generated: Obstacle[] = w.level.obstacles) {
+    for (const o of w.level.obstacles) this.obsHp.set(o.id, o.hp);
+    for (const o of generated) this.baseline.set(o.id, { ...o });
   }
 
   /** A guest joined a run in progress (or came back): send them everything, not just what changed. */
