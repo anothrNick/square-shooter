@@ -1003,7 +1003,12 @@ async function handOffAndLeave(n: Extract<NetState, { role: 'host' }>, w: World)
 /** Successor, step 1: unpack the game, take charge of it (frozen until the room promotes us), and confirm. */
 let takeOverRoster: { peer: number; playerId: number }[] = [];
 async function takeOver(n: Extract<NetState, { role: 'guest' }>, m: Extract<HostMsg, { t: 'handoff' }>) {
-  const w = loadWorld(await unpack(m.state));
+  let w: World;
+  try {
+    w = loadWorld(await unpack(m.state));
+  } catch {
+    return; // unreadable or oversized: don't take over (the old host will end the run)
+  }
   const mine = w.humans.find((h) => h.id === m.you);
   if (!mine) return;
   n.mirror = null; // the old host's last snapshots don't matter now

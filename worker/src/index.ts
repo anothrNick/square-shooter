@@ -3,9 +3,13 @@
  * WebRTC handshake messages between them. Once peers are connected, the game runs browser to
  * browser; the room only learns who joined and who left.
  *
- *   GET /ice                   ICE servers to connect with (STUN, plus TURN relay credentials if configured)
+ *   GET /ice                   STUN servers (relay credentials only come over a room connection)
  *   GET /room/CODE?role=host   create the room (fails if the code is taken)
  *   GET /room/CODE?role=guest  join it (fails if there's no host, it's full, or the run started)
+ *
+ * Room connections are origin-checked and rate limited per IP; each one first receives
+ * { t: 'ice', iceServers } (STUN plus short-lived TURN credentials). Connections that flood
+ * messages are closed.
  *
  * Messages (JSON):
  *   server → guest  { t: 'id', peer }                you are peer N (the host is 0)
@@ -20,43 +24,67 @@
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
+  LIMITS: DurableObjectNamespace;
   /** Cloudflare TURN key (Realtime → TURN): set with `wrangler secret put` */
   TURN_KEY_ID?: string;
   TURN_KEY_API_TOKEN?: string;
 }
 
-/** pages allowed to ask for relay credentials (so nobody else spends the TURN allowance) */
+/** pages allowed to open rooms (an extra layer: scripts can fake this, hence the rate limits too) */
 const ORIGINS = [/^https:\/\/sjostrom\.io$/, /^http:\/\/localhost(:\d+)?$/, /^http:\/\/127\.0\.0\.1(:\d+)?$/];
 const STUN: { urls: string[] }[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+/** relay credentials last long enough for a long run (a relayed connection can drop once they expire) */
+const TURN_TTL = 3 * 3600;
+/** room connections per IP address, per window */
+const CONNECT_LIMIT = { max: 30, windowSec: 600 };
+/** handshake messages per room connection, per minute (a handshake is a few dozen) */
+const MESSAGE_LIMIT = 300;
+
+type IceServer = { urls: string | string[]; username?: string; credential?: string };
 
 /**
- * GET /ice: the ICE servers a browser should use. STUN always; plus short-lived TURN relay
- * credentials when a TURN key is configured, for players whose networks won't connect directly.
+ * STUN, plus short-lived TURN relay credentials when a TURN key is configured. Only ever handed
+ * out over a room connection (which is origin-checked and rate limited per IP), never to a
+ * plain HTTP request, so nobody can farm free relay credentials off this account.
  */
-async function iceServers(req: Request, env: Env): Promise<Response> {
-  const origin = req.headers.get('Origin') ?? '';
-  const allowed = ORIGINS.some((r) => r.test(origin));
-  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': allowed ? origin : 'null', Vary: 'Origin' };
-  let servers: unknown[] = STUN;
-  if (allowed && env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) {
-    try {
-      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttl: 6 * 3600 }),
-      });
-      if (r.ok) {
-        const body = (await r.json()) as { iceServers?: { urls: string | string[]; username?: string; credential?: string }[] };
-        // port 53 addresses time out in some browsers: leave them out
-        const relay = (body.iceServers ?? []).map((s) => ({ ...s, urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => !/:53(\?|$)/.test(u)) })).filter((s) => s.urls.length);
-        servers = [...STUN, ...relay.filter((s) => s.username)];
-        console.log('ice: turn credentials issued');
-      } else console.log('ice: turn request failed', r.status, await r.text());
-    } catch (e) {
-      console.log('ice: turn request error', String(e));
+async function turnServers(env: Env): Promise<IceServer[]> {
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return STUN;
+  try {
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: TURN_TTL }),
+    });
+    if (!r.ok) {
+      console.log('ice: turn request failed', r.status, await r.text());
+      return STUN;
     }
+    const body = (await r.json()) as { iceServers?: IceServer[] };
+    // port 53 addresses time out in some browsers: leave them out
+    const relay = (body.iceServers ?? [])
+      .map((s) => ({ ...s, urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => !/:53(\?|$)/.test(u)) }))
+      .filter((s) => s.urls.length && s.username);
+    return [...STUN, ...relay];
+  } catch (e) {
+    console.log('ice: turn request error', String(e));
+    return STUN;
   }
-  return new Response(JSON.stringify({ iceServers: servers, relay: servers.length > STUN.length }), { headers });
+}
+
+/** Per-IP connection counter (one tiny Durable Object per address). */
+export class Limiter {
+  private hits: number[] = [];
+  constructor(_state: DurableObjectState, _env: Env) {}
+  async fetch(req: Request): Promise<Response> {
+    const u = new URL(req.url);
+    const max = Number(u.searchParams.get('max'));
+    const win = Number(u.searchParams.get('window')) * 1000;
+    const now = Date.now();
+    this.hits = this.hits.filter((t) => now - t < win);
+    if (this.hits.length >= max) return new Response('slow down', { status: 429 });
+    this.hits.push(now);
+    return new Response('ok');
+  }
 }
 
 const MAX_GUESTS = 3;
@@ -65,12 +93,20 @@ const CODE = /^[A-Z2-9]{4,6}$/;
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === '/ice') return iceServers(req, env);
+    // (older clients ask here first: STUN only; relay credentials come over the room connection)
+    if (url.pathname === '/ice') return new Response(JSON.stringify({ iceServers: STUN, relay: false }), { headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } });
     const m = url.pathname.match(/^\/room\/([A-Za-z0-9]+)$/);
     if (!m) return new Response('square-shooter rooms', { status: url.pathname === '/' ? 200 : 404 });
     const code = m[1].toUpperCase();
     if (!CODE.test(code)) return new Response('bad code', { status: 400 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('expected a websocket', { status: 426 });
+    if (!ORIGINS.some((r) => r.test(req.headers.get('Origin') ?? ''))) return new Response('not from the game', { status: 403 });
+    const ip = req.headers.get('CF-Connecting-IP') ?? 'unknown';
+    const lim = await env.LIMITS.get(env.LIMITS.idFromName(ip)).fetch(`https://limit/hit?max=${CONNECT_LIMIT.max}&window=${CONNECT_LIMIT.windowSec}`);
+    if (lim.status === 429) {
+      console.log('refused: too many room connections from one address');
+      return new Response('too many rooms, try again in a few minutes', { status: 429 });
+    }
     return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req);
   },
 };
@@ -81,23 +117,46 @@ export class Room {
   private nextPeer = 1;
   private locked = false;
 
-  constructor(_state: DurableObjectState, _env: Env) {}
+  constructor(
+    _state: DurableObjectState,
+    private env: Env,
+  ) {}
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const role = url.searchParams.get('role');
     const code = url.pathname.split('/').pop();
+    // (no relay credentials for a connection that's going to be refused)
+    const early = this.refusalFor(role);
+    const ice = early ? STUN : await turnServers(this.env);
     const pair = new WebSocketPair();
     const [client, ws] = [pair[0], pair[1]];
     ws.accept();
+    const refusal = this.refusalFor(role);
+    if (refusal) return this.refuse(ws, client, refusal[0], refusal[1]);
+    send(ws, { t: 'ice', iceServers: ice });
+    // a connection that floods the room with messages is cut off
+    let count = 0;
+    let since = Date.now();
+    const flood = () => {
+      const now = Date.now();
+      if (now - since > 60_000) [count, since] = [0, now];
+      if (++count <= MESSAGE_LIMIT) return false;
+      log(code, 'connection flooding: closed');
+      try {
+        ws.close(4008, 'too many messages');
+      } catch {
+        /* closed */
+      }
+      return true;
+    };
 
     if (role === 'host') {
-      if (this.host) return this.refuse(ws, client, 4001, 'code taken');
       this.host = ws;
       log(code, 'host connected');
       this.locked = false;
       this.nextPeer = 1;
-      ws.addEventListener('message', (e) => this.host === ws && this.fromHost(e.data, code));
+      ws.addEventListener('message', (e) => !flood() && this.host === ws && this.fromHost(e.data, code));
       ws.addEventListener('close', (e) => {
         log(code, 'host socket closed', e.code);
         this.hostGone(ws);
@@ -107,16 +166,13 @@ export class Room {
         this.hostGone(ws);
       });
     } else {
-      if (!this.host) return this.refuse(ws, client, 4004, 'no such room');
-      if (this.locked) return this.refuse(ws, client, 4005, 'run already started');
-      if (this.guests.size >= MAX_GUESTS) return this.refuse(ws, client, 4003, 'room is full');
       const peer = this.nextPeer++;
       this.guests.set(peer, ws);
       log(code, `guest ${peer} joined`);
       send(ws, { t: 'id', peer });
-      send(this.host, { t: 'join', peer });
+      send(this.host!, { t: 'join', peer });
       // (a guest can be promoted to host when the host hands the game over: route by current role)
-      ws.addEventListener('message', (e) => (this.host === ws ? this.fromHost(e.data, code) : this.fromGuest(peer, e.data, code)));
+      ws.addEventListener('message', (e) => !flood() && (this.host === ws ? this.fromHost(e.data, code) : this.fromGuest(peer, e.data, code)));
       const gone = (e?: Event) => {
         if (this.host === ws) {
           log(code, `host (was guest ${peer}) socket closed`, (e as CloseEvent | undefined)?.code ?? e?.type);
@@ -131,6 +187,15 @@ export class Room {
       ws.addEventListener('error', gone);
     }
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Why this connection can't join (checked again after fetching relay credentials). */
+  private refusalFor(role: string | null): [number, string] | null {
+    if (role === 'host') return this.host ? [4001, 'code taken'] : null;
+    if (!this.host) return [4004, 'no such room'];
+    if (this.locked) return [4005, 'run already started'];
+    if (this.guests.size >= MAX_GUESTS) return [4003, 'room is full'];
+    return null;
   }
 
   private refuse(ws: WebSocket, client: WebSocket, code: number, reason: string): Response {

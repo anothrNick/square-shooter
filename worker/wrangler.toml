@@ -8,9 +8,18 @@ compatibility_date = "2024-11-01"
 name = "ROOMS"
 class_name = "Room"
 
+[[durable_objects.bindings]]
+name = "LIMITS"
+class_name = "Limiter"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
+
+# per-IP rate limiting for room connections
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Limiter"]
 
 # keep Worker logs in the Cloudflare dashboard (Workers → square-shooter-rooms → Logs)
 [observability]

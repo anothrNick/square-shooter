@@ -12,26 +12,22 @@ export const ROOMS_URL: string | null =
 const STUN: RTCIceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
 /**
- * ICE servers from the room server: STUN, plus TURN relay credentials when it has a TURN key, so
- * players whose routers won't connect directly still can (through Cloudflare's relay).
+ * Relay (TURN) servers come from the room server as the first message on the room connection,
+ * so only a real room connection gets relay credentials. STUN until then.
  */
-let iceFetch: Promise<{ servers: RTCIceServer[]; relay: boolean }> | null = null;
-function iceServers() {
-  iceFetch ??= (async () => {
-    try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 4000);
-      const r = await fetch(`${ROOMS_URL!.replace(/^ws/, 'http')}/ice`, { signal: ctl.signal });
-      clearTimeout(t);
-      const body = (await r.json()) as { iceServers: RTCIceServer[]; relay: boolean };
-      return { servers: body.iceServers?.length ? body.iceServers : STUN, relay: !!body.relay };
-    } catch {
-      iceFetch = null; // try again next time
-      return { servers: STUN, relay: false };
-    }
-  })();
-  return iceFetch;
-}
+type IceMsg = { t: 'ice'; iceServers?: RTCIceServer[] };
+const iceFrom = (m: Record<string, unknown>) => ((m as IceMsg).iceServers?.length ? (m as IceMsg).iceServers! : STUN);
+
+/**
+ * Biggest message (bytes) accepted from the other end, by direction. Guests only ever send small
+ * things (inputs, card picks, chat), so a host refuses anything bigger; a host's messages to a
+ * guest can be bigger (the first sync of a run in progress, a hand-off of the whole game).
+ */
+export const LIMITS = {
+  fromGuest: { rel: 8 * 1024, fast: 256 },
+  fromHost: { rel: 1024 * 1024, fast: 256 * 1024 },
+};
+
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const newCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
 
@@ -56,6 +52,8 @@ class Link {
     ice: RTCIceServer[],
     /** reports how the connection went (for the room server's logs) */
     private report: (diag: Record<string, unknown>) => void = () => {},
+    /** biggest messages accepted from the other end */
+    private limits: { rel: number; fast: number } = LIMITS.fromHost,
   ) {
     this.pc = new RTCPeerConnection({ iceServers: ice });
     this.pc.onicecandidate = (e) => e.candidate && this.sendSignal({ ice: e.candidate.toJSON() });
@@ -115,13 +113,15 @@ class Link {
     };
     ch.onclose = () => this.close();
     ch.onmessage = (e) => {
+      // oversized messages are dropped unread (a misbehaving peer can't make us parse megabytes)
       if (ch.label === 'rel') {
+        if (typeof e.data !== 'string' || e.data.length > this.limits.rel) return;
         try {
-          this.onRel(JSON.parse(e.data as string));
+          this.onRel(JSON.parse(e.data));
         } catch {
           /* ignore junk */
         }
-      } else if (e.data instanceof ArrayBuffer) this.onFast(e.data);
+      } else if (e.data instanceof ArrayBuffer && e.data.byteLength <= this.limits.fast) this.onFast(e.data);
     };
   }
 
@@ -221,8 +221,7 @@ export class HostSession {
     return s;
   }
 
-  async open(tries = 3) {
-    if (tries === 3) this.ice = (await iceServers()).servers;
+  open(tries = 3) {
     this.code = newCode();
     this.ws = socket(
       `${ROOMS_URL}/room/${this.code}?role=host`,
@@ -239,9 +238,14 @@ export class HostSession {
 
   private fromServer(m: Record<string, unknown>) {
     const peer = Number(m.peer ?? m.from);
-    if (m.t === 'join') {
-      const link = new Link(true, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: peer, data })), this.ice, (diag) =>
-        this.ws?.send(JSON.stringify({ t: 'diag', peer, ...diag })),
+    if (m.t === 'ice') this.ice = iceFrom(m);
+    else if (m.t === 'join') {
+      const link = new Link(
+        true,
+        (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: peer, data })),
+        this.ice,
+        (diag) => this.ws?.send(JSON.stringify({ t: 'diag', peer, ...diag })),
+        LIMITS.fromGuest,
       );
       const g: Guest = { peer, link, hello: null };
       this.guests.set(peer, g);
@@ -338,8 +342,7 @@ export class GuestSession {
 
   private ice: RTCIceServer[] = STUN;
 
-  async open() {
-    this.ice = (await iceServers()).servers;
+  open() {
     if (this.ended) return;
     this.ws = socket(
       `${ROOMS_URL}/room/${this.code}?role=guest`,
@@ -360,7 +363,8 @@ export class GuestSession {
   }
 
   private fromServer(m: Record<string, unknown>) {
-    if (m.t === 'id') this.peer = Number(m.peer);
+    if (m.t === 'ice') this.ice = iceFrom(m);
+    else if (m.t === 'id') this.peer = Number(m.peer);
     else if (m.t === 'closed') this.end('The host closed the room');
     else if (m.t === 'newhost') {
       // drop the old host's link; the new host will connect through the room
