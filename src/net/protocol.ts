@@ -12,7 +12,8 @@ import type { Meta } from './snapshot';
 
 /** guest → host, reliable */
 export type GuestMsg =
-  | { t: 'hello'; name: string; lead: GunId; upgrades: Partial<Record<UpgradeId, number>> }
+  /** `key`: private to this guest for the session, so a reconnect gets the same player back */
+  | { t: 'hello'; name: string; lead: GunId; upgrades: Partial<Record<UpgradeId, number>>; key?: string }
   | { t: 'act'; a: 'choose' | 'reroll' | 'skip' | 'banish'; i?: number }
   | { t: 'chat'; text: string }
   /** the successor has the game and is ready to take over */
@@ -92,9 +93,9 @@ export type HostMsg =
   | { t: 'migrating'; to: string }
   /**
    * To the successor: the whole game (saveWorld, gzipped, base64), which player is yours, which
-   * player the leaving host had, who's playing which player, and who's a bot.
+   * player the leaving host had, who's playing which player, who's a bot, and each guest's rejoin key.
    */
-  | { t: 'handoff'; state: string; you: number; oldHost: number; roster: { peer: number; playerId: number }[]; bots: number[] }
+  | { t: 'handoff'; state: string; you: number; oldHost: number; roster: { peer: number; playerId: number }[]; bots: number[]; keys?: [string, number][] }
   | { t: 'end'; reason: string };
 
 // --- inputs (guest → host, unreliable, binary) -------------------------------------------------

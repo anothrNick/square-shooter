@@ -718,6 +718,10 @@ type NetState =
       seed: number;
       /** taken over mid-run: which room peer had which player (they reconnect and get it back) */
       roster?: Map<number, number>;
+      /** each guest's private rejoin key → their player (a guest who drops and comes back gets it back) */
+      keys: Map<string, number>;
+      /** guests whose connection was replaced by a reconnect (their link closing isn't "left") */
+      replaced: WeakSet<Guest>;
       /** leaving: waiting for the successor to confirm it has the game */
       leaving?: { to: Guest; timer: number };
     }
@@ -771,6 +775,7 @@ function coopInfo() {
     role: net?.role ?? ('none' as const),
     code: net?.s.code ?? '',
     connected: net?.role === 'guest' ? net.s.connected : true,
+    reconnecting: net?.role === 'guest' && net.s.reconnecting,
     players,
     notice: netNotice,
   };
@@ -780,7 +785,7 @@ function hostCoop() {
   if (!ROOMS_URL || net) return;
   netNotice = '';
   const s = new HostSession();
-  const n: Extract<NetState, { role: 'host' }> = { role: 'host', s, bc: null, remote: new Map(), ticks: 0, seed: 0 };
+  const n: Extract<NetState, { role: 'host' }> = { role: 'host', s, bc: null, remote: new Map(), ticks: 0, seed: 0, keys: new Map(), replaced: new WeakSet() };
   net = n;
   wireHost(n);
   s.open();
@@ -799,6 +804,7 @@ function wireHost(n: Extract<NetState, { role: 'host' }>) {
   };
   s.onLeave = (g) => {
     // their player carries on, played by the computer
+    if (n.replaced.has(g)) return; // (they're already back on a new connection)
     const r = n.remote.get(g);
     if (g.hello) notice(`${g.hello.name} left${r && world && !onTitle ? ' (a bot takes over)' : ''}`);
     if (r && world) bots.add(r.playerId);
@@ -825,6 +831,17 @@ function joinCoop(code: string) {
     if (effects && !onTitle) effects.banner = { text: 'Host left', sub: to ? `${to} is taking over` : 'Switching hosts', life: 3 };
   };
   s.onPromoted = (ws, ice) => becomeHost(n, ws, ice);
+  s.onReconnecting = (on) => {
+    if (net !== n) return;
+    if (on) {
+      chat.add({ from: '', text: 'Connection lost. Reconnecting…', color: -1 });
+      if (effects && !onTitle) effects.banner = { text: 'Connection lost', sub: 'Reconnecting…', life: 60 };
+    } else if (!s.connected) return; // (gave up: onEnd says why)
+    else {
+      chat.add({ from: '', text: 'Reconnected', color: -1 });
+      if (effects && !onTitle) effects.banner = { text: 'Reconnected', life: 1.5 };
+    }
+  };
   s.onSnapshot = (buf) => n.mirror?.onSnapshot(buf, performance.now());
   s.onEnd = (why) => {
     if (net !== n) return;
@@ -854,11 +871,13 @@ function startHosted(seed: number, area: number) {
   if (net?.role !== 'host' || !world) return;
   const n = net;
   n.remote.clear();
+  n.keys.clear();
   me.name = myName();
   n.seed = seed;
   n.s.ready.forEach((g, i) => {
     const p = spawnGuest(world!, g, { x: world!.level.playerSpawn.x + 36 * (i + 1), y: world!.level.playerSpawn.y + 12 * (i % 2) });
     n.remote.set(g, { playerId: p.id, input: null, dodges: 0 });
+    if (g.hello?.key) n.keys.set(g.hello.key, p.id);
     n.s.send(g, { t: 'start', seed, area, you: p.id });
   });
   // (the room stays open: friends can join a run that's already going)
@@ -900,9 +919,23 @@ function joinRun(n: Extract<NetState, { role: 'host' }>, g: Guest) {
     const levels = catchUp(w, p, me);
     notice(`${name} joined the fight${levels ? ` at level ${p.prog!.level}` : ''}`);
   }
-  n.remote.set(g, { playerId: p.id, input: null, dodges: 0 });
-  n.bc!.welcome(p.id);
-  n.s.send(g, { t: 'start', seed: n.seed, area: stage, you: p.id });
+  give(n, g, p.id);
+}
+
+/** Guest `g` plays player `id` from now on (and gets the whole picture). */
+function give(n: Extract<NetState, { role: 'host' }>, g: Guest, id: number) {
+  // anyone else still holding this player is a stale connection of the same guest
+  for (const [old, r] of n.remote) {
+    if (old === g || r.playerId !== id) continue;
+    n.remote.delete(old);
+    n.replaced.add(old);
+    old.link.close();
+  }
+  bots.delete(id);
+  n.remote.set(g, { playerId: id, input: null, dodges: 0 });
+  if (g.hello?.key) n.keys.set(g.hello.key, id);
+  n.bc!.welcome(id);
+  n.s.send(g, { t: 'start', seed: n.seed, area: stage, you: id });
 }
 
 function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMsg) {
@@ -915,18 +948,23 @@ function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMs
     return;
   }
   if (m.t === 'hello') {
-    // after a hand-off: a guest reconnecting to us gets their own player back
+    const running = !!world && !onTitle && !!n.bc && world.phase !== 'gameover';
+    // back after a dropped connection (their rejoin key), or after a hand-off (their room peer): their own player
+    const kid = m.key ? n.keys.get(m.key) : undefined;
+    if (running && kid !== undefined && world!.humans.some((h) => h.id === kid)) {
+      const quiet = [...n.remote.values()].some((r) => r.playerId === kid); // we hadn't noticed they'd gone
+      give(n, g, kid);
+      if (!quiet) notice(`${m.name} is back`);
+      return;
+    }
     const rid = n.roster?.get(g.peer);
-    if (rid !== undefined && world?.humans.some((h) => h.id === rid)) {
+    if (running && rid !== undefined && world!.humans.some((h) => h.id === rid)) {
       n.roster!.delete(g.peer);
-      bots.delete(rid);
-      n.remote.set(g, { playerId: rid, input: null, dodges: 0 });
-      n.bc?.welcome(rid);
-      n.s.send(g, { t: 'start', seed: n.seed, area: stage, you: rid });
+      give(n, g, rid);
       return;
     }
     // a run's going: in they come (a finished run waits for Play again)
-    if (world && !onTitle && n.bc && world.phase !== 'gameover') joinRun(n, g);
+    if (running) joinRun(n, g);
     else notice(`${m.name} joined`);
     return;
   }
@@ -994,6 +1032,7 @@ async function handOffAndLeave(n: Extract<NetState, { role: 'host' }>, w: World)
     oldHost: me.id,
     roster: [...n.remote].filter(([g]) => g !== to).map(([g, rr]) => ({ peer: g.peer, playerId: rr.playerId })),
     bots: [...bots],
+    keys: [...n.keys],
   });
   // no word back in time: end it for everyone the old way
   n.leaving = { to, timer: window.setTimeout(() => n.s.close(), 6000) };
@@ -1002,6 +1041,7 @@ async function handOffAndLeave(n: Extract<NetState, { role: 'host' }>, w: World)
 
 /** Successor, step 1: unpack the game, take charge of it (frozen until the room promotes us), and confirm. */
 let takeOverRoster: { peer: number; playerId: number }[] = [];
+let takeOverKeys: [string, number][] = [];
 async function takeOver(n: Extract<NetState, { role: 'guest' }>, m: Extract<HostMsg, { t: 'handoff' }>) {
   let w: World;
   try {
@@ -1024,6 +1064,7 @@ async function takeOver(n: Extract<NetState, { role: 'guest' }>, m: Extract<Host
   // the others' players are played by bots until they reconnect to us
   for (const r of m.roster) bots.add(r.playerId);
   takeOverRoster = m.roster;
+  takeOverKeys = m.keys ?? [];
   effects = new Effects(
     () => me.id,
     (kind) => debrisColor(kind, w.level.biome),
@@ -1045,6 +1086,8 @@ function becomeHost(g: Extract<NetState, { role: 'guest' }>, ws: WebSocket, ice:
     ticks: 0,
     seed: w.levelSeed,
     roster: new Map(takeOverRoster.map((r) => [r.peer, r.playerId])),
+    keys: new Map(takeOverKeys),
+    replaced: new WeakSet(),
   };
   net = n;
   wireHost(n);
@@ -1738,6 +1781,9 @@ if (import.meta.env.DEV) {
     },
     get me() {
       return me;
+    },
+    get net() {
+      return net;
     },
     start: (area = stage, as?: GunId) => newGame(area, as),
     addBot,

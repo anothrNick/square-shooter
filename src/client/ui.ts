@@ -12,6 +12,8 @@ export interface CoopInfo {
   role: 'none' | 'host' | 'guest';
   code: string;
   connected: boolean;
+  /** a guest whose connection dropped, trying to get back in */
+  reconnecting?: boolean;
   players: { name: string; lead: GunId; host?: boolean }[];
   notice: string;
 }
@@ -680,7 +682,7 @@ function coopKey(world: World, me: Human | null): string {
 }
 
 function startButton(c: CoopInfo): string {
-  if (c.role === 'guest') return `<button class="btn big" disabled>${c.connected ? 'Waiting for the host to start…' : 'Connecting…'}</button>`;
+  if (c.role === 'guest') return `<button class="btn big" disabled>${c.connected ? 'Waiting for the host to start…' : c.reconnecting ? 'Reconnecting…' : 'Connecting…'}</button>`;
   const n = c.role === 'host' ? c.players.length : 1;
   return `<button class="btn primary big" data-act="start">${n > 1 ? `Start co-op · ${n} players` : 'Start'} <kbd>Enter</kbd></button>`;
 }
@@ -703,7 +705,7 @@ function coopHtml(c: CoopInfo): string {
       <p class="hint">Share the code with up to 3 friends. Their names show here once they're connected; press Start when you're ready. Friends can also join after the run starts.</p>
       <div class="coop-players">${list}</div>`;
   } else {
-    body = `<div class="coop-row"><span>Room <b class="coop-code">${esc(c.code)}</b> · ${c.connected ? 'connected' : 'connecting…'}</span><button class="btn" data-act="leave">Leave</button></div>
+    body = `<div class="coop-row"><span>Room <b class="coop-code">${esc(c.code)}</b> · ${c.connected ? 'connected' : c.reconnecting ? 'reconnecting…' : 'connecting…'}</span><button class="btn" data-act="leave">Leave</button></div>
       <div class="coop-players">${list}</div>`;
   }
   return `<h3 class="section">Online co-op <small class="lead-pick">up to 4 players</small></h3>${notice}${body}`;

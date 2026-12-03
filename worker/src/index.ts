@@ -5,7 +5,8 @@
  *
  *   GET /ice                   STUN servers (relay credentials only come over a room connection)
  *   GET /room/CODE?role=host   create the room (fails if the code is taken)
- *   GET /room/CODE?role=guest  join it (fails if there's no host, it's full, or the run started)
+ *   GET /room/CODE?role=guest&key=K  join it (fails if there's no host, it's full, or the run started);
+ *                              a guest coming back with the same private key replaces its old connection
  *
  * Room connections are origin-checked and rate limited per IP; each one first receives
  * { t: 'ice', iceServers } (STUN plus short-lived TURN credentials). Connections that flood
@@ -88,6 +89,8 @@ export class Limiter {
 }
 
 const MAX_GUESTS = 3;
+/** a guest's rejoin key */
+const KEY = /^[A-Z0-9]{8,32}$/;
 const CODE = /^[A-Z2-9]{4,6}$/;
 
 export default {
@@ -114,6 +117,8 @@ export default {
 export class Room {
   private host: WebSocket | null = null;
   private guests = new Map<number, WebSocket>();
+  /** each guest's private rejoin key */
+  private keys = new Map<number, string>();
   private nextPeer = 1;
   private locked = false;
 
@@ -126,12 +131,15 @@ export class Room {
     const url = new URL(req.url);
     const role = url.searchParams.get('role');
     const code = url.pathname.split('/').pop();
+    const key = url.searchParams.get('key') ?? '';
+    if (role === 'guest' && KEY.test(key)) this.evict(key, code);
     // (no relay credentials for a connection that's going to be refused)
     const early = this.refusalFor(role);
     const ice = early ? STUN : await turnServers(this.env);
     const pair = new WebSocketPair();
     const [client, ws] = [pair[0], pair[1]];
     ws.accept();
+    if (role === 'guest' && KEY.test(key)) this.evict(key, code);
     const refusal = this.refusalFor(role);
     if (refusal) return this.refuse(ws, client, refusal[0], refusal[1]);
     send(ws, { t: 'ice', iceServers: ice });
@@ -168,6 +176,7 @@ export class Room {
     } else {
       const peer = this.nextPeer++;
       this.guests.set(peer, ws);
+      if (KEY.test(key)) this.keys.set(peer, key);
       log(code, `guest ${peer} joined`);
       send(ws, { t: 'id', peer });
       send(this.host!, { t: 'join', peer });
@@ -181,12 +190,30 @@ export class Room {
         if (this.guests.get(peer) !== ws) return;
         log(code, `guest ${peer} socket closed`, (e as CloseEvent | undefined)?.code ?? e?.type);
         this.guests.delete(peer);
+        this.keys.delete(peer);
         if (this.host) send(this.host, { t: 'leave', peer });
       };
       ws.addEventListener('close', gone);
       ws.addEventListener('error', gone);
     }
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A guest is reconnecting: its old connection (maybe not noticed as dead yet) goes. */
+  private evict(key: string, code?: string) {
+    for (const [peer, k] of this.keys) {
+      if (k !== key) continue;
+      const old = this.guests.get(peer);
+      this.keys.delete(peer);
+      this.guests.delete(peer);
+      log(code, `guest ${peer} reconnecting: old connection replaced`);
+      if (this.host) send(this.host, { t: 'leave', peer });
+      try {
+        old?.close(4009, 'replaced');
+      } catch {
+        /* already closed */
+      }
+    }
   }
 
   /** Why this connection can't join (checked again after fetching relay credentials). */
@@ -235,6 +262,7 @@ export class Room {
     if (!next || !this.host) return;
     const old = this.host;
     this.guests.delete(peer);
+    this.keys.delete(peer);
     this.host = next;
     log(code, `host handed off to guest ${peer}`);
     send(old, { t: 'handedoff' });
@@ -257,6 +285,7 @@ export class Room {
       }
     }
     this.guests.clear();
+    this.keys.clear();
   }
 }
 

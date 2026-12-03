@@ -31,6 +31,9 @@ export const LIMITS = {
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const newCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
 
+/** how long (ms) a connection may sit 'disconnected' before it counts as dropped */
+const STALL_MS = 5000;
+
 type Signal = { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
 
 /** One WebRTC connection to another player. */
@@ -40,6 +43,8 @@ class Link {
   private fast: RTCDataChannel | null = null;
   private pendingIce: RTCIceCandidateInit[] = [];
   private closed = false;
+  private stall = 0;
+  private reported = false;
   open = false;
   onOpen = () => {};
   onClose = () => {};
@@ -59,7 +64,13 @@ class Link {
     this.pc.onicecandidate = (e) => e.candidate && this.sendSignal({ ice: e.candidate.toJSON() });
     this.pc.onconnectionstatechange = () => {
       const st = this.pc.connectionState;
-      if (st === 'connected') void this.route().then((r) => this.report({ state: st, ...r }));
+      // 'disconnected' can recover by itself (a short blip); stuck there, treat it as gone
+      clearTimeout(this.stall);
+      if (st === 'disconnected') this.stall = window.setTimeout(() => this.close(), STALL_MS);
+      if (st === 'connected' && !this.reported) {
+        this.reported = true;
+        void this.route().then((r) => this.report({ state: st, ...r }));
+      }
       if (st === 'failed') this.report({ state: st, relays: ice.some((s) => String(s.urls).includes('turn')) });
       if (st === 'failed' || st === 'closed') this.close();
     };
@@ -151,6 +162,7 @@ class Link {
     if (this.closed) return;
     this.closed = true;
     this.open = false;
+    clearTimeout(this.stall);
     try {
       this.pc.close();
     } catch {
@@ -167,7 +179,7 @@ const REFUSALS: Record<number, string> = {
   4005: 'That run has already started',
 };
 
-function socket(url: string, onMsg: (m: Record<string, unknown>) => void, onClose: (why: string) => void): WebSocket {
+function socket(url: string, onMsg: (m: Record<string, unknown>) => void, onClose: (why: string, code: number) => void): WebSocket {
   const ws = new WebSocket(url);
   ws.onmessage = (e) => {
     try {
@@ -176,7 +188,7 @@ function socket(url: string, onMsg: (m: Record<string, unknown>) => void, onClos
       /* ignore */
     }
   };
-  ws.onclose = (e) => onClose(REFUSALS[e.code] ?? (e.code === 1000 ? '' : 'Lost the connection to the co-op server'));
+  ws.onclose = (e) => onClose(REFUSALS[e.code] ?? (e.code === 1000 ? '' : 'Lost the connection to the co-op server'), e.code);
   return ws;
 }
 
@@ -314,18 +326,41 @@ export class HostSession {
   }
 }
 
-/** Joining someone's room. */
+/** reconnect attempts after a drop, and the wait (ms) before each */
+const RECONNECT_WAITS = [500, 1000, 2000, 3000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 5000];
+
+/** how long (ms) one reconnect attempt gets to connect */
+const ATTEMPT_MS = 12000;
+
+/** a guest's private rejoin key: lets the room and host recognise the same guest coming back */
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => CODE_CHARS[b % CODE_CHARS.length]).join('');
+
+/**
+ * Joining someone's room. If the connection drops once we've been in (Wi-Fi blip, phone
+ * switching networks, a tab put to sleep), the session quietly reconnects with the same rejoin
+ * key: the room replaces our old connection and the host hands us back our player.
+ */
 export class GuestSession {
   code: string;
   peer = 0;
   connected = false;
+  /** the private rejoin key, the same for every reconnect */
+  readonly key = newKey();
   private link: Link | null = null;
   private ws: WebSocket | null = null;
   private ended = false;
+  /** we've been in the room (so a drop means reconnect, not "couldn't join") */
+  private joined = false;
+  /** reconnect attempt in progress (0: not reconnecting) */
+  private attempt = 0;
+  private retry = 0;
+  private watch = 0;
   onChange = () => {};
   onMsg = (_m: HostMsg) => {};
   onSnapshot = (_buf: ArrayBuffer) => {};
   onEnd = (_why: string) => {};
+  /** the connection dropped and we're trying to get back in (true), or we're back (false) */
+  onReconnecting = (_on: boolean) => {};
   /** the host is leaving and handing the game over: a new host will connect (show a notice) */
   onMigrate = (_to: string) => {};
   /** we've been made the host: here's our room socket to keep */
@@ -338,27 +373,74 @@ export class GuestSession {
     private hello: Extract<GuestMsg, { t: 'hello' }>,
   ) {
     this.code = code.toUpperCase().trim();
+    this.hello = { ...hello, key: this.key };
   }
 
   private ice: RTCIceServer[] = STUN;
 
+  get reconnecting() {
+    return this.attempt > 0;
+  }
+
   open() {
     if (this.ended) return;
-    this.ws = socket(
-      `${ROOMS_URL}/room/${this.code}?role=guest`,
-      (m) => this.fromServer(m),
-      (why) => {
-        // once the direct link is up, the room's socket going away doesn't matter
-        if (this.ended) return;
-        if (!this.connected || why) this.end(why || 'Lost the connection to the host');
+    const ws = (this.ws = socket(
+      `${ROOMS_URL}/room/${this.code}?role=guest&key=${this.key}`,
+      (m) => this.ws === ws && this.fromServer(m),
+      (why, code) => {
+        if (this.ended || this.ws !== ws) return;
+        // the room is gone, or we were never in: that's the end
+        if (code === 4004) return this.end(this.joined ? 'The host left' : why);
+        if (!this.joined) return this.end(why || 'Lost the connection to the host');
+        // (the room tells the host we've gone, so the host drops our link too): get back in
+        this.dropped();
       },
-    );
+    ));
+    // a reconnect that doesn't get through in time: try again
+    clearTimeout(this.watch);
+    if (this.joined) this.watch = window.setTimeout(() => !this.connected && this.ws === ws && this.dropped(), ATTEMPT_MS);
+  }
+
+  /** We were in and the connection went: tear it down and try again, a few times. */
+  private dropped() {
+    if (this.ended) return;
+    clearTimeout(this.migrating);
+    this.migrating = 0;
+    this.teardown();
+    if (this.attempt >= RECONNECT_WAITS.length) return this.end('Lost the connection to the host');
+    if (this.attempt === 0) this.onReconnecting(true);
+    const wait = RECONNECT_WAITS[this.attempt++];
+    clearTimeout(this.retry);
+    this.retry = window.setTimeout(() => this.open(), wait);
+  }
+
+  private teardown() {
+    const link = this.link;
+    const ws = this.ws;
+    this.link = null;
+    this.ws = null;
+    this.connected = false;
+    link?.close();
+    if (ws) {
+      ws.onclose = null;
+      ws.onmessage = null;
+      try {
+        ws.close(1000);
+      } catch {
+        /* closed */
+      }
+    }
+    this.onChange();
   }
 
   /** The host said it's leaving and handing over to `to`. */
   migrate(to: string) {
     if (this.migrating) return;
-    this.migrating = window.setTimeout(() => this.end('The host left'), 10000);
+    // no new host in time: try the room again (whoever's hosting now will let us back in)
+    this.migrating = window.setTimeout(() => {
+      this.migrating = 0;
+      this.dropped();
+    }, 10000);
     this.onMigrate(to);
   }
 
@@ -377,6 +459,7 @@ export class GuestSession {
     } else if (m.t === 'promoted') {
       // we're the host now: hand our room socket over and stop being a guest
       clearTimeout(this.migrating);
+      clearTimeout(this.retry);
       this.migrating = 0;
       this.ended = true;
       const ws = this.ws!;
@@ -385,19 +468,24 @@ export class GuestSession {
       this.link = null;
       old?.close();
       this.onPromoted(ws, this.ice);
-    }
-    else if (m.t === 'signal') {
+    } else if (m.t === 'signal') {
       if (!this.link) {
         const link = (this.link = new Link(false, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: 0, data })), this.ice, (diag) =>
           this.ws?.send(JSON.stringify({ t: 'diag', ...diag })),
         ));
         link.onOpen = () => {
           this.connected = true;
+          this.joined = true;
+          clearTimeout(this.watch);
           if (this.migrating) {
             clearTimeout(this.migrating);
             this.migrating = 0;
           }
           link.sendRel(this.hello);
+          if (this.attempt) {
+            this.attempt = 0;
+            this.onReconnecting(false);
+          }
           this.onChange();
         };
         link.onRel = (msg) => {
@@ -409,8 +497,11 @@ export class GuestSession {
         link.onFast = (buf) => this.onSnapshot(buf);
         link.onClose = () => {
           // (an old host's link closing during a hand-off is expected)
-          if (this.link !== link || this.migrating) return;
-          this.end(link.everOpened ? 'Lost the connection to the host' : "Couldn't connect to the host: one of your networks blocks direct connections");
+          if (this.link !== link || this.migrating || this.ended) return;
+          if (this.joined) return this.dropped();
+          // never got through: during a reconnect, try again; on a first join, say why
+          if (this.attempt) return this.dropped();
+          this.end("Couldn't connect to the host: one of your networks blocks direct connections");
         };
       }
       void this.link.signal(m.data as Signal);
@@ -427,9 +518,13 @@ export class GuestSession {
   private end(why: string) {
     if (this.ended) return;
     this.ended = true;
-    this.connected = false;
-    this.link?.close();
-    this.ws?.close(1000);
+    clearTimeout(this.retry);
+    clearTimeout(this.watch);
+    clearTimeout(this.migrating);
+    const wasReconnecting = this.attempt > 0;
+    this.attempt = 0;
+    this.teardown();
+    if (wasReconnecting) this.onReconnecting(false);
     this.onEnd(why);
   }
 
