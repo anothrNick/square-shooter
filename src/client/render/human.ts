@@ -583,9 +583,10 @@ export interface Corpse {
   slide: number;
   /** how far over it ends up, radians (≈ π/2 is flat out) */
   tilt: number;
-  /** blown: full turns in the air; how high it flies */
-  turns: number;
+  /** blown: how high it flies */
   lift: number;
+  /** where the arms and legs end up once it's lying still */
+  rest: Limbs;
   /** blackened by fire or a blast */
   charred: boolean;
   /** a dropped gun clatters to the ground beside it */
@@ -595,6 +596,29 @@ export interface Corpse {
 }
 
 export const CORPSE_LIFE = 8;
+
+/**
+ * Joint angles of a body, in radians, relative to the body hanging straight (0 = arm/leg along
+ * the body). For the left limbs + swings outward; for the right limbs − does. Elbows and knees
+ * bend relative to the upper limb.
+ */
+export interface Limbs {
+  armL: number;
+  armR: number;
+  elbowL: number;
+  elbowR: number;
+  legL: number;
+  legR: number;
+  kneeL: number;
+  kneeR: number;
+}
+
+const HANG: Limbs = { armL: 0.12, armR: -0.12, elbowL: 0.1, elbowR: -0.1, legL: 0.03, legR: -0.03, kneeL: 0, kneeR: 0 };
+const mixLimbs = (a: Limbs, b: Limbs, t: number): Limbs => {
+  const o = {} as Limbs;
+  for (const key of Object.keys(a) as (keyof Limbs)[]) o[key] = a[key] + (b[key] - a[key]) * t;
+  return o;
+};
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
@@ -620,73 +644,123 @@ interface Pose {
   down: boolean;
   /** seconds since it hit the ground */
   since: number;
+  limbs: Limbs;
 }
+
+/** 0 → 1 → 0 over the span */
+const bell = (t: number) => Math.sin(clamp01(t) * Math.PI);
 
 function corpsePose(k: Corpse): Pose {
   const t = k.age;
   const flat = (e: number) => 1 - 0.3 * e; // lying bodies are foreshortened across
+  const f = k.fall;
+  /**
+   * Limbs through a fall from `t0` lasting `dur`: they fling the opposite way to the fall
+   * (inertia) on the way down, then settle into the resting sprawl.
+   */
+  const falling = (t0: number, dur: number, fling = 1): Limbs => {
+    const p = (t - t0) / dur;
+    const settle = easeOut(clamp01((t - t0) / (dur + 0.18)));
+    const base = mixLimbs(HANG, k.rest, settle);
+    const g = bell(p) * fling;
+    return {
+      ...base,
+      armL: base.armL - f * 1.5 * g,
+      armR: base.armR - f * 1.5 * g,
+      elbowL: base.elbowL + 0.5 * g,
+      elbowR: base.elbowR - 0.5 * g,
+      legL: base.legL - f * 0.45 * g,
+      legR: base.legR - f * 0.25 * g,
+      kneeL: base.kneeL + 0.5 * g,
+      kneeR: base.kneeR + 0.3 * g,
+    };
+  };
   switch (k.style) {
     case 'topple': {
       const T = 0.26 + k.r * 0.12;
       const e = t < T ? easeOutBack(t / T) : 1;
       const s = easeOut(clamp01(t / T)) * k.slide;
-      return { ox: k.dx * s, oy: k.dy * s * 0.7, up: 0, angle: k.tilt * e * k.fall, sx: flat(clamp01(t / T)), sy: 1, char: 0, down: t >= T, since: t - T };
+      return { ox: k.dx * s, oy: k.dy * s * 0.7, up: 0, angle: k.tilt * e * f, sx: flat(clamp01(t / T)), sy: 1, char: 0, down: t >= T, since: t - T, limbs: falling(0, T) };
     }
     case 'stagger': {
-      // two stumbling steps back with the hit, swaying, then over
+      // two stumbling steps back with the hit, arms windmilling, then over
       const S = 0.42;
       const T = 0.26;
       const step = easeOut(clamp01(t / S)) * k.slide;
-      const sway = t < S ? Math.sin((t / S) * Math.PI * 2) * 0.18 * -k.fall : 0;
+      const ph = (t / S) * Math.PI * 2;
+      const sway = t < S ? Math.sin(ph) * 0.18 * -f : 0;
       const e = t < S ? 0 : t < S + T ? easeOutBack((t - S) / T) : 1;
-      const bob = t < S ? -Math.abs(Math.sin((t / S) * Math.PI * 2)) * 2 : 0;
-      return { ox: k.dx * step, oy: k.dy * step * 0.7 + bob, up: 0, angle: sway + k.tilt * e * k.fall, sx: flat(e), sy: 1, char: 0, down: t >= S + T, since: t - S - T };
+      const bob = t < S ? -Math.abs(Math.sin(ph)) * 2 : 0;
+      let limbs: Limbs;
+      if (t < S) {
+        const w = Math.sin(ph * 1.5);
+        limbs = { armL: 0.9 + w * 0.9, armR: -0.9 + w * 0.9, elbowL: 0.6, elbowR: -0.6, legL: Math.sin(ph) * 0.45, legR: -Math.sin(ph) * 0.45, kneeL: Math.max(0, -Math.sin(ph)) * 0.6, kneeR: Math.max(0, Math.sin(ph)) * 0.6 };
+        limbs = mixLimbs(HANG, limbs, clamp01(t / 0.08));
+      } else {
+        const from: Limbs = { armL: 0.9, armR: -0.9, elbowL: 0.6, elbowR: -0.6, legL: 0, legR: 0, kneeL: 0, kneeR: 0 };
+        const fl = falling(S, T);
+        limbs = mixLimbs(from, fl, clamp01((t - S) / 0.12));
+      }
+      return { ox: k.dx * step, oy: k.dy * step * 0.7 + bob, up: 0, angle: sway + k.tilt * e * f, sx: flat(e), sy: 1, char: 0, down: t >= S + T, since: t - S - T, limbs };
     }
     case 'crumple': {
-      // knees go (the body shortens), then it folds over into a heap
+      // knees go (legs fold under, the body sinks), then it folds over into a heap
       const K = 0.22;
       const T = 0.3;
       const knees = easeOut(clamp01(t / K));
       const over = t < K ? 0 : easeOut(clamp01((t - K) / T));
-      return { ox: k.dx * k.slide * over, oy: 0, up: 0, angle: k.fall * (0.12 * knees + (k.tilt - 0.12) * over), sx: flat(over * 0.6), sy: 1 - 0.38 * knees, char: 0, down: t >= K + T, since: t - K - T };
+      const kneel: Limbs = { armL: 0.25, armR: -0.25, elbowL: 0.5, elbowR: -0.5, legL: -0.5, legR: -0.35, kneeL: 1.5, kneeR: 1.3 };
+      const limbs = t < K ? mixLimbs(HANG, kneel, knees) : mixLimbs(kneel, k.rest, over);
+      return { ox: k.dx * k.slide * over, oy: 0, up: 0, angle: f * (0.12 * knees + (k.tilt - 0.12) * over), sx: flat(over * 0.6), sy: 1 - 0.3 * knees, char: 0, down: t >= K + T, since: t - K - T, limbs };
     }
     case 'blown': {
+      // thrown by the blast: a tumble, not a spin (a little over-rotation that settles), limbs flailing
       const T = 0.5 + k.r * 0.2;
       const p = clamp01(t / T);
       const e = easeOut(p);
       const s = e * k.slide;
-      // after landing, a short tumble
-      const land = t < T ? 0 : 1;
+      const air = t < T;
+      const wob = Math.sin(p * Math.PI) * 0.45;
+      const fl = Math.sin(t * 24 + k.r * 7);
+      const settle = easeOut(clamp01((t - T * 0.6) / 0.35));
+      const flail: Limbs = { armL: 1.7 + fl * 0.6, armR: -1.7 + fl * 0.6, elbowL: 0.4 - fl * 0.4, elbowR: -0.4 - fl * 0.4, legL: 0.35 + fl * 0.3, legR: -0.35 + fl * 0.3, kneeL: 0.6 + fl * 0.4, kneeR: 0.4 - fl * 0.4 };
+      const limbs = mixLimbs(mixLimbs(HANG, flail, clamp01(t / 0.08)), k.rest, settle);
       return {
         ox: k.dx * s,
         oy: k.dy * s * 0.7,
         up: Math.sin(p * Math.PI) * k.lift,
-        angle: k.fall * (k.tilt * e + Math.PI * 2 * k.turns * e),
-        sx: flat(land ? 1 : e),
+        angle: f * (k.tilt * e + wob),
+        sx: flat(air ? e : 1),
         sy: 1,
         char: k.charred ? Math.min(1, t * 3) * 0.75 : 0,
-        down: t >= T,
+        down: !air,
         since: t - T,
+        limbs,
       };
     }
     case 'burn': {
-      // reels around on fire, blackening, then drops
+      // reels around on fire, arms beating at the flames, legs stumbling; then drops and curls up
       const F = 0.85 + k.r * 0.35;
       const T = 0.3;
       const jit = t < F ? Math.sin(t * 38 + k.r * 9) * 2 : 0;
       const sway = t < F ? Math.sin(t * 9 + k.r * 5) * 0.22 : 0;
       const wander = Math.min(t, F) * 18;
       const over = t < F ? 0 : easeOut(clamp01((t - F) / T));
+      const a = Math.sin(t * 22 + k.r * 7);
+      const st = Math.sin(t * 13);
+      const reel: Limbs = { armL: 2.4 + a * 0.5, armR: -2.4 + a * 0.5, elbowL: 0.9 + a * 0.5, elbowR: -0.9 + a * 0.5, legL: st * 0.4, legR: -st * 0.4, kneeL: Math.max(0, -st) * 0.7, kneeR: Math.max(0, st) * 0.7 };
+      const limbs = t < F ? mixLimbs(HANG, reel, clamp01(t / 0.12)) : mixLimbs(reel, k.rest, over);
       return {
         ox: k.dx * wander + jit,
         oy: k.dy * wander * 0.7,
         up: 0,
-        angle: sway * (1 - over) + k.tilt * over * k.fall,
+        angle: sway * (1 - over) + k.tilt * over * f,
         sx: flat(over),
-        sy: 1 - 0.25 * over,
+        sy: 1 - 0.2 * over,
         char: Math.min(1, t / (F + T)) * 0.85,
         down: t >= F + T,
         since: t - F - T,
+        limbs,
       };
     }
   }
@@ -798,27 +872,40 @@ export function drawCorpse(ctx: CanvasRenderingContext2D, k: Corpse) {
     ctx.fillStyle = color;
     ctx.fillRect(x, y, w, h);
   };
-  f(-6, -26, 5, 26, c(k.colors.pants, 0.8));
-  f(1, -26, 5, 26, c(k.colors.pants));
-  f(-6, -2, 6, 3, BOOTS);
-  f(1, -2, 6, 3, BOOTS);
-  f(-8, -32, 16, 7, c(k.colors.pants));
+  /** a two-part limb hinged at (px,py): upper part at `a`, lower part bent a further `bend` */
+  const limb = (px: number, py: number, a: number, bend: number, l1: number, l2: number, w: number, upper: string, lower: string, end: string, endW: number, endH: number) => {
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(a);
+    ctx.fillStyle = upper;
+    ctx.fillRect(-w / 2, 0, w, l1 + 1);
+    ctx.translate(0, l1);
+    ctx.rotate(bend);
+    ctx.fillStyle = lower;
+    ctx.fillRect(-w / 2, 0, w, l2);
+    ctx.fillStyle = end;
+    ctx.fillRect(-endW / 2, l2 - 1, endW, endH);
+    ctx.restore();
+  };
+  const L = pose.limbs;
+  const pants = c(k.colors.pants);
+  const pantsD = c(k.colors.pants, 0.8);
+  const sleeve = c(k.colors.shirt, 0.85);
+  const sleeveD = c(k.colors.shirt, 0.72);
+  const skin = c(k.colors.skin);
+  // the far-side limbs first, then the body, then the near-side limbs
+  limb(-3.5, -27, L.legL, L.kneeL, 13, 13, 5, pantsD, pantsD, BOOTS, 6, 3);
+  limb(-8, -49, L.armL, L.elbowL, 8, 8, 4, sleeveD, sleeveD, skin, 4, 3);
+  f(-8, -32, 16, 7, pants);
   f(-8, -51, 16, 20, c(k.colors.shirt));
   f(-8, -34, 16, 3, BELT);
-  if (k.style === 'burn' && !pose.down) {
-    // arms flailing
-    const a = Math.sin(k.age * 22 + k.r * 7);
-    f(-12, -60 + a * 4, 4, 14, c(k.colors.shirt, 0.85));
-    f(8, -60 - a * 4, 4, 14, c(k.colors.shirt, 0.85));
-  } else {
-    f(-11, -50, 4, 16, c(k.colors.shirt, 0.85)); // limp arms
-    f(7, -50, 4, 16, c(k.colors.shirt, 0.85));
-  }
-  f(-5, -63, 10, 11, c(k.colors.skin));
+  f(-5, -63, 10, 11, skin);
   if (!gear.hideHair) f(-5, -63, 10, 3, c(HAIR[k.id % HAIR.length]));
   if (gear.head?.[0]) {
     const g = gear.head[0];
     for (const r of g.rects) f(-5 + r[0], -63 + r[1], r[2], r[3], c(g.color));
   }
+  limb(3.5, -27, L.legR, L.kneeR, 13, 13, 5, pants, pants, BOOTS, 6, 3);
+  limb(8, -49, L.armR, L.elbowR, 8, 8, 4, sleeve, sleeve, skin, 4, 3);
   ctx.restore();
 }

@@ -345,6 +345,7 @@ function frame(now: number) {
       medicPulse(world, elapsed);
     }
     effects.update(live ? elapsed : 0);
+    if (!live) effects.settleShake(elapsed);
     updateCamera(world);
     if (world.phase === 'gameover' && lastPhase !== 'gameover') audio.gameOver();
     lastPhase = world.phase;

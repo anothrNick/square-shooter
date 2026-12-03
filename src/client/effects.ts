@@ -2,7 +2,7 @@ import { GUNS } from '../shared/guns';
 import type { ObstacleKind } from '../shared/level';
 import { MISSIONS } from '../shared/missions';
 import { OPERATORS } from '../shared/operators';
-import { CORPSE_LIFE, type Corpse, type DeathStyle } from './render/human';
+import { CORPSE_LIFE, type Corpse, type DeathStyle, type Limbs } from './render/human';
 
 export const WRECK_LIFE = 30;
 import type { GameEvent } from '../shared/types';
@@ -204,6 +204,14 @@ export class Effects {
     this.popups.push({ x, y, text, life: 1.2, color });
   }
 
+  /**
+   * Screen shake dies down in real time, even while the game is frozen (pause, level-up, game over)
+   * and `update` gets no time; otherwise the camera would jitter behind the menu forever.
+   */
+  settleShake(dt: number) {
+    this.shake = Math.max(0, this.shake - dt * 40);
+  }
+
   private add(x: number, y: number, vx: number, vy: number, size: number, grow: number, life: number, color: [number, number, number]) {
     this.particles.push({ x, y, vx, vy, size, grow, life, maxLife: life, color });
   }
@@ -253,7 +261,7 @@ export class Effects {
     if (this.flash && (this.flash.life -= dt) <= 0) this.flash = null;
     for (const m of this.muzzle) m.life -= dt;
     this.muzzle = this.muzzle.filter((m) => m.life > 0);
-    this.shake = Math.max(0, this.shake - dt * 40);
+    this.settleShake(dt);
     if (this.banner && (this.banner.life -= dt) <= 0) this.banner = null;
   }
 
@@ -328,10 +336,41 @@ function makeCorpse(e: DeathEvent): Corpse {
     dy,
     slide: blown ? (e.cause === 'blast' ? 40 + Math.random() * 45 : 24 + Math.random() * 20) : style === 'stagger' ? 16 + Math.random() * 14 : style === 'topple' ? Math.random() * 8 : 4,
     tilt: (Math.PI / 2) * (0.85 + Math.random() * 0.25),
-    turns: blown ? (e.cause === 'blast' ? 1 : Math.random() < 0.5 ? 0 : 1) : 0,
+    rest: restPose(style),
     lift: blown ? (e.cause === 'blast' ? 22 + Math.random() * 18 : 8 + Math.random() * 8) : 0,
     charred: e.cause === 'blast' || e.cause === 'fire',
     gun: e.kind !== 'tank' && Math.random() < 0.65,
     r: Math.random(),
   };
+}
+
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+
+/** Where the arms and legs end up: a loose sprawl, a heap, a spread-eagle or a curl, each a bit different. */
+function restPose(style: DeathStyle): Limbs {
+  switch (style) {
+    case 'crumple':
+      // folded heap: knees bent hard, arms tucked in
+      return { armL: rnd(0.1, 0.8), armR: -rnd(0.1, 0.8), elbowL: rnd(0.6, 1.4), elbowR: -rnd(0.6, 1.4), legL: rnd(-0.6, -0.1), legR: rnd(-0.5, 0), kneeL: rnd(1.1, 1.7), kneeR: rnd(0.8, 1.6) };
+    case 'blown':
+      // thrown flat: spread-eagle
+      return { armL: rnd(1.4, 2.6), armR: -rnd(1.4, 2.6), elbowL: rnd(-0.3, 0.5), elbowR: -rnd(-0.3, 0.5), legL: rnd(0.3, 0.65), legR: -rnd(0.3, 0.65), kneeL: rnd(0, 0.5), kneeR: rnd(-0.2, 0.4) };
+    case 'burn':
+      // curled up
+      return { armL: rnd(0.4, 1.2), armR: -rnd(0.4, 1.2), elbowL: rnd(1.4, 2.2), elbowR: -rnd(1.4, 2.2), legL: rnd(-0.9, -0.4), legR: rnd(-0.8, -0.3), kneeL: rnd(1.4, 2), kneeR: rnd(1.2, 1.9) };
+    default: {
+      // a loose sprawl: one arm flung out, the other anywhere; one knee often bent
+      const flung = Math.random() < 0.5;
+      return {
+        armL: flung ? rnd(1.6, 2.7) : rnd(0.2, 1.2),
+        armR: flung ? -rnd(0.2, 1.4) : -rnd(1.4, 2.7),
+        elbowL: rnd(-0.4, 0.9),
+        elbowR: -rnd(-0.4, 0.9),
+        legL: rnd(0.05, 0.5),
+        legR: -rnd(0, 0.45),
+        kneeL: Math.random() < 0.5 ? rnd(0.4, 1.1) : rnd(0, 0.2),
+        kneeR: Math.random() < 0.5 ? rnd(0.4, 1.1) : rnd(0, 0.2),
+      };
+    }
+  }
 }
