@@ -11,8 +11,9 @@ import { emptyInput, type Ally, type Human, type World } from '../shared/types';
 import { botTick } from '../shared/bot';
 import { Broadcaster, SNAPSHOT_EVERY } from '../net/broadcast';
 import { Mirror } from '../net/mirror';
-import { decodeInput, encodeInput, toInputState, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
+import { cleanChat, decodeInput, encodeInput, toInputState, type ChatLine, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
 import { GuestSession, HostSession, ROOMS_URL, type Guest } from './net';
+import { Chat } from './chat';
 import { MAX_PLAYERS, party, REVIVE_RADIUS, REVIVE_TIME } from '../shared/world';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
@@ -414,6 +415,12 @@ function frame(now: number, manual = false) {
 
   if (!world || onTitle) input.takeDodge();
   // M / N toggle music / sound anywhere (checked before the sim loop, which clears key presses)
+  // co-op chat: in the lobby it's always open; in a run, Enter opens it
+  // (in a run it steps aside while a menu is up: pause, cards, game over)
+  const lobby = onTitle || !world;
+  chat.show(!!net && (lobby || !overlay.isOpen), lobby);
+  chat.update();
+  if (net && world && !onTitle && !overlay.isOpen && !chat.isOpen && input.consumePress('Enter')) chat.open();
   if (input.consumePress('KeyM')) audio.setMusic(!audio.musicOn);
   if (input.consumePress('KeyN')) audio.setSfx(!audio.sfxOn);
 
@@ -665,6 +672,29 @@ let netNotice = '';
 
 const myName = () => OPERATORS[lead].callsign;
 
+const chat = new Chat();
+chat.onOpen = () => input.release(); // typing shouldn't leave you running in circles
+chat.onSend = (text) => {
+  const t = cleanChat(text);
+  if (!t || !net) return;
+  if (net.role === 'host') relayChat({ from: myName(), text: t, color: me?.playerNo ?? 0 });
+  else net.s.send({ t: 'chat', text: t });
+};
+/** host: show a line and pass it to every guest */
+function relayChat(line: ChatLine) {
+  chat.add(line);
+  if (net?.role === 'host') net.s.sendAll({ t: 'chat', ...line });
+}
+const notice = (text: string) => relayChat({ from: '', text, color: -1 });
+/** host: when each guest last chatted (a little flood protection) */
+const lastChat = new WeakMap<Guest, number>();
+/** a guest's name colour: their player number in a run, their place in the lobby otherwise */
+function colorOf(n: Extract<NetState, { role: 'host' }>, g: Guest): number {
+  const id = n.remote.get(g)?.playerId;
+  const p = id !== undefined ? world?.humans.find((h) => h.id === id) : undefined;
+  return p?.playerNo ?? n.s.ready.indexOf(g) + 1;
+}
+
 function coopInfo() {
   const players: LobbyPlayer[] =
     net?.role === 'host'
@@ -699,6 +729,7 @@ function hostCoop() {
   s.onLeave = (g) => {
     // their player carries on, played by the computer
     const r = n.remote.get(g);
+    if (g.hello) notice(`${g.hello.name} left${r && world && !onTitle ? ' (a bot takes over)' : ''}`);
     if (r && world) bots.add(r.playerId);
     n.remote.delete(g);
     n.bc?.forget(r?.playerId ?? -1);
@@ -706,6 +737,7 @@ function hostCoop() {
   s.onError = (why) => {
     netNotice = why;
     if (net === n) net = null;
+    chat.clear();
   };
   s.open();
 }
@@ -721,6 +753,7 @@ function joinCoop(code: string) {
   s.onEnd = (why) => {
     if (net !== n) return;
     net = null;
+    chat.clear();
     netNotice = why;
     if (!onTitle) bankRun();
     onTitle = true;
@@ -733,6 +766,7 @@ function leaveCoop() {
   if (!net) return;
   const n = net;
   net = null;
+  chat.clear();
   netNotice = '';
   if (n.role === 'host') n.s.close();
   else n.s.close();
@@ -766,6 +800,14 @@ function startHosted(seed: number, area: number) {
 }
 
 function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMsg) {
+  if (m.t === 'hello') return notice(`${m.name} joined`);
+  if (m.t === 'chat') {
+    const t = cleanChat(m.text);
+    const now = performance.now();
+    if (!t || now - (lastChat.get(g) ?? 0) < 400 || !g.hello) return;
+    lastChat.set(g, now);
+    return relayChat({ from: g.hello.name, text: t, color: colorOf(n, g) });
+  }
   if (m.t !== 'act' || !world) return;
   const r = n.remote.get(g);
   const h = r && world.humans.find((x) => x.id === r.playerId);
@@ -806,7 +848,8 @@ function broadcast(w: World) {
 }
 
 function guestHandle(n: Extract<NetState, { role: 'guest' }>, m: HostMsg) {
-  if (m.t === 'lobby') n.lobby = m.players;
+  if (m.t === 'chat') chat.add(m);
+  else if (m.t === 'lobby') n.lobby = m.players;
   else if (m.t === 'start') {
     // build the same stage from the host's seed; the host fills it in
     bankRun();

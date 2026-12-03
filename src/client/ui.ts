@@ -253,7 +253,7 @@ export class Overlay {
       if (this.mode === 'none') return;
       // typing a room code: only Enter (join) means anything
       if (e.target instanceof HTMLInputElement) {
-        if (e.code === 'Enter') {
+        if (e.code === 'Enter' && e.target.id === 'join-code') {
           e.preventDefault();
           this.run('join');
         }

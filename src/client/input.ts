@@ -37,6 +37,14 @@ export class LocalInput {
   mouseScreen = { x: 0, y: 0 };
   mouseDown = false;
 
+  /** let go of every key and button (e.g. when the chat box opens) */
+  release() {
+    this.keys.clear();
+    this.pressed.clear();
+    this.mouseDown = false;
+    this.dodgeQueued = false;
+  }
+
   /** switches on at the first touch, off again if a real mouse moves */
   touchMode = false;
   left: Stick | null = null;
@@ -55,6 +63,8 @@ export class LocalInput {
 
   constructor(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
+      // typing (chat, a room code) never drives the game
+      if (typing(e)) return;
       // (Alt is swallowed so it doesn't pop open browser menus; it doubles as the dodge key)
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'AltLeft', 'AltRight'].includes(e.code)) e.preventDefault();
       if (!e.repeat && (e.code === 'Space' || e.code === 'AltLeft' || e.code === 'AltRight')) this.dodgeQueued = true;
@@ -245,4 +255,10 @@ export class LocalInput {
   endFrame() {
     this.pressed.clear();
   }
+}
+
+/** a key press aimed at a text box */
+export function typing(e: Event): boolean {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
 }

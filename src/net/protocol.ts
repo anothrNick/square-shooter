@@ -13,7 +13,28 @@ import type { Meta } from './snapshot';
 /** guest → host, reliable */
 export type GuestMsg =
   | { t: 'hello'; name: string; lead: GunId; upgrades: Partial<Record<UpgradeId, number>> }
-  | { t: 'act'; a: 'choose' | 'reroll' | 'skip' | 'banish'; i?: number };
+  | { t: 'act'; a: 'choose' | 'reroll' | 'skip' | 'banish'; i?: number }
+  | { t: 'chat'; text: string };
+
+/** A chat line as everyone sees it (the host relays every message, so all see the same order). */
+export interface ChatLine {
+  from: string;
+  text: string;
+  /** player number for the name colour (-1: a system notice) */
+  color: number;
+}
+
+export const CHAT_MAX = 140;
+/** what a chat message may contain: trimmed, one line, not too long */
+export const cleanChat = (s: unknown) =>
+  typeof s === 'string'
+    ? s
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .trim()
+        .slice(0, CHAT_MAX)
+    : '';
+/** quick phrases (number keys while the chat box is open; buttons on touch) */
+export const QUICK_CHAT = ['Revive me!', 'On my way', 'Boss here!', 'Need help!', 'Nice!'];
 
 /** What a guest sees on the lobby list. */
 export interface LobbyPlayer {
@@ -64,6 +85,7 @@ export type HostMsg =
     }
   /** the host went back to the title: the run's over, stay in the room */
   | { t: 'stop' }
+  | ({ t: 'chat' } & ChatLine)
   | { t: 'end'; reason: string };
 
 // --- inputs (guest → host, unreliable, binary) -------------------------------------------------

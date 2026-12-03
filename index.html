@@ -604,6 +604,113 @@
         from { opacity: 0.55; }
         to { opacity: 1; }
       }
+      /* co-op chat: a feed bottom-left, a text box that opens with Enter */
+      #chat {
+        position: fixed;
+        left: max(16px, env(safe-area-inset-left));
+        bottom: calc(max(16px, env(safe-area-inset-bottom)) + 120px);
+        width: min(380px, calc(100vw - 32px));
+        z-index: 40;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        pointer-events: none;
+        font: 13px system-ui, sans-serif;
+        color: #fff;
+      }
+      #chat[hidden] {
+        display: none;
+      }
+      #chat .chat-feed {
+        max-height: 30vh;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      #chat .chat-line {
+        padding: 2px 6px;
+        background: rgba(0, 0, 0, 0.45);
+        width: fit-content;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        text-shadow: 0 1px 0 #000;
+        transition: opacity 0.6s;
+      }
+      #chat .chat-line.system {
+        color: #cfd8c8;
+        font-style: italic;
+      }
+      #chat:not(.open) .chat-line.old {
+        opacity: 0;
+      }
+      #chat .chat-bar,
+      #chat .chat-quick {
+        display: none;
+        pointer-events: auto;
+      }
+      #chat.open .chat-bar {
+        display: block;
+      }
+      #chat.open .chat-quick {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      #chat.open .chat-feed {
+        pointer-events: auto;
+        background: rgba(0, 0, 0, 0.35);
+        padding: 4px;
+      }
+      #chat .chat-bar input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border: 3px solid #000;
+        background: rgba(20, 24, 19, 0.95);
+        color: #fff;
+        font: inherit;
+        font-size: 16px; /* (no zoom-on-focus on iPhone) */
+      }
+      #chat .chat-quick button {
+        padding: 4px 8px;
+        border: 2px solid #000;
+        background: #262c25;
+        color: #eee;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #chat .chat-quick button:hover {
+        background: #3a3320;
+      }
+      #chat .chat-toggle {
+        display: none;
+        pointer-events: auto;
+        align-self: flex-start;
+        padding: 4px 8px;
+        border: 2px solid #000;
+        background: rgba(20, 24, 19, 0.85);
+        font-size: 16px;
+        cursor: pointer;
+      }
+      @media (pointer: coarse) {
+        #chat .chat-toggle {
+          display: block;
+        }
+      }
+      #chat.lobby .chat-toggle {
+        display: none;
+      }
+      #chat.lobby {
+        bottom: max(16px, env(safe-area-inset-bottom));
+      }
+      @media (max-width: 720px) {
+        /* the lobby panel fills a phone screen: keep the lobby chat small */
+        #chat.lobby .chat-feed {
+          max-height: 18vh;
+        }
+      }
       #slot-tip {
         position: fixed;
         z-index: 50;
