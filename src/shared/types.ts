@@ -253,6 +253,10 @@ export interface Ally {
   seed: number;
   /** dog number (0, 1) so two dogs pick different targets and spots */
   index: number;
+  /** dog: which side of its target it bites from (-1 left, 1 right), chosen once per target */
+  side: number;
+  /** dog: which way it faces (1 right, -1 left); only turns on a clear change of direction */
+  face: number;
 }
 
 /** Bullet positions are on the ground plane (see BULLET_Z). */

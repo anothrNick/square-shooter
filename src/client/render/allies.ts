@@ -11,7 +11,7 @@ const SADDLE = '#3a2a1c';
 const BELLY = '#d9b07a';
 
 export function drawDog(ctx: CanvasRenderingContext2D, a: Ally, time: number) {
-  const right = Math.cos(a.angle) >= 0;
+  const right = a.face >= 0;
   const x = Math.round(a.x);
   const y = Math.round(a.y);
   ctx.save();

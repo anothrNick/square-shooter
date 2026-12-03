@@ -75,6 +75,30 @@ describe('specialists', () => {
     expect(quiet).toBe(0);
   });
 
+  it('the dog never flickers left/right: in a scrum it turns around only now and then', () => {
+    const { w, p } = arena();
+    recruit(p, 'k9');
+    for (let i = 0; i < 8; i++) {
+      const e = spawnEnemy(w, ENEMIES[0], { x: 820 + (i % 4) * 40, y: 640 + Math.floor(i / 4) * 80 }, 1);
+      e.hp = e.maxHp = 300;
+    }
+    let last = 0;
+    let lastFlip = -999;
+    let closest = 999;
+    for (let i = 0; i < 60 * 15; i++) {
+      p.input = { ...emptyInput(), aimX: 1200, aimY: 700, fire: true };
+      step(w);
+      const d = w.allies.find((a) => a.kind === 'dog');
+      if (!d) continue;
+      if (last && d.face !== last) {
+        closest = Math.min(closest, i - lastFlip);
+        lastFlip = i;
+      }
+      last = d.face;
+    }
+    expect(closest).toBeGreaterThanOrEqual(6); // never two turns within a tenth of a second
+  });
+
   it('Pack Hunt: two dogs, and their bites stun', () => {
     const { w, p } = arena();
     recruit(p, 'k9');

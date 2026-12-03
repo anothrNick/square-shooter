@@ -40,7 +40,7 @@ export function stepAllies(w: World) {
 }
 
 function newAlly(w: World, kind: Ally['kind'], ownerId: number, at: Vec, index = 0): Ally {
-  return { id: w.nextId++, kind, ownerId, x: at.x, y: at.y, z: kind === 'drone' ? 46 : 0, targetId: 0, cooldown: 0, life: 0, angle: 0, moving: false, animTime: 0, biting: false, seed: nextRandom(w.rng) * 1000, index };
+  return { id: w.nextId++, kind, ownerId, x: at.x, y: at.y, z: kind === 'drone' ? 46 : 0, targetId: 0, cooldown: 0, life: 0, angle: 0, moving: false, animTime: 0, biting: false, seed: nextRandom(w.rng) * 1000, index, side: 1, face: 1 };
 }
 
 const dist = (a: Vec, b: Vec) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -133,18 +133,23 @@ function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
       const options = enemiesNear(w, pf, def.range, false).filter((e) => lineWalkable(w.nav, d, foot(e)));
       t = nearest(d, options.filter((e) => !taken.has(e.id))) ?? nearest(d, options);
     }
+    // a new target: pick the side to bite from once (the near side), so it doesn't dither
+    if (t && t.id !== d.targetId) d.side = d.x < foot(t).x ? -1 : 1;
     d.targetId = t?.id ?? 0;
+    const wasBiting = d.biting;
     d.biting = false;
 
     let goal: Vec;
     if (t) {
       const tf = foot(t);
-      goal = { x: tf.x + (d.x < tf.x ? -11 : 11), y: tf.y + 2 };
-      if (dist(d, goal) < 8) {
+      goal = { x: tf.x + d.side * 11, y: tf.y + 2 };
+      // latch on when close; once latched, hang on through a little jostling
+      if (dist(d, goal) < (wasBiting ? 16 : 8)) {
         // jaws locked: it can't move, and with Pack Hunt it can't shoot either
         d.moving = false;
         d.biting = true;
-        d.angle = tf.x >= d.x ? 0 : Math.PI;
+        d.face = -d.side; // facing the target
+        d.angle = d.face > 0 ? 0 : Math.PI;
         t.pinned = Math.max(t.pinned, BITE_PIN);
         if (g.evolved) t.stunned = Math.max(t.stunned, BITE_STUN);
         if (d.cooldown <= 0) {
@@ -180,11 +185,15 @@ function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
     const step = Math.min(dl, speed * DT);
     const nx = d.x + (dx / dl) * step;
     const ny = d.y + (dy / dl) * step;
+    const x0 = d.x;
     if (isWalkable(w.nav, { x: nx, y: d.y })) d.x = nx;
     if (isWalkable(w.nav, { x: d.x, y: ny })) d.y = ny;
     d.moving = true;
     d.animTime += DT * (speed / 160);
     d.angle = Math.atan2(dy, dx);
+    // turn around only on a clear sideways run (not tiny shuffles or straight up/down)
+    const vx = (d.x - x0) / DT;
+    if (Math.abs(vx) > 40 && Math.abs(dx) > Math.abs(dy) * 0.35) d.face = vx > 0 ? 1 : -1;
   }
 }
 
