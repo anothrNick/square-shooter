@@ -9,7 +9,29 @@ import type { GuestMsg, HostMsg } from '../net/protocol';
 export const ROOMS_URL: string | null =
   (import.meta.env.VITE_ROOMS_URL as string | undefined) ?? (location.hostname === 'localhost' || location.hostname === '127.0.0.1' ? 'ws://localhost:8787' : null);
 
-const ICE: RTCIceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+const STUN: RTCIceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+
+/**
+ * ICE servers from the room server: STUN, plus TURN relay credentials when it has a TURN key, so
+ * players whose routers won't connect directly still can (through Cloudflare's relay).
+ */
+let iceFetch: Promise<{ servers: RTCIceServer[]; relay: boolean }> | null = null;
+function iceServers() {
+  iceFetch ??= (async () => {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 4000);
+      const r = await fetch(`${ROOMS_URL!.replace(/^ws/, 'http')}/ice`, { signal: ctl.signal });
+      clearTimeout(t);
+      const body = (await r.json()) as { iceServers: RTCIceServer[]; relay: boolean };
+      return { servers: body.iceServers?.length ? body.iceServers : STUN, relay: !!body.relay };
+    } catch {
+      iceFetch = null; // try again next time
+      return { servers: STUN, relay: false };
+    }
+  })();
+  return iceFetch;
+}
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const newCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
 
@@ -17,7 +39,7 @@ type Signal = { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
 
 /** One WebRTC connection to another player. */
 class Link {
-  private pc = new RTCPeerConnection({ iceServers: ICE });
+  private pc: RTCPeerConnection;
   private rel: RTCDataChannel | null = null;
   private fast: RTCDataChannel | null = null;
   private pendingIce: RTCIceCandidateInit[] = [];
@@ -31,10 +53,17 @@ class Link {
   constructor(
     initiator: boolean,
     private sendSignal: (s: Signal) => void,
+    ice: RTCIceServer[],
+    /** reports how the connection went (for the room server's logs) */
+    private report: (diag: Record<string, unknown>) => void = () => {},
   ) {
+    this.pc = new RTCPeerConnection({ iceServers: ice });
     this.pc.onicecandidate = (e) => e.candidate && this.sendSignal({ ice: e.candidate.toJSON() });
     this.pc.onconnectionstatechange = () => {
-      if (this.pc.connectionState === 'failed' || this.pc.connectionState === 'closed') this.close();
+      const st = this.pc.connectionState;
+      if (st === 'connected') void this.route().then((r) => this.report({ state: st, ...r }));
+      if (st === 'failed') this.report({ state: st, relays: ice.some((s) => String(s.urls).includes('turn')) });
+      if (st === 'failed' || st === 'closed') this.close();
     };
     if (initiator) {
       this.wire(this.pc.createDataChannel('rel', { ordered: true }));
@@ -42,6 +71,31 @@ class Link {
       void this.offer();
     } else this.pc.ondatachannel = (e) => this.wire(e.channel);
   }
+
+  /** which way the connection went: direct (host / srflx) or through the relay */
+  private async route(): Promise<Record<string, unknown>> {
+    try {
+      // (RTCStatsReport is a Map; this TS lib setup doesn't type it as one)
+      type Stat = { type: string; selectedCandidatePairId?: string; nominated?: boolean; state?: string; localCandidateId?: string; remoteCandidateId?: string; candidateType?: string; protocol?: string };
+      const stats = (await this.pc.getStats()) as unknown as Map<string, Stat>;
+      let pair: Stat | undefined;
+      stats.forEach((s) => {
+        if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId);
+      });
+      if (!pair) stats.forEach((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded' && (pair ??= s));
+      const local = pair?.localCandidateId ? stats.get(pair.localCandidateId) : undefined;
+      const remote = pair?.remoteCandidateId ? stats.get(pair.remoteCandidateId) : undefined;
+      return { local: local?.candidateType, remote: remote?.candidateType, protocol: local?.protocol };
+    } catch {
+      return {};
+    }
+  }
+
+  /** opened at some point (vs. never got through at all) */
+  get everOpened() {
+    return this.wasOpen;
+  }
+  private wasOpen = false;
 
   private async offer() {
     await this.pc.setLocalDescription(await this.pc.createOffer());
@@ -55,6 +109,7 @@ class Link {
     ch.onopen = () => {
       if (!this.open && this.rel?.readyState === 'open' && this.fast?.readyState === 'open') {
         this.open = true;
+        this.wasOpen = true;
         this.onOpen();
       }
     };
@@ -143,14 +198,17 @@ export class HostSession {
   onLeave = (_g: Guest) => {};
   onError = (_why: string) => {};
 
-  open(tries = 3) {
+  private ice: RTCIceServer[] = STUN;
+
+  async open(tries = 3) {
+    if (tries === 3) this.ice = (await iceServers()).servers;
     this.code = newCode();
     this.ws = socket(
       `${ROOMS_URL}/room/${this.code}?role=host`,
       (m) => this.fromServer(m),
       (why) => {
         if (this.ended) return;
-        if (why === REFUSALS[4001] && tries > 0) return this.open(tries - 1);
+        if (why === REFUSALS[4001] && tries > 0) return void this.open(tries - 1);
         this.ended = true;
         this.onError(why || 'The co-op room closed');
       },
@@ -161,7 +219,9 @@ export class HostSession {
   private fromServer(m: Record<string, unknown>) {
     const peer = Number(m.peer ?? m.from);
     if (m.t === 'join') {
-      const link = new Link(true, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: peer, data })));
+      const link = new Link(true, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: peer, data })), this.ice, (diag) =>
+        this.ws?.send(JSON.stringify({ t: 'diag', peer, ...diag })),
+      );
       const g: Guest = { peer, link, hello: null };
       this.guests.set(peer, g);
       link.onRel = (msg) => {
@@ -238,7 +298,11 @@ export class GuestSession {
     this.code = code.toUpperCase().trim();
   }
 
-  open() {
+  private ice: RTCIceServer[] = STUN;
+
+  async open() {
+    this.ice = (await iceServers()).servers;
+    if (this.ended) return;
     this.ws = socket(
       `${ROOMS_URL}/room/${this.code}?role=guest`,
       (m) => this.fromServer(m),
@@ -254,7 +318,9 @@ export class GuestSession {
     else if (m.t === 'closed') this.end('The host closed the room');
     else if (m.t === 'signal') {
       if (!this.link) {
-        const link = (this.link = new Link(false, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: 0, data }))));
+        const link = (this.link = new Link(false, (data) => this.ws?.send(JSON.stringify({ t: 'signal', to: 0, data })), this.ice, (diag) =>
+          this.ws?.send(JSON.stringify({ t: 'diag', ...diag })),
+        ));
         link.onOpen = () => {
           this.connected = true;
           link.sendRel(this.hello);
@@ -266,7 +332,8 @@ export class GuestSession {
           else this.onMsg(hm);
         };
         link.onFast = (buf) => this.onSnapshot(buf);
-        link.onClose = () => this.end('Lost the connection to the host');
+        link.onClose = () =>
+          this.end(link.everOpened ? 'Lost the connection to the host' : "Couldn't connect to the host: one of your networks blocks direct connections");
       }
       void this.link.signal(m.data as Signal);
     }
