@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { botTick } from '../src/shared/bot';
 import { ENEMIES, spawnEnemy } from '../src/shared/director';
 import { spawnBoss } from '../src/shared/bosses';
-import { applyChoice } from '../src/shared/progression';
+import { applyChoice, catchUp } from '../src/shared/progression';
 import { emptyInput } from '../src/shared/types';
-import { createWorld, foot, placeAtFoot, spawnHuman, step } from '../src/shared/world';
+import { createWorld, damageObstacle, foot, placeAtFoot, spawnHuman, step } from '../src/shared/world';
 import { Broadcaster } from '../src/net/broadcast';
 import { Mirror } from '../src/net/mirror';
 import { decodeInput, encodeInput, toInputState } from '../src/net/protocol';
@@ -72,6 +72,48 @@ describe('co-op netcode', () => {
     expect(me.prog!.level).toBe(guest.prog!.level);
     expect(me.guns.map((g) => g.id)).toEqual(guest.guns.map((g) => g.id));
     expect(gw.humans.find((h) => h.boss)?.boss?.id).toBe('juggernaut');
+  });
+
+  it('a late joiner gets the whole picture: cover broken before they joined is gone for them too', () => {
+    const { w, host } = game();
+    const b = new Broadcaster(w);
+    // the run goes on a while, and some cover gets destroyed
+    const breakable = w.level.obstacles.filter((o) => o.maxHp > 0).slice(0, 5);
+    for (const o of breakable) damageObstacle(w, o, 1e9);
+    for (let t = 0; t < 30; t++) {
+      step(w);
+      b.collect(w.events);
+      if (t % 3 === 0) b.build(w, []);
+    }
+    // now someone joins
+    const late = spawnHuman(w, { team: 'player', name: 'Late', x: 0, y: 0, guns: ['smg'] });
+    placeAtFoot(late, { x: foot(host).x + 40, y: foot(host).y });
+    b.welcome(late.id);
+    step(w);
+    b.collect(w.events);
+    const { snapshot, msgs } = b.build(w, [late.id]);
+    const gw = createWorld(55, undefined, 1);
+    const mirror = new Mirror(gw, late.id);
+    mirror.onTick(msgs.get(late.id)!);
+    mirror.onSnapshot(snapshot, 1);
+    expect(gw.level.obstacles.map((o) => o.id).sort()).toEqual(w.level.obstacles.map((o) => o.id).sort());
+    for (const o of breakable) expect(gw.level.obstacles.some((x) => x.id === o.id)).toBe(false);
+    expect(gw.runTime).toBeCloseTo(w.runTime);
+    expect(mirror.ready).toBe(true);
+  });
+
+  it('a late joiner starts at the party level, with cards picked for the levels they missed', () => {
+    const { w, host } = game();
+    host.prog!.level = 9;
+    host.prog!.xp = 7;
+    host.prog!.xpNext = 50;
+    const late = spawnHuman(w, { team: 'player', name: 'Late', x: 0, y: 0, guns: ['smg'] });
+    expect(catchUp(w, late, host)).toBe(8);
+    expect(late.prog!.level).toBe(9);
+    expect(late.prog!.xp).toBe(7);
+    expect(late.prog!.pending).toBe(0);
+    const owned = late.guns.reduce((n, g) => n + g.level, 0) + Object.values(late.prog!.passives).reduce((n, l) => n + (l ?? 0), 0) + (late.prog!.medic?.level ?? 0);
+    expect(owned).toBeGreaterThan(1 + 4); // most of the 8 missed levels went into upgrades
   });
 
   it('snapshots stay a sensible size in a busy fight', () => {

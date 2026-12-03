@@ -419,6 +419,29 @@ export function rerollChoices(w: World, h: Human): boolean {
   return true;
 }
 
+/**
+ * Co-op, joining a run in progress: you come in at the party's level and XP (so everyone keeps
+ * levelling together), with a card picked for you for each level you missed, so nobody waits on
+ * a pile of catch-up screens.
+ */
+export function catchUp(w: World, h: Human, party: Human): number {
+  const p = h.prog;
+  const q = party.prog;
+  if (!p || !q || q.level <= p.level) return 0;
+  const missed = q.level - p.level;
+  for (let i = 0; i < missed; i++) {
+    const cards = rollChoices(h, () => nextRandom(w.rng));
+    // patch-up cards are wasted on a fresh player: take the first real upgrade
+    const pick = cards.find((c) => c.kind !== 'heal' && c.kind !== 'armor') ?? cards[0];
+    if (pick) applyChoice(h, pick);
+  }
+  p.level = q.level;
+  p.xp = q.xp;
+  p.xpNext = q.xpNext;
+  p.pending = 0;
+  return missed;
+}
+
 /** XP you get back for skipping the level-up currently on screen. */
 export function skipRefund(h: Human): number {
   const p = h.prog;

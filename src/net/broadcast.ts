@@ -1,3 +1,4 @@
+import type { Obstacle } from '../shared/level';
 import type { GameEvent, Human, World } from '../shared/types';
 import { Writer } from './codec';
 import type { HostMsg, ObstacleDiff, PrivateState, RunState } from './protocol';
@@ -26,9 +27,22 @@ export class Broadcaster {
   private obsHp = new Map<number, number>();
   private count = 0;
   private lastPhase = '';
+  /** the stage as generated (what a guest builds from the seed), to bring late joiners up to date */
+  private baseline = new Map<number, Obstacle>();
+  /** guests who just joined: their next message carries the whole picture */
+  private fresh = new Set<number>();
 
   constructor(w: World) {
-    for (const o of w.level.obstacles) this.obsHp.set(o.id, o.hp);
+    for (const o of w.level.obstacles) {
+      this.obsHp.set(o.id, o.hp);
+      this.baseline.set(o.id, { ...o });
+    }
+  }
+
+  /** A guest joined a run in progress (or came back): send them everything, not just what changed. */
+  welcome(playerId: number) {
+    this.sent.delete(playerId);
+    this.fresh.add(playerId);
   }
 
   /** after every host step */
@@ -51,6 +65,7 @@ export class Broadcaster {
       : undefined;
     const ev = this.events;
     this.events = [];
+    const fullSt = (): RunState => ({ phase: w.phase, runTime: w.runTime, kills: w.kills, assault: w.director.assault, stats: w.stats, missions: w.missions });
     const people: Human[] = [...w.humans, ...w.squad];
     const msgs = new Map<number, Extract<HostMsg, { t: 'tick' }>>();
     for (const id of guestIds) {
@@ -74,8 +89,17 @@ export class Broadcaster {
         msg.pal = this.pal.colors.slice(s.pal).map((c, i) => [s!.pal + i, c]);
         s.pal = this.pal.colors.length;
       }
-      if (obs) msg.obs = obs;
-      if (st) msg.st = st;
+      if (this.fresh.has(id)) {
+        // a late joiner's stage is the generated one: every bit of cover broken or added since, and the run's state
+        this.fresh.delete(id);
+        const full = this.fullObstacles(w);
+        if (full) msg.obs = full;
+        msg.st = st ?? fullSt();
+        msg.ev = [];
+      } else {
+        if (obs) msg.obs = obs;
+        if (st) msg.st = st;
+      }
       const me = w.humans.find((h) => h.id === id);
       if (me?.prog) {
         const priv: PrivateState = { prog: me.prog, guns: me.guns, stamina: Math.round(me.stamina), winded: me.winded };
@@ -88,6 +112,21 @@ export class Broadcaster {
       msgs.set(id, msg);
     }
     return { snapshot, msgs };
+  }
+
+  /** Everything about the cover that differs from the generated stage. */
+  private fullObstacles(w: World): ObstacleDiff | undefined {
+    const add = [];
+    const hp: [number, number][] = [];
+    const now = new Set<number>();
+    for (const o of w.level.obstacles) {
+      now.add(o.id);
+      const base = this.baseline.get(o.id);
+      if (!base) add.push({ ...o });
+      else if (base.hp !== o.hp) hp.push([o.id, Math.round(o.hp)]);
+    }
+    const del = [...this.baseline.keys()].filter((id) => !now.has(id));
+    return add.length || del.length || hp.length ? { add, del, hp } : undefined;
   }
 
   private obstacleDiff(w: World): ObstacleDiff | undefined {

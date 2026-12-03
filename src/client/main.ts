@@ -6,7 +6,7 @@ import { clamp } from '../shared/math';
 import { AFFIX_INFO } from '../shared/elites';
 import { RALLY_RADIUS } from '../shared/bosses';
 import { applyMeta, buyLead, buyUpgrade, leadUnlocked, newMeta, parseMeta, recordRun, type MetaState } from '../shared/meta';
-import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
+import { banishChoice, catchUp, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import { emptyInput, type Ally, type Human, type World } from '../shared/types';
 import { botTick } from '../shared/bot';
 import { Broadcaster, SNAPSHOT_EVERY } from '../net/broadcast';
@@ -14,7 +14,7 @@ import { Mirror } from '../net/mirror';
 import { cleanChat, decodeInput, encodeInput, toInputState, type ChatLine, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
 import { GuestSession, HostSession, ROOMS_URL, type Guest } from './net';
 import { Chat } from './chat';
-import { MAX_PLAYERS, party, REVIVE_RADIUS, REVIVE_TIME } from '../shared/world';
+import { MAX_PLAYERS, party, players, REVIVE_RADIUS, REVIVE_TIME } from '../shared/world';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
@@ -698,7 +698,7 @@ try {
 // --- online co-op ---------------------------------------------------------------------------------
 
 type NetState =
-  | { role: 'host'; s: HostSession; bc: Broadcaster | null; remote: Map<Guest, { playerId: number; input: NetInput | null; dodges: number }>; ticks: number }
+  | { role: 'host'; s: HostSession; bc: Broadcaster | null; remote: Map<Guest, { playerId: number; input: NetInput | null; dodges: number }>; ticks: number; seed: number }
   | { role: 'guest'; s: GuestSession; mirror: Mirror | null; seq: number; dodges: number; lobby: LobbyPlayer[] };
 let net: NetState | null = null;
 /** why the last co-op session ended (shown on the title screen) */
@@ -750,7 +750,7 @@ function hostCoop() {
   if (!ROOMS_URL || net) return;
   netNotice = '';
   const s = new HostSession();
-  const n: Extract<NetState, { role: 'host' }> = { role: 'host', s, bc: null, remote: new Map(), ticks: 0 };
+  const n: Extract<NetState, { role: 'host' }> = { role: 'host', s, bc: null, remote: new Map(), ticks: 0, seed: 0 };
   net = n;
   const lobby = () => s.sendAll({ t: 'lobby', players: coopInfo().players });
   s.onChange = lobby;
@@ -813,28 +813,63 @@ function startHosted(seed: number, area: number) {
   const n = net;
   n.remote.clear();
   me.name = myName();
-  const ready = n.s.ready;
-  ready.forEach((g, i) => {
-    const h = g.hello!;
-    const info = OPERATORS[h.lead];
-    const classic = h.lead === 'pistol';
-    const p = spawnHuman(world!, { team: 'player', name: h.name, x: 0, y: 0, guns: [h.lead], shirt: classic ? '#9a9a9a' : info.shirt, pants: classic ? undefined : info.pants });
-    if (!classic) {
-      p.look = `op_${h.lead}`;
-      p.colors.skin = info.skin;
-    }
-    applyMeta(p, { ...newMeta(), upgrades: h.upgrades });
-    placeAtFoot(p, { x: world!.level.playerSpawn.x + 36 * (i + 1), y: world!.level.playerSpawn.y + 12 * (i % 2) });
+  n.seed = seed;
+  n.s.ready.forEach((g, i) => {
+    const p = spawnGuest(world!, g, { x: world!.level.playerSpawn.x + 36 * (i + 1), y: world!.level.playerSpawn.y + 12 * (i % 2) });
     n.remote.set(g, { playerId: p.id, input: null, dodges: 0 });
     n.s.send(g, { t: 'start', seed, area, you: p.id });
   });
-  if (ready.length) n.s.lock();
+  // (the room stays open: friends can join a run that's already going)
   n.bc = new Broadcaster(world);
   n.ticks = 0;
 }
 
+/** A guest's player: their operator, outfit and field upgrades. */
+function spawnGuest(w: World, g: Guest, at: { x: number; y: number }): Human {
+  const h = g.hello!;
+  const info = OPERATORS[h.lead];
+  const classic = h.lead === 'pistol';
+  const p = spawnHuman(w, { team: 'player', name: h.name, x: 0, y: 0, guns: [h.lead], shirt: classic ? '#9a9a9a' : info.shirt, pants: classic ? undefined : info.pants });
+  if (!classic) {
+    p.look = `op_${h.lead}`;
+    p.colors.skin = info.skin;
+  }
+  applyMeta(p, { ...newMeta(), upgrades: h.upgrades });
+  placeAtFoot(p, at);
+  return p;
+}
+
+/**
+ * Someone joined while a run is going. If a bot is playing a player of theirs (they dropped
+ * out earlier), they take it back; otherwise they drop in next to a teammate at the party's level.
+ */
+function joinRun(n: Extract<NetState, { role: 'host' }>, g: Guest) {
+  const w = world!;
+  const name = g.hello!.name;
+  const taken = new Set([...n.remote.values()].map((r) => r.playerId));
+  let p = party(w).find((x) => bots.has(x.id) && x.name === name && !taken.has(x.id));
+  if (p) {
+    bots.delete(p.id);
+    notice(`${name} is back`);
+  } else {
+    const near = players(w)[0] ?? me;
+    const f = foot(near);
+    p = spawnGuest(w, g, { x: f.x + 40, y: f.y + 10 });
+    const levels = catchUp(w, p, me);
+    notice(`${name} joined the fight${levels ? ` at level ${p.prog!.level}` : ''}`);
+  }
+  n.remote.set(g, { playerId: p.id, input: null, dodges: 0 });
+  n.bc!.welcome(p.id);
+  n.s.send(g, { t: 'start', seed: n.seed, area: stage, you: p.id });
+}
+
 function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMsg) {
-  if (m.t === 'hello') return notice(`${m.name} joined`);
+  if (m.t === 'hello') {
+    // a run's going: in they come (a finished run waits for Play again)
+    if (world && !onTitle && n.bc && world.phase !== 'gameover') joinRun(n, g);
+    else notice(`${m.name} joined`);
+    return;
+  }
   if (m.t === 'chat') {
     const t = cleanChat(m.text);
     const now = performance.now();

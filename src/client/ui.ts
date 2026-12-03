@@ -573,8 +573,15 @@ export class Overlay {
   }
 
   private pause(world: World, me: Human) {
+    const c = this.actions.coop();
+    const room =
+      c.role === 'host' && c.code
+        ? `<p class="tag">Room code <b class="coop-code">${esc(c.code)}</b> · friends can join any time (up to 4 players). The game keeps going while you're here.</p>`
+        : c.role === 'guest'
+          ? '<p class="tag">Online: the game keeps going while you&rsquo;re here.</p>'
+          : '';
     this.root.innerHTML = `<div class="panel small">
-      <h1>Paused</h1>${this.stats(world)}${buildHtml(me)}${reportHtml(world, me)}
+      <h1>Paused</h1>${room}${this.stats(world)}${buildHtml(me)}${reportHtml(world, me)}
       <div class="actions">
         <button class="btn primary" data-act="resume">Resume <kbd>Esc</kbd></button>
         <button class="btn" data-act="title">Quit to title</button>
@@ -681,7 +688,7 @@ function coopHtml(c: CoopInfo): string {
     </div>`;
   } else if (c.role === 'host') {
     body = `<div class="coop-row"><span>Room code <b class="coop-code">${esc(c.code || '…')}</b></span><button class="btn" data-act="leave">Close room</button></div>
-      <p class="hint">Share the code with up to 3 friends. Their name shows here once they're connected; then press Start.</p>
+      <p class="hint">Share the code with up to 3 friends. Their names show here once they're connected; press Start when you're ready. Friends can also join after the run starts.</p>
       <div class="coop-players">${list}</div>`;
   } else {
     body = `<div class="coop-row"><span>Room <b class="coop-code">${esc(c.code)}</b> · ${c.connected ? 'connected' : 'connecting…'}</span><button class="btn" data-act="leave">Leave</button></div>
