@@ -213,7 +213,7 @@ export const GUNS: Record<GunId, GunDef> = {
   k9: {
     id: 'k9',
     name: 'K9',
-    desc: 'His dog runs down enemies and pins them in place with its bite.',
+    desc: 'His dog runs down enemies and pins them in place with its bite. He backs it up with a basic pistol.',
     clip: 1,
     reloadTime: 1,
     fireInterval: 0.55,
@@ -228,10 +228,11 @@ export const GUNS: Record<GunId, GunDef> = {
     pierce: 0,
     blast: 0,
     knockback: 40,
-    length: 14,
-    yOffset: 1,
-    color: '#5a3a1a',
-    rects: [r(0, 0, 12, 3), r(10, -1, 4, 5)],
+    // Rex holds a plain pistol (his sidearm, see SIDEARM): same sprite as yours
+    length: 30,
+    yOffset: 2,
+    color: '#000',
+    rects: mirror(30, [r(0, 0, 6, 3), r(6, 0, 5, 2), r(9, 2, 2, 5), r(7, 3, 2, 4)]),
     arms: [],
     special: 'k9',
   },
@@ -387,6 +388,9 @@ export const GUNS: Record<GunId, GunDef> = {
 };
 
 /** Guns the player can unlock (the tank's weapons aren't among them). */
+/** Rex's sidearm: a plain pistol that never levels up and ignores passives. */
+export const SIDEARM = { damage: 14, fireInterval: 0.45, spread: 0.06, bulletSpeed: 1000, range: 700, bulletSize: 4, bulletColor: '#ffffff', knockback: 80 };
+
 export const GUN_ORDER: GunId[] = ['pistol', 'smg', 'shotgun', 'rifle', 'flamer', 'launcher', 'k9', 'mortar', 'turret', 'shield', 'drone'];
 
 // --- leveling ------------------------------------------------------------------------------------

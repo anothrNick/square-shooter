@@ -220,6 +220,8 @@ export interface Operator extends Human {
   seed: number;
   /** the Medic has evolved (gold patch) */
   supportEvolved: boolean;
+  /** Rex's sidearm: seconds until his next pistol shot */
+  sidearmCooldown: number;
 }
 
 /**

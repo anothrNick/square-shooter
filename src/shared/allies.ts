@@ -4,7 +4,8 @@ import { nextRandom, type Rect, type Vec } from './math';
 import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { operatorFor } from './squad';
 import type { Ally, Bullet, GunState, Human, Operator, World } from './types';
-import { clearShot, damage, DT, foot, pivot, players, statsFor } from './world';
+import { SIDEARM } from './guns';
+import { BULLET_Z, clearShot, damage, DT, foot, muzzle, pivot, players, statsFor } from './world';
 
 /**
  * The specialists. Their kits are "guns" for leveling (see guns.ts `special`), but instead of
@@ -112,6 +113,7 @@ export const BITE_PIN = 0.35;
 export const BITE_STUN = 0.5;
 
 function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+  sidearm(w, p, op);
   const mine = w.allies.filter((a) => a.kind === 'dog' && a.ownerId === p.id);
   while (mine.length < def.pellets) {
     const f = foot(op);
@@ -184,6 +186,38 @@ function dogs(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
     d.animTime += DT * (speed / 160);
     d.angle = Math.atan2(dy, dx);
   }
+}
+
+/** Rex fires his plain pistol at your aim whenever you're shooting (it never levels up). */
+function sidearm(w: World, p: Human, op: Operator) {
+  if (op.sidearmCooldown > 0) op.sidearmCooldown -= DT;
+  if (!p.input.fire || p.sprinting || p.dodgeTime > 0 || op.sidearmCooldown > 0) return;
+  op.sidearmCooldown = SIDEARM.fireInterval;
+  const m = muzzle(op);
+  const a = Math.atan2(op.aimY - m.y, op.aimX - m.x) + (nextRandom(w.rng) - 0.5) * SIDEARM.spread;
+  w.bullets.push({
+    id: w.nextId++,
+    ownerId: p.id,
+    team: 'player',
+    gun: 'pistol',
+    x: m.x,
+    y: m.y + BULLET_Z,
+    ox: m.x,
+    oy: m.y + BULLET_Z,
+    vx: Math.cos(a) * SIDEARM.bulletSpeed,
+    vy: Math.sin(a) * SIDEARM.bulletSpeed,
+    range: SIDEARM.range,
+    maxRange: SIDEARM.range,
+    damage: SIDEARM.damage,
+    size: SIDEARM.bulletSize,
+    color: SIDEARM.bulletColor,
+    pierce: 0,
+    hits: [],
+    passed: [],
+    blast: 0,
+    knockback: SIDEARM.knockback,
+  });
+  w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: m.x, y: m.y, gun: 'pistol' });
 }
 
 // --- Thump: mortar ------------------------------------------------------------------------------

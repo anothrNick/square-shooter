@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ENEMIES, spawnEnemy } from '../src/shared/director';
-import { MAX_GUN_LEVEL, type GunId } from '../src/shared/guns';
+import { MAX_GUN_LEVEL, SIDEARM, type GunId } from '../src/shared/guns';
 import { emptyLevel, OBSTACLE_PROPS, type Level } from '../src/shared/level';
 import { applyChoice, gunStats, type PassiveId } from '../src/shared/progression';
 import { squadOf } from '../src/shared/squad';
@@ -48,6 +48,31 @@ describe('specialists', () => {
     expect(pinned).toBe(true);
     expect(e.hp).toBeLessThan(e.maxHp);
     expect(e.stunned).toBeLessThanOrEqual(0); // only Pack Hunt stuns
+  });
+
+  it('Rex backs his dog up with a plain pistol that fires at your aim, and never levels up', () => {
+    const { w, p } = arena();
+    recruit(p, 'k9');
+    run(w, 1);
+    const op = squadOf(w, p.id)[0];
+    p.input = { ...emptyInput(), aimX: 1200, aimY: 650, fire: true };
+    let shots = 0;
+    run(w, 2, () => (shots += w.events.filter((e) => e.type === 'shot' && e.by === op.id && e.gun === 'pistol').length));
+    expect(shots).toBeGreaterThan(2);
+    expect(w.bullets.some((b) => b.gun === 'pistol' && b.damage === SIDEARM.damage)).toBe(true);
+    // maxed K9 and Might 5: your pistol hits harder, his doesn't
+    p.guns[1].level = MAX_GUN_LEVEL;
+    passive(p, 'might', 5);
+    run(w, 1);
+    const later = w.bullets.filter((b) => b.gun === 'pistol').map((b) => b.damage);
+    expect(later).toContain(SIDEARM.damage);
+    expect(later.some((d) => d > SIDEARM.damage)).toBe(true);
+    // he holds fire when you do
+    p.input = { ...emptyInput(), aimX: 1200, aimY: 650 };
+    run(w, 0.6);
+    let quiet = 0;
+    run(w, 1, () => (quiet += w.events.filter((e) => e.type === 'shot' && e.by === op.id && e.gun === 'pistol').length));
+    expect(quiet).toBe(0);
   });
 
   it('Pack Hunt: two dogs, and their bites stun', () => {
