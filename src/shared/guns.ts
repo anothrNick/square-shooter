@@ -289,7 +289,7 @@ export const GUNS: Record<GunId, GunDef> = {
   shield: {
     id: 'shield',
     name: 'Riot Shield',
-    desc: 'Walks in front of you, blocking bullets, and shoves back anyone who gets close.',
+    desc: 'Walks in front of you, blocking bullets, and shoves back anyone who gets close. Levels bring more shield bearers to ring you.',
     clip: 1,
     reloadTime: 1,
     fireInterval: 0.9,
@@ -499,14 +499,15 @@ export const GUN_LEVELS: Record<GunId, { desc: string; mod: GunMod }[]> = {
     L('Redeploys 35% sooner', { reload: 0.35 }),
     L('Turret rounds pierce +1 enemy', { pierce: 1 }),
   ],
+  // pellets = shield bearers, spaced evenly around you (up to 3)
   shield: [
     L('+30% shove damage', { dmg: 0.3 }),
+    L('+1 shield bearer: two now guard you, front and back', { pellets: 1 }),
     L('+20% shove rate', { rate: 0.2 }),
+    L('30% wider shields', { size: 0.3 }),
+    L('+1 shield bearer: three now ring you', { pellets: 1 }),
     L('Shoves reach 30% further', { range: 0.3 }),
-    L('30% wider shield', { size: 0.3 }),
     L('+40% shove damage', { dmg: 0.4 }),
-    L('+20% shove rate', { rate: 0.2 }),
-    L('30% wider shield', { size: 0.3 }),
   ],
   drone: [
     L('+25% damage', { dmg: 0.25 }),

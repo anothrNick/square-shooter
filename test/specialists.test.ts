@@ -177,6 +177,55 @@ describe('specialists', () => {
     expect(p.hp).toBe(1000);
   });
 
+  it('Bulwark levels bring more shield bearers (up to 3), spaced evenly around you and facing out', () => {
+    const { w, p } = arena();
+    recruit(p, 'shield');
+    const g = p.guns[1];
+    const count = () => squadOf(w, p.id).filter((o) => o.role === 'shield').length;
+    run(w, 0.2);
+    expect(count()).toBe(1);
+    const levelTo = (lv: number) => {
+      while (g.level < lv) applyChoice(p, { kind: 'gunLevel', gun: 'shield', name: '', desc: '', level: g.level + 1, maxLevel: 8 });
+    };
+    levelTo(3);
+    run(w, 0.2);
+    expect(count()).toBe(2);
+    levelTo(MAX_GUN_LEVEL);
+    run(w, 2.5); // they take up their posts
+    expect(count()).toBe(3);
+    // the evolution doesn't change how many
+    g.evolved = true;
+    run(w, 0.5);
+    expect(count()).toBe(3);
+    const pf = foot(p);
+    const bearers = squadOf(w, p.id).filter((o) => o.role === 'shield');
+    const angles = bearers.map((o) => Math.atan2((foot(o).y - pf.y) / 0.75, foot(o).x - pf.x)).sort((a, b) => a - b);
+    const dists = bearers.map((o) => Math.hypot(foot(o).x - pf.x, (foot(o).y - pf.y) / 0.75));
+    for (const d of dists) expect(Math.abs(d - 46)).toBeLessThan(14); // all about the same distance out
+    const gaps = [angles[1] - angles[0], angles[2] - angles[1], Math.PI * 2 - (angles[2] - angles[0])];
+    for (const gap of gaps) expect(Math.abs(gap - (Math.PI * 2) / 3)).toBeLessThan(0.35); // ~120° apart
+    // each looks outward: its aim point is farther from you than it is
+    for (const o of bearers) expect(Math.hypot(o.aimX - pf.x, o.aimY - pf.y)).toBeGreaterThan(Math.hypot(foot(o).x - pf.x, foot(o).y - pf.y));
+  });
+
+  it('a bearer behind you stops shots from behind', () => {
+    const { w, p } = arena();
+    p.hp = p.maxHp = 1000;
+    p.armor = p.maxArmor = 0;
+    recruit(p, 'shield');
+    const g = p.guns[1];
+    while (g.level < 3) applyChoice(p, { kind: 'gunLevel', gun: 'shield', name: '', desc: '', level: g.level + 1, maxLevel: 8 });
+    run(w, 2);
+    // you aim right; someone shoots you from the left
+    const e = spawnHuman(w, { team: 'enemy', name: 'E', x: 0, y: 0, guns: ['rifle'] });
+    placeAtFoot(e, { x: 300, y: 705 });
+    run(w, 3, () => {
+      const t = pivot(p);
+      e.input = { ...emptyInput(), aimX: t.x, aimY: t.y + 14, fire: true };
+    });
+    expect(p.hp).toBe(1000);
+  });
+
   it('Bulwark shoves back enemies who get close; Siege Wall sends their shots back at them', () => {
     const { w, p } = arena();
     recruit(p, 'shield');

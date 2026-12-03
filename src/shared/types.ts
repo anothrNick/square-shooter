@@ -222,6 +222,8 @@ export interface Operator extends Human {
   supportEvolved: boolean;
   /** Rex's sidearm: seconds until his next pistol shot */
   sidearmCooldown: number;
+  /** several of one role (shield bearers): which one this is, 0.. */
+  index: number;
 }
 
 /**

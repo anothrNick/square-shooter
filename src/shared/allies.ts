@@ -363,18 +363,22 @@ function turrets(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
 
 // --- Bulwark: riot shield -----------------------------------------------------------------------
 
-/** Ground-plane direction the shield faces: from you toward your aim (3/4 view squash undone). */
-function shieldDir(p: Human): Vec {
+/** How many shield bearers a player has out. */
+export const bearers = (w: World, ownerId: number) => w.squad.filter((o) => o.role === 'shield' && o.ownerId === ownerId).length;
+
+/**
+ * Ground-plane direction bearer `i` of `n` faces: the first toward your aim, the rest spaced
+ * evenly around you (front and back for two, a triangle for three). 3/4 view squash undone.
+ */
+export function shieldDir(p: Human, i = 0, n = 1): Vec {
   const pv = pivot(p);
-  const dx = p.aimX - pv.x;
-  const dy = (p.aimY - pv.y) / 0.75;
-  const l = Math.hypot(dx, dy) || 1;
-  return { x: dx / l, y: dy / l };
+  const a = Math.atan2((p.aimY - pv.y) / 0.75, p.aimX - pv.x) + (i * Math.PI * 2) / Math.max(1, n);
+  return { x: Math.cos(a), y: Math.sin(a) };
 }
 
 /**
- * Every riot shield on the field, as the ground-plane rect enemy bullets can't cross. It stands
- * just in front of Bulwark, across the line from you to your aim.
+ * Every riot shield on the field, as the ground-plane rect enemy bullets can't cross. Each stands
+ * just in front of its bearer, facing out from you.
  */
 export function activeShields(w: World): { op: Operator; rect: Rect; reflect: boolean }[] {
   const out: { op: Operator; rect: Rect; reflect: boolean }[] = [];
@@ -384,7 +388,7 @@ export function activeShields(w: World): { op: Operator; rect: Rect; reflect: bo
     const g = p?.guns.find((x) => x.id === 'shield');
     if (!p || !g) continue;
     const half = statsFor(p, g).bulletSize;
-    const d = shieldDir(p);
+    const d = shieldDir(p, op.index, bearers(w, p.id));
     const cx = op.x + 8 + d.x * 12;
     const cy = op.y + 49 + d.y * 9;
     const rect = Math.abs(d.x) >= Math.abs(d.y) ? { x: cx - 5, y: cy - half * 0.9, w: 10, h: half * 1.8 } : { x: cx - half, y: cy - 5, w: half * 2, h: 10 };
@@ -393,30 +397,36 @@ export function activeShields(w: World): { op: Operator; rect: Rect; reflect: bo
   return out;
 }
 
-/** Where Bulwark stands: a step in front of you, toward your aim. */
-export function shieldPost(p: Human): Vec {
-  const d = shieldDir(p);
+/** Where bearer `i` of `n` stands: a step out from you, all the same distance away. */
+export function shieldPost(p: Human, i = 0, n = 1): Vec {
+  const d = shieldDir(p, i, n);
   const f = foot(p);
   return { x: f.x + d.x * 46, y: f.y + d.y * 46 * 0.75 };
 }
 
-function shove(w: World, p: Human, op: Operator, g: GunState, def: GunStats) {
+function shove(w: World, p: Human, _op: Operator, g: GunState, def: GunStats) {
   if (g.cooldown > 0) {
     g.cooldown -= DT;
     return;
   }
-  const f = foot(op);
-  const close = enemiesNear(w, f, def.range + 12);
-  if (!close.length) return;
-  g.cooldown = def.fireInterval;
-  for (const e of close) {
-    const ef = foot(e);
-    const dx = ef.x - f.x;
-    const dy = ef.y - f.y;
-    const l = Math.hypot(dx, dy) || 1;
-    damage(w, e, def.damage, p.id, ef.x, ef.y - 30, { x: (dx / l) * def.knockback, y: (dy / l) * def.knockback }, false, 'melee');
+  // every bearer with someone in reach shoves on the shared beat
+  let any = false;
+  for (const op of w.squad) {
+    if (op.role !== 'shield' || op.ownerId !== p.id) continue;
+    const f = foot(op);
+    const close = enemiesNear(w, f, def.range + 12);
+    if (!close.length) continue;
+    any = true;
+    for (const e of close) {
+      const ef = foot(e);
+      const dx = ef.x - f.x;
+      const dy = ef.y - f.y;
+      const l = Math.hypot(dx, dy) || 1;
+      damage(w, e, def.damage, p.id, ef.x, ef.y - 30, { x: (dx / l) * def.knockback, y: (dy / l) * def.knockback }, false, 'melee');
+    }
+    w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: f.x, y: f.y - 30, gun: 'shield' });
   }
-  w.events.push({ type: 'shot', ownerId: p.id, by: op.id, x: f.x, y: f.y - 30, gun: 'shield' });
+  if (any) g.cooldown = def.fireInterval;
 }
 
 // --- Ghost: drone -------------------------------------------------------------------------------

@@ -1,8 +1,8 @@
-import { shieldPost } from './allies';
+import { bearers, shieldDir, shieldPost } from './allies';
 import { clamp, nextRandom, type Vec } from './math';
 import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { OPERATORS, type OperatorRole } from './operators';
-import { passiveLevel } from './progression';
+import { gunStats, passiveLevel } from './progression';
 import type { Human, Operator, World } from './types';
 import { DODGE_SPEED, DODGE_TIME, DT, foot, makeHuman, moveAxis, MOVE_SPEED, pivot, placeAtFoot, players, SPRINT_SPEED } from './world';
 
@@ -23,9 +23,13 @@ const MEDIC_SLOT = 2;
 /** fall further behind than this (stuck behind a wall) and they regroup next to you */
 const REGROUP = 450;
 
-/** The roles a player's squad should have right now: one per extra gun, plus the Medic. */
+/** The roles a player's squad should have right now: one per extra gun (one per shield bearer), plus the Medic. */
 export function wantedRoles(p: Human): OperatorRole[] {
-  const roles: OperatorRole[] = p.guns.slice(1).map((g) => g.id);
+  const roles: OperatorRole[] = [];
+  for (const g of p.guns.slice(1)) {
+    const n = g.id === 'shield' ? gunStats(g, p.prog?.passives).pellets : 1;
+    for (let i = 0; i < n; i++) roles.push(g.id);
+  }
   if (p.prog?.medic) roles.push('medic');
   return roles;
 }
@@ -39,17 +43,25 @@ export const operatorFor = (w: World, ownerId: number, gunId: string) => w.squad
 export function syncSquad(w: World) {
   for (const p of players(w)) {
     const wanted = wantedRoles(p);
-    const mine = squadOf(w, p.id);
-    for (const role of wanted) {
-      if (mine.some((o) => o.role === role)) continue;
-      const op = recruit(w, p, role);
-      w.squad.push(op);
-      w.events.push({ type: 'operator', ownerId: p.id, id: op.id, role });
+    const want = new Map<OperatorRole, number>();
+    for (const r of wanted) want.set(r, (want.get(r) ?? 0) + 1);
+    for (const [role, n] of want) {
+      const have = squadOf(w, p.id).filter((o) => o.role === role).length;
+      for (let i = have; i < n; i++) {
+        const op = recruit(w, p, role);
+        op.index = i;
+        w.squad.push(op);
+        w.events.push({ type: 'operator', ownerId: p.id, id: op.id, role });
+      }
     }
-    w.squad = w.squad.filter((o) => o.ownerId !== p.id || wanted.includes(o.role));
+    w.squad = w.squad.filter((o) => o.ownerId !== p.id || o.index < (want.get(o.role) ?? 0));
     let g = 0;
     for (const o of squadOf(w, p.id)) {
-      if (o.role === 'medic') {
+      if (o.role === 'shield') {
+        // shield bearers ring you (see shieldPost) instead of taking formation slots
+        const gun = p.guns.find((x) => x.id === 'shield');
+        o.guns = gun ? [gun] : [];
+      } else if (o.role === 'medic') {
         o.slot = MEDIC_SLOT;
         o.guns = [];
         o.supportEvolved = !!p.prog?.medic?.evolved;
@@ -65,7 +77,7 @@ export function syncSquad(w: World) {
 function recruit(w: World, p: Human, role: OperatorRole): Operator {
   const info = OPERATORS[role];
   const base = makeHuman(w, { team: 'player', kind: role === 'medic' ? 'medic' : `op_${role}`, name: info.callsign, x: 0, y: 0, guns: [], shirt: info.shirt, pants: info.pants });
-  const op: Operator = { ...base, ownerId: p.id, role, slot: 0, heading: 0, seed: nextRandom(w.rng) * 1000, supportEvolved: false, sidearmCooldown: 0 };
+  const op: Operator = { ...base, ownerId: p.id, role, slot: 0, heading: 0, seed: nextRandom(w.rng) * 1000, supportEvolved: false, sidearmCooldown: 0, index: 0 };
   delete op.prog;
   op.armor = op.maxArmor = 0;
   op.invulnerable = true;
@@ -126,7 +138,7 @@ export function stepSquad(w: World) {
     };
     // Bulwark doesn't trail behind: he walks a step ahead of you, between you and your aim
     if (op.role === 'shield') {
-      const post = shieldPost(owner);
+      const post = shieldPost(owner, op.index, bearers(w, owner.id));
       target = { x: clamp(post.x, 20, w.width - 20), y: clamp(post.y, 70, w.height - 12) };
     }
     if (!isWalkable(w.nav, target)) target = of;
@@ -174,6 +186,12 @@ export function stepSquad(w: World) {
       const tp = pivot(owner);
       op.aimX = tp.x;
       op.aimY = tp.y + 20;
+    } else if (op.role === 'shield') {
+      // each bearer faces outward, away from you
+      const d = shieldDir(owner, op.index, bearers(w, owner.id));
+      const pv = pivot(op);
+      op.aimX = pv.x + d.x * 200;
+      op.aimY = pv.y + d.y * 150;
     } else {
       op.aimX = owner.aimX + Math.sin(t * 1.3 + op.seed) * 8;
       op.aimY = owner.aimY + Math.cos(t * 1.1 + op.seed) * 8;
