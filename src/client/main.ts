@@ -8,6 +8,8 @@ import { RALLY_RADIUS } from '../shared/bosses';
 import { applyMeta, buyLead, buyUpgrade, leadUnlocked, parseMeta, recordRun, type MetaState } from '../shared/meta';
 import { banishChoice, chooseUpgrade, PASSIVE_ORDER, PASSIVES, rerollChoices, skipLevelUp } from '../shared/progression';
 import type { Ally, Human, World } from '../shared/types';
+import { botTick } from '../shared/bot';
+import { MAX_PLAYERS, party, REVIVE_RADIUS, REVIVE_TIME } from '../shared/world';
 import { BULLET_Z, createWorld, DT, foot, hasLineOfSight, muzzle, pivot, shotBlocker, shotOrigin, pickupRadius, placeAtFoot, spawnHuman, STAMINA_MAX, statsFor, step } from '../shared/world';
 import { GameAudio } from './audio';
 import { Effects, WRECK_LIFE } from './effects';
@@ -94,12 +96,30 @@ function bankRun() {
   saveMeta();
 }
 
+/** co-op teammates the computer plays (ids), for testing co-op before netcode */
+const bots = new Set<number>();
+/** name-tag colour per player number */
+export const PLAYER_COLORS = ['#4dabf7', '#69db7c', '#ffa94d', '#f783ac'];
+
+/** Adds a computer-played teammate next to you (co-op testing). */
+function addBot(as: GunId = 'smg'): Human | null {
+  if (!world || party(world).length >= MAX_PLAYERS) return null;
+  const info = OPERATORS[as];
+  const b = spawnHuman(world, { team: 'player', name: `Bot ${party(world).length + 1}`, x: 0, y: 0, guns: [as], shirt: info.shirt, pants: info.pants });
+  b.look = `op_${as}`;
+  b.colors.skin = info.skin;
+  placeAtFoot(b, { x: foot(me).x + 40, y: foot(me).y + 10 });
+  bots.add(b.id);
+  return b;
+}
+
 /** The operator you start as (you carry their kit); remembered between visits. */
 let lead: GunId = (LEADS as string[]).includes(store.get('lead') ?? '') ? (store.get('lead') as GunId) : 'pistol';
 if (!leadUnlocked(meta, lead)) lead = 'pistol';
 
 function newGame(area: number, as: GunId = lead) {
   bankRun();
+  bots.clear();
   banked = false;
   lastRun = null;
   stage = area;
@@ -383,6 +403,7 @@ function frame(now: number) {
       acc += elapsed;
       while (acc >= DT) {
         if (me.alive) me.input = input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
+        for (const b of party(world)) if (bots.has(b.id)) botTick(world, b);
         step(world);
         effects.handle(world.events);
         buzzOnHit(world.events);
@@ -490,6 +511,7 @@ function render() {
   for (const wr of effects.wrecks) drawWreck(ctx, wr.x, wr.y, wr.age, wr.side, WRECK_LIFE);
   drawMissionSites(w);
   drawEliteGround(w, view);
+  drawDowned(w);
   drawPickups(ctx, w.pickups, view, w.time);
 
   // bullet shadows on the ground show how high the shots fly (a mortar shell's grows as it comes down)
@@ -568,10 +590,12 @@ function render() {
   effects.draw(ctx);
   drawCanopies(ctx, level, [me], view);
   drawTargetBrackets(w); // on top of canopies, so you can see the target under a tree
+  drawNameTags(w);
   drawMissionIcons(w);
   ctx.restore();
 
   drawOffscreenMarkers(humans);
+  drawOffscreenMates(w);
   drawOffscreenMissions(w);
   drawHurtMarks();
   if (effects.flash) {
@@ -593,6 +617,90 @@ function render() {
   viewH = fullH;
   ctx.restore();
   if (!overlay.isOpen && !input.touchMode && aimMode === 'manual') drawCrosshair();
+}
+
+// --- co-op ------------------------------------------------------------------------------------
+
+const mateColor = (h: Human) => PLAYER_COLORS[(h.playerNo ?? 0) % PLAYER_COLORS.length];
+
+/** Downed players lie where they fell, with a ring that fills as a teammate revives them. */
+function drawDowned(w: World) {
+  for (const h of party(w)) {
+    if (!h.downed) continue;
+    const f = foot(h);
+    ctx.save();
+    ctx.translate(f.x, f.y - 6);
+    ctx.rotate(-Math.PI / 2);
+    ctx.translate(-f.x, -f.y);
+    drawHuman(ctx, { ...h, moving: false, dodgeTime: 0, input: { ...h.input, moveX: 0, moveY: 0 } }, { flash: 0, recoil: 0, time: w.time, noShadow: true });
+    ctx.restore();
+    const k = (h.revive ?? 0) / REVIVE_TIME;
+    ctx.strokeStyle = 'rgba(255,255,255,.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(f.x, f.y, REVIVE_RADIUS, REVIVE_RADIUS * 0.7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (k > 0) {
+      ctx.strokeStyle = '#8ce99a';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(f.x, f.y, REVIVE_RADIUS, REVIVE_RADIUS * 0.7, 0, -Math.PI / 2, -Math.PI / 2 + k * Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+}
+
+/** Co-op: a coloured name over every player (and "REVIVE" over the downed ones). */
+function drawNameTags(w: World) {
+  if (party(w).length < 2) return;
+  for (const h of party(w)) {
+    if (!h.alive && !h.downed) continue;
+    const f = foot(h);
+    const y = h.downed ? f.y - 34 : h.y - 26;
+    const label = h.downed ? `${h.id === me.id ? 'You' : h.name} · REVIVE` : h.id === me.id ? 'You' : h.name;
+    text(label, f.x, y, 11, 'center', h.downed ? (Math.sin(w.time * 6) > 0 ? '#ff6b6b' : '#fff') : mateColor(h));
+  }
+}
+
+/** Edge arrows pointing at teammates off screen, in their colour. */
+function drawOffscreenMates(w: World) {
+  const cx = viewW / 2;
+  const cy = viewH / 2;
+  const pad = 22;
+  for (const h of party(w)) {
+    if (h.id === me.id || (!h.alive && !h.downed)) continue;
+    const f = foot(h);
+    const sx = (f.x - camera.x) * zoom;
+    const sy = (f.y - 30 - camera.y) * zoom;
+    if (sx >= 0 && sx <= viewW && sy >= 0 && sy <= viewH) continue;
+    const a = Math.atan2(sy - cy, sx - cx);
+    const t = Math.min(Math.abs((cx - pad) / Math.cos(a)), Math.abs((cy - pad) / Math.sin(a)));
+    const x = cx + Math.cos(a) * t;
+    const y = cy + Math.sin(a) * t;
+    ctx.fillStyle = h.downed ? '#ff6b6b' : mateColor(h);
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    text(h.downed ? '!' : String((h.playerNo ?? 0) + 1), x, y + 4, 11, 'center', '#000');
+  }
+}
+
+/** Co-op: teammates' health, bottom-left above yours. */
+function drawParty(w: World) {
+  const mates = party(w).filter((h) => h.id !== me.id);
+  if (!mates.length) return;
+  let y = viewH - 64 - mates.length * 18;
+  for (const h of mates) {
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    ctx.fillRect(16, y, 120, 8);
+    ctx.fillStyle = h.downed ? '#e53935' : '#4caf50';
+    ctx.fillRect(17, y + 1, h.downed ? 118 * ((h.revive ?? 0) / REVIVE_TIME) : 118 * (h.hp / h.maxHp), 6);
+    text(`${h.name}${h.downed ? ' · DOWN' : ''}`, 142, y + 8, 11, 'left', h.downed ? '#ff6b6b' : mateColor(h));
+    y += 18;
+  }
 }
 
 // --- elites, mini-bosses and hazards ---------------------------------------------------------
@@ -1055,6 +1163,7 @@ function drawHud(w: World) {
   text(`☠ ${w.kills}`, viewW - 16, 40, 16, 'right');
   drawMissionList(w);
   drawBossBars(w);
+  drawParty(w);
 
   // weapons (top-left) with level and reload state
   let y = 36;
@@ -1141,6 +1250,8 @@ if (import.meta.env.DEV) {
       return me;
     },
     start: (area = stage, as?: GunId) => newGame(area, as),
+    /** co-op testing: a computer-played teammate joins next to you */
+    addBot,
     choose: (i: number) => world && chooseUpgrade(world, me, i),
     audio,
     /** what auto-aim would aim at right now (testing) */

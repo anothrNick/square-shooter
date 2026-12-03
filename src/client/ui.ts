@@ -2,7 +2,7 @@ import { RUN_LENGTH } from '../shared/director';
 import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL, type GunId } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { carrierName, LEADS, OPERATORS } from '../shared/operators';
-import { canBanish, MAX_PASSIVES, MAX_SQUAD, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
+import { canBanish, MAX_PASSIVES, squadCap, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
 import { LEAD_COST, leadUnlocked, rank, UPGRADE_ORDER, UPGRADES, upgradeCost, type MetaState, type recordRun, type UpgradeId } from '../shared/meta';
 import type { Human, World } from '../shared/types';
 import { operatorAvatar } from './render/human';
@@ -97,7 +97,7 @@ function buildHtml(me: Human): string {
     } else loose.push(mm);
   }
   const loneP = owned.filter((p) => !used.has(p));
-  const total = Math.max(MAX_SQUAD, MAX_PASSIVES, rows.length + Math.max(loose.length, loneP.length));
+  const total = Math.max(squadCap(me), MAX_PASSIVES, rows.length + Math.max(loose.length, loneP.length));
   while (rows.length < total) rows.push({ m: null, p: null, link: '' });
   let li = 0;
   let pi = 0;
@@ -107,7 +107,7 @@ function buildHtml(me: Human): string {
     if (pi < loneP.length) r.p = loneP[pi++];
   }
   // how many slots each column has, counting down the rows
-  let squadSlots = MAX_SQUAD;
+  let squadSlots = squadCap(me);
   let passiveSlots = MAX_PASSIVES;
 
   const memberOf = (p: PassiveId) => {
@@ -148,7 +148,7 @@ function buildHtml(me: Human): string {
       return left + link + right;
     })
     .join('');
-  return `<div class="build slots"><h3>Squad <small>${members.length}/${MAX_SQUAD}</small></h3><span></span><h3>Passives <small>${owned.length}/${MAX_PASSIVES}</small></h3>${cells}</div>`;
+  return `<div class="build slots"><h3>Squad <small>${members.length}/${squadCap(me)}</small></h3><span></span><h3>Passives <small>${owned.length}/${MAX_PASSIVES}</small></h3>${cells}</div>`;
 }
 
 /** One line about who you'd start as, under the operator picker's heading. */
@@ -341,7 +341,7 @@ export class Overlay {
   sync(mode: OverlayMode, world: World | null, me: Human | null) {
     const snd = this.actions.audio();
     const set = this.actions.settings();
-    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'title' || mode === 'gameover' ? JSON.stringify(this.actions.meta()) : ''}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
+    const key = `${mode}|${this.selected}|${this.actions.lead()}|${mode === 'title' || mode === 'gameover' ? JSON.stringify(this.actions.meta()) : ''}|${mode === 'pause' || mode === 'title' ? `${snd.music}${snd.sfx}` : ''}|${mode === 'pause' || mode === 'title' ? JSON.stringify(set) : ''}|${mode === 'levelup' && world ? coopKey(world, me) : ''}${mode === 'levelup' ? JSON.stringify(me?.prog?.choices) + me?.prog?.rerolls + me?.prog?.pending + me?.prog?.chests + me?.prog?.chest + me?.prog?.banishes + this.banishMode : ''}`;
     if (key === this.key && mode === this.mode) return;
     if (mode !== 'levelup') this.banishMode = false;
     const opening = mode === 'levelup' && this.mode !== 'levelup';
@@ -360,7 +360,8 @@ export class Overlay {
         this.shownScreen = screen;
         this.shownAt = performance.now();
       }
-      this.levelUp(me);
+      if (!me.prog?.choices) return this.waiting(world);
+      this.levelUp(me, world);
     }
     if (mode === 'pause') this.pause(world, me);
     if (mode === 'gameover') this.gameOver(world, me);
@@ -444,8 +445,21 @@ export class Overlay {
     };
   }
 
-  private levelUp(me: Human) {
+  /** Co-op: you've picked, the others haven't yet. */
+  private waiting(world: World) {
+    const left = world.humans.filter((h) => h.prog?.choices);
+    const secs = Math.max(0, ...left.map((h) => Math.ceil(h.prog!.pickTimer ?? 0)));
+    this.root.innerHTML = `<div class="panel small">
+      <h1>Waiting for teammates</h1>
+      <p class="tag">${left.map((h) => esc(h.name)).join(', ')} ${left.length > 1 ? 'are' : 'is'} still picking${secs ? ` · ${secs}s` : ''}</p>
+    </div>`;
+    this.keys = {};
+  }
+
+  private levelUp(me: Human, world: World) {
     const p = me.prog!;
+    const coop = world.humans.filter((h) => h.prog).length > 1;
+    const timer = coop ? ` <small class="pick-timer">${Math.ceil(p.pickTimer ?? 0)}s</small>` : '';
     const choices = p.choices ?? [];
     const cards = choices
       .map((c, i) => {
@@ -470,7 +484,7 @@ export class Overlay {
     if (p.chest) {
       // a chest with an evolution ready: read it, then take it (no reroll / banish / skip here)
       this.root.innerHTML = `<div class="panel levelup chest">
-        <h1>Chest!${more}</h1>
+        <h1>Chest!${more}${timer}</h1>
         <p class="tag">${choices.length > 1 ? 'Evolutions ready. Pick one.' : 'Evolution ready.'}</p>
         <div class="cards">${cards}</div>
         ${choices.length === 1 ? '<div class="actions"><button class="btn primary" data-act="choose:0">Evolve <kbd>Enter</kbd></button></div>' : ''}
@@ -481,7 +495,7 @@ export class Overlay {
       return;
     }
     this.root.innerHTML = `<div class="panel levelup">
-      <h1>Level ${p.level - p.pending + 1}!${more}</h1>
+      <h1>Level ${p.level - p.pending + 1}!${more}${timer}</h1>
       ${this.banishMode ? '<p class="tag banish-hint">Pick a card to banish for the rest of the run. It will be replaced.</p>' : ''}
       <div class="cards">${cards}</div>
       <div class="actions three">
@@ -596,4 +610,11 @@ function medalsHtml(run: ReturnType<typeof recordRun> | null, meta: MetaState, w
     <div class="medal-total"><i class="medal">★</i> +${run.earned} medals <small>(${meta.medals} banked)</small>${run.best ? ` <span class="best">New best on ${esc(world.level.name)}!</span>` : ''}</div>
     <div class="medal-lines">${lines}</div>
   </div>`;
+}
+
+/** what changes the co-op card screen: everyone's pick clock (by the second) and who's still picking */
+function coopKey(world: World, me: Human | null): string {
+  const party = world.humans.filter((h) => h.prog);
+  if (party.length < 2) return '';
+  return party.map((h) => `${h.id}:${h.prog!.choices ? Math.ceil(h.prog!.pickTimer ?? 0) : '-'}`).join(',') + (me?.prog?.choices ? 'c' : 'w');
 }

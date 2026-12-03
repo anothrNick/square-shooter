@@ -272,12 +272,13 @@ export const FLOW_UNREACHED = 0x7fffffff;
  * one search instead of 150 A* runs.
  */
 /** `maxCost` stops the search that far out (10 = one cell): nobody needs paths from across a big map. */
-export function buildFlowField(nav: NavGrid, target: Vec, out?: Int32Array, maxCost = Infinity): Int32Array {
+/** Distance field to the nearest of one or more targets (co-op: every living player). */
+export function buildFlowField(nav: NavGrid, target: Vec | Vec[], out?: Int32Array, maxCost = Infinity): Int32Array {
   const n = nav.cols * nav.rows;
   const dist = out && out.length === n ? out : new Int32Array(n);
   dist.fill(FLOW_UNREACHED);
-  const s = nearestFree(nav, target);
-  if (s < 0) return dist;
+  const seeds = [...new Set((Array.isArray(target) ? target : [target]).map((t) => nearestFree(nav, t)).filter((s) => s >= 0))];
+  if (!seeds.length) return dist;
   const cols = nav.cols;
   const rows = nav.rows;
   const blocked = nav.blocked;
@@ -287,10 +288,12 @@ export function buildFlowField(nav: NavGrid, target: Vec, out?: Int32Array, maxC
   if (!scratch || scratch.cap !== cap) scratch = { cap, items: new Int32Array(B * cap), len: new Int32Array(B) };
   const { items, len } = scratch;
   len.fill(0);
-  dist[s] = 0;
-  items[0] = s;
-  len[0] = 1;
-  let pending = 1;
+  seeds.forEach((s, i) => {
+    dist[s] = 0;
+    items[i] = s;
+  });
+  len[0] = seeds.length;
+  let pending = seeds.length;
   for (let cur = 0; pending > 0 && cur <= maxCost; cur++) {
     const bk = cur % B;
     const base = bk * cap;

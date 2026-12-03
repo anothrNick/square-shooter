@@ -1,7 +1,7 @@
-import { BOSS_DEFS, enemyGunLevel, pickEnemy, spawnEnemy, spawnSpotNear, SQUAD_AGILITY } from './director';
+import { BOSS_DEFS, partyBossHp, partyHp, enemyGunLevel, pickEnemy, spawnEnemy, spawnSpotNear, SQUAD_AGILITY } from './director';
 import { nextRandom, normalize, rectsOverlap, type Vec } from './math';
 import type { BossId, Facing, Human, World } from './types';
-import { damage, DT, foot, hitbox, MOVE_SPEED, moveAxis, players } from './world';
+import { damage, DT, foot, hitbox, MOVE_SPEED, moveAxis, nearestPlayer, partySize, players } from './world';
 
 /**
  * Mini-bosses: one at 5:00 and one at 10:00 (which ones depends on the stage). Each is a big,
@@ -38,6 +38,8 @@ export function spawnBoss(w: World, id: BossId, near: Vec, m: number): Human | n
   e.size = BOSS_SIZE;
   e.elite = true; // gold health bar and off-screen marker
   e.guns[0].level = Math.min(8, enemyGunLevel(m) + 2);
+  // co-op: a mini-boss scales up much more than the rank and file
+  e.maxHp = e.hp = Math.round((e.hp / partyHp(partySize(w))) * partyBossHp(partySize(w)));
   if (id === 'juggernaut') e.maxArmor = e.armor = Math.round(e.maxHp * 0.35);
   if (e.brain) e.brain.agility = id === 'juggernaut' ? 0 : Math.max(e.brain.agility, 0.5);
   w.events.push({ type: 'boss', phase: 'arrive', id, name: e.name, x: at.x, y: at.y });
@@ -58,11 +60,12 @@ export function rallied(w: World, h: Human): boolean {
 }
 
 export function stepBosses(w: World) {
-  const p = players(w)[0];
-  if (!p) return;
   for (const h of w.humans) {
     const s = h.boss;
     if (!h.alive || !s) continue;
+    // it goes after whoever's closest
+    const p = nearestPlayer(w, foot(h));
+    if (!p) return;
     if (s.phase === 'idle') {
       // special moves only once it's close enough to matter
       s.cooldown -= DT;
@@ -96,10 +99,12 @@ export function stepBosses(w: World) {
       moveAxis(w, h, s.dx * v, 0);
       moveAxis(w, h, 0, s.dy * v);
       const moved = Math.hypot(h.x - x0, h.y - y0);
-      if (!s.hit && rectsOverlap(hitbox(h), hitbox(p))) {
-        const before = p.hp + p.armor;
-        damage(w, p, JUGGERNAUT.damage * scale(w), h.id, foot(p).x, foot(p).y - 30, { x: s.dx * JUGGERNAUT.knock, y: s.dy * JUGGERNAUT.knock }, false, 'melee');
-        if (p.hp + p.armor < before) s.hit = true; // a roll goes right through it
+      // it flattens the first player in its path (a roll goes right through it)
+      for (const q of players(w)) {
+        if (s.hit || !rectsOverlap(hitbox(h), hitbox(q))) continue;
+        const before = q.hp + q.armor;
+        damage(w, q, JUGGERNAUT.damage * scale(w), h.id, foot(q).x, foot(q).y - 30, { x: s.dx * JUGGERNAUT.knock, y: s.dy * JUGGERNAUT.knock }, false, 'melee');
+        if (q.hp + q.armor < before || !q.alive) s.hit = true;
       }
       // ends when time's up or it slams into something solid
       if ((s.t -= DT) <= 0 || moved < v * 0.3) {

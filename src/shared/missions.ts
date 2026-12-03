@@ -3,7 +3,7 @@ import { OBSTACLE_PROPS } from './level';
 import { nextRandom, type Vec } from './math';
 import { isWalkable } from './nav';
 import type { Human, Mission, MissionKind, World } from './types';
-import { addObstacles, DT, foot, players, spawnPickup, HEART_HEAL, SHIELD_AMOUNT } from './world';
+import { addObstacles, DT, foot, partySize, players, spawnPickup, HEART_HEAL, SHIELD_AMOUNT } from './world';
 
 /**
  * Missions: side objectives that pop up out on the map every minute or so, to keep you moving.
@@ -35,8 +35,9 @@ const KINDS: MissionKind[] = ['hvt', 'cargo', 'nest', 'rescue'];
 export const activeMissions = (w: World) => w.missions.filter((m) => m.state === 'active');
 
 export function updateMissions(w: World) {
-  const p = players(w)[0];
-  if (!p) return;
+  const living = players(w);
+  if (!living.length) return;
+
 
   // a new one every so often (not during the final assault)
   if (w.spawning && !w.director.assault && w.runTime >= w.nextMissionAt) {
@@ -44,6 +45,8 @@ export function updateMissions(w: World) {
       const taken = new Set(activeMissions(w).map((m) => m.kind));
       const options = KINDS.filter((k) => !taken.has(k));
       const kind = options[Math.floor(nextRandom(w.rng) * options.length)];
+      // the site is placed out from one of the living players
+      const p = living.length === 1 ? living[0] : living[Math.floor(nextRandom(w.rng) * living.length)];
       const m = startMission(w, p, kind);
       w.nextMissionAt = w.runTime + (m ? MISSION_GAP[0] + nextRandom(w.rng) * (MISSION_GAP[1] - MISSION_GAP[0]) : 8);
     } else w.nextMissionAt = w.runTime + 10;
@@ -51,13 +54,13 @@ export function updateMissions(w: World) {
 
   for (const m of w.missions) {
     if (m.state !== 'active') continue;
-    if (isComplete(w, m, p)) finish(w, m, 'complete');
+    if (isComplete(w, m, living)) finish(w, m, 'complete');
     else if (w.runTime >= m.expiresAt) finish(w, m, 'failed');
   }
   w.missions = w.missions.filter((m) => m.state === 'active' || w.runTime - m.endedAt < LINGER);
 }
 
-function isComplete(w: World, m: Mission, p: Human): boolean {
+function isComplete(w: World, m: Mission, living: Human[]): boolean {
   switch (m.kind) {
     case 'hvt':
     case 'nest':
@@ -67,8 +70,7 @@ function isComplete(w: World, m: Mission, p: Human): boolean {
       return m.cargoIds.length === 0;
     case 'rescue': {
       const v = m.vip!;
-      const f = foot(p);
-      if (Math.hypot(f.x - v.x, f.y - v.y) < RESCUE_RADIUS) v.progress += DT;
+      if (living.some((p) => Math.hypot(foot(p).x - v.x, foot(p).y - v.y) < RESCUE_RADIUS)) v.progress += DT;
       else v.progress = Math.max(0, v.progress - DT * 0.5);
       return v.progress >= RESCUE_HOLD;
     }
@@ -91,7 +93,8 @@ function finish(w: World, m: Mission, state: 'complete' | 'failed') {
 function reward(w: World, m: Mission) {
   const minutes = w.runTime / 60;
   const at = m.vip ?? m;
-  spawnPickup(w, 'chest', at.x, at.y, 1);
+  // a chest for each player
+  for (let i = 0; i < partySize(w); i++) spawnPickup(w, 'chest', at.x + i * 16 - (partySize(w) - 1) * 8, at.y, 1);
   spawnPickup(w, 'heart', at.x - 24, at.y + 10, HEART_HEAL);
   spawnPickup(w, 'shield', at.x + 24, at.y + 10, SHIELD_AMOUNT);
   let xp = Math.round(25 + minutes * 8);

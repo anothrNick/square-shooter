@@ -7,7 +7,7 @@ import { spawnBoss } from './bosses';
 import { maybeElite } from './elites';
 import type { BiomeId } from './level';
 import type { BossId, Human, World } from './types';
-import { DT, foot, footbox, placeAtFoot, players, spawnHuman } from './world';
+import { DT, foot, footbox, partySize, placeAtFoot, players, spawnHuman } from './world';
 
 /**
  * The spawn schedule. A modest number of armed, cover-using enemies that get better guns and
@@ -165,11 +165,22 @@ export const targetAlive = (m: number) => Math.min(22, Math.round(3 + m * 1.3));
 /** Enemy guns level up as the run goes on, just like yours. */
 export const enemyGunLevel = (m: number) => Math.min(6, 1 + Math.floor(m / 3));
 
+/** Co-op: more enemies on the field (+50% per extra player)... */
+export const partyCount = (n: number) => 1 + 0.5 * (n - 1);
+/** never more than this many on the field from the regular spawner */
+export const MAX_ALIVE = 130;
+/** ...each a little tougher (+15% health per extra player), and mini-bosses much tougher (+60%). */
+export const partyHp = (n: number) => 1 + 0.15 * (n - 1);
+export const partyBossHp = (n: number) => 1 + 0.6 * (n - 1);
+
 export function updateDirector(w: World) {
   const d = w.director;
-  const p = players(w)[0];
-  if (!p) return;
+  const living = players(w);
+  if (!living.length) return;
+  // co-op: spawns gather around a different living player each time
+  const pick = () => (living.length === 1 ? living[0] : living[Math.floor(nextRandom(w.rng) * living.length)]);
   const m = minute(w);
+  const n = partySize(w);
 
   // the final assault: far more enemies, arriving far faster, squads and tanks on a short fuse
   if (w.runTime >= RUN_LENGTH && !d.assault) {
@@ -182,20 +193,21 @@ export function updateDirector(w: World) {
 
   // mission guards on watch at their sites don't count: they aren't coming for you
   const alive = w.humans.reduce((n, h) => n + (h.team === 'enemy' && h.alive && !h.brain?.leashR ? 1 : 0), 0);
-  const target = d.assault ? assaultTarget(over) : targetAlive(m);
+  // (co-op: capped, for frame rate and the size of what goes over the network)
+  const target = Math.min(MAX_ALIVE, Math.round((d.assault ? assaultTarget(over) : targetAlive(m)) * partyCount(n)));
   if (alive < target) {
     const rate = d.assault ? 5 + over * 2 : (0.6 + m * 0.08) * (alive < target / 2 ? 2 : 1); // per second
     d.spawnAcc += rate * DT;
     while (d.spawnAcc >= 1) {
       d.spawnAcc -= 1;
-      const at = spawnSpotNear(w, foot(p));
+      const at = spawnSpotNear(w, foot(pick()));
       if (at) maybeElite(w, spawnEnemy(w, pickEnemy(w, m), at, m), m);
     }
   } else d.spawnAcc = 0;
 
   if (w.runTime >= d.nextElite) {
     d.nextElite += ELITE_EVERY;
-    const at = spawnSpotNear(w, foot(p));
+    const at = spawnSpotNear(w, foot(pick()));
     if (at) {
       const e = spawnEnemy(w, ELITE, at, m);
       e.elite = true;
@@ -204,18 +216,18 @@ export function updateDirector(w: World) {
     }
   }
   if (d.bosses < BOSS_TIMES.length && w.runTime >= BOSS_TIMES[d.bosses]) {
-    spawnBoss(w, BOSS_ORDER[w.level.biome][d.bosses], foot(p), m);
+    spawnBoss(w, BOSS_ORDER[w.level.biome][d.bosses], foot(pick()), m);
     d.bosses++;
   }
   if (w.runTime >= d.nextSwarm) {
     d.nextSwarm += d.assault ? 30 : SQUAD_EVERY;
-    squad(w, p, m);
+    squad(w, pick(), m);
   }
   if (w.runTime >= d.nextTank) {
     d.nextTank += d.assault ? TANK_EVERY_ASSAULT : TANK_EVERY;
     const tanks = w.humans.filter((h) => h.kind === 'tank' && h.alive).length;
     if (tanks < MAX_TANKS) {
-      const t = spawnTank(w, foot(p), m);
+      const t = spawnTank(w, foot(pick()), m);
       if (t) w.events.push({ type: 'tank', x: foot(t).x, y: foot(t).y });
     }
   }
@@ -266,7 +278,7 @@ export function spawnEnemy(w: World, def: EnemyDef, at: Vec, m = minute(w)): Hum
     guns: [def.gun],
     shirt: def.shirt,
     pants: def.pants,
-    hp: Math.round(def.hp * hpScale(m)),
+    hp: Math.round(def.hp * hpScale(m) * partyHp(partySize(w))),
     speed: def.speed * (0.92 + nextRandom(w.rng) * 0.16),
     xpValue: def.xp,
     knockResist: def.knockResist,
@@ -288,6 +300,8 @@ export function spawnSpotNear(w: World, c: Vec, rMin = 620, rMax = 820, angle?: 
     const p = { x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r * 0.68 };
     if (p.x < 20 || p.y < 70 || p.x > w.width - 20 || p.y > w.height - 12) continue;
     if (!isWalkable(w.nav, p) || !reachable(w, p)) continue;
+    // co-op: not on top of another player either
+    if (players(w).some((q) => Math.hypot(foot(q).x - p.x, foot(q).y - p.y) < rMin * 0.6)) continue;
     return p;
   }
   const pts = w.spawnPoints;

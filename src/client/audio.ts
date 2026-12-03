@@ -522,6 +522,13 @@ export class GameAudio {
           this.tone(60, t, 2.5, { type: 'sine', vol: 0.4, glideTo: 30 });
           this.noise(t, 1.2, { vol: 0.12, type: 'highpass', freq: 4000 });
           break;
+        case 'down':
+          this.tone(midi(57), t, 0.3, { type: 'triangle', vol: 0.18, filter: 1400 });
+          this.tone(midi(52), t + 0.25, 0.5, { type: 'triangle', vol: 0.18, filter: 1200 });
+          break;
+        case 'revive':
+          [64, 68, 71].forEach((n, i) => this.tone(midi(n), t + i * 0.07, 0.3, { type: 'triangle', vol: 0.16 }));
+          break;
         case 'boss':
           if (e.phase === 'arrive') {
             // a siren wail under a low horn

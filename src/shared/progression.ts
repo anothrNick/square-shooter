@@ -48,6 +48,10 @@ export const PASSIVE_ORDER = Object.keys(PASSIVES) as PassiveId[];
 export const MAX_SQUAD = 5;
 /** @deprecated use MAX_SQUAD (kept for old call sites/tests) */
 export const MAX_GUNS = MAX_SQUAD;
+/** this player's squad limit (smaller in co-op) */
+/** co-op: seconds to pick a card (world.ts runs the clock) */
+export const PICK_SECONDS = 15;
+export const squadCap = (h: Human) => h.prog?.squadCap ?? MAX_SQUAD;
 
 // --- the Medic ----------------------------------------------------------------------------------
 
@@ -221,7 +225,7 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
   if (medic && medic.level < MEDIC_MAX_LEVEL) {
     out.push({ c: { kind: 'medicLevel', medic: true, name: `Doc · ${medic.evolved ? MEDIC_EVOLUTION.name : 'Medic'}`, desc: MEDIC_LEVELS[medic.level - 1], level: medic.level + 1, maxLevel: MEDIC_MAX_LEVEL }, weight: 3 + hpLost * 2 });
   }
-  if (!medic && squadSize(h) < MAX_SQUAD) {
+  if (!medic && squadSize(h) < squadCap(h)) {
     const partner = (passives[MEDIC_EVOLUTION.passive] ?? 0) > 0;
     out.push({ c: { kind: 'newMedic', medic: true, name: 'Medic · Med kit', desc: 'Doc joins your squad and heals you over time (+0.6 health per second).', level: 1, maxLevel: MEDIC_MAX_LEVEL }, weight: (partner ? 2.4 : 1.2) + hpLost * 1.5 });
   }
@@ -236,7 +240,7 @@ function rawChoicePool(h: Human): { c: Choice; weight: number }[] {
     const name = `${carrierName(h, g.id)} · ${gunName}`;
     out.push({ c: { kind: 'gunLevel', gun: g.id, name, desc: GUN_LEVELS[g.id][g.level - 1].desc, level: g.level + 1, maxLevel: MAX_GUN_LEVEL }, weight: 3 });
   }
-  if (squadSize(h) < MAX_SQUAD) {
+  if (squadSize(h) < squadCap(h)) {
     for (const id of GUN_ORDER) {
       if (owned.has(id)) continue;
       const partner = (passives[EVOLUTIONS[id].passive] ?? 0) > 0;
@@ -302,10 +306,10 @@ export function applyChoice(h: Human, c: Choice) {
   const p = h.prog!;
   switch (c.kind) {
     case 'newGun':
-      if (squadSize(h) < MAX_SQUAD && !h.guns.some((g) => g.id === c.gun)) h.guns.push(newGunState(c.gun!));
+      if (squadSize(h) < squadCap(h) && !h.guns.some((g) => g.id === c.gun)) h.guns.push(newGunState(c.gun!));
       break;
     case 'newMedic':
-      if (!p.medic && squadSize(h) < MAX_SQUAD) p.medic = { level: 1, evolved: false };
+      if (!p.medic && squadSize(h) < squadCap(h)) p.medic = { level: 1, evolved: false };
       break;
     case 'medicLevel':
       if (p.medic && p.medic.level < MEDIC_MAX_LEVEL) p.medic.level++;
@@ -357,6 +361,7 @@ export const evolveChoices = (h: Human): Choice[] => rawChoicePool(h).filter((x)
 /** Put up the next screen: a chest's evolution pick first, then level-ups. False if nothing is waiting. */
 function showNext(w: World, h: Human): boolean {
   const p = h.prog!;
+  p.pickTimer = PICK_SECONDS;
   while (p.chests > 0) {
     const evos = evolveChoices(h);
     if (evos.length) {
@@ -387,7 +392,8 @@ function closeOrNext(w: World, h: Human) {
   const p = h.prog!;
   if (p.chest) p.chests--;
   else p.pending--;
-  if (!showNext(w, h)) w.phase = 'playing';
+  // co-op: the world stays paused until everyone has picked
+  if (!showNext(w, h) && !w.humans.some((o) => o.prog?.choices)) w.phase = 'playing';
 }
 
 export function chooseUpgrade(w: World, h: Human, index: number): boolean {

@@ -10,7 +10,7 @@ import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
-import { addXp, ADRENALINE_AT, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
+import { addXp, ADRENALINE_AT, chooseUpgrade, PICK_SECONDS, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
 import type { Bullet, DeathCause, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
@@ -244,8 +244,11 @@ export function spawnHuman(w: World, opts: SpawnOpts): Human {
   if (opts.team === 'player') {
     h.prog = newProgression();
     h.armor = h.maxArmor; // start the run fully plated
+    h.playerNo = party(w).length;
   }
   w.humans.push(h);
+  // co-op: everyone's squad is capped smaller
+  if (opts.team === 'player' && party(w).length > 1) for (const p of party(w)) p.prog!.squadCap = COOP_SQUAD;
   return h;
 }
 
@@ -300,6 +303,28 @@ export function makeHuman(w: World, opts: SpawnOpts): Human {
 }
 
 export const players = (w: World) => w.humans.filter((h) => h.team === 'player' && h.alive);
+/** Everyone playing (co-op: up to 4), up or downed. */
+export const party = (w: World) => w.humans.filter((h) => h.team === 'player' && h.prog);
+export const partySize = (w: World) => Math.max(1, party(w).length);
+export const MAX_PLAYERS = 4;
+/** co-op squads are smaller (four full squads would bury the screen) */
+export const COOP_SQUAD = 3;
+/** co-op: stand by a downed teammate this long, this close, to get them back up (at REVIVE_HP of their health) */
+export const REVIVE_TIME = 3;
+export const REVIVE_RADIUS = 60;
+export const REVIVE_HP = 0.35;
+
+/** The living player nearest a point (null when everyone's down). */
+export function nearestPlayer(w: World, at: Vec): Human | null {
+  let best: Human | null = null;
+  let bd = Infinity;
+  for (const p of players(w)) {
+    const f = foot(p);
+    const d = Math.hypot(f.x - at.x, f.y - at.y);
+    if (d < bd) [best, bd] = [p, d];
+  }
+  return best;
+}
 
 // --- simulation ---------------------------------------------------------------------------------
 
@@ -309,12 +334,13 @@ export function step(w: World): void {
   w.queued = [];
   w.tick++;
   w.time += DT;
+  if (w.phase === 'levelup') pickClock(w);
   if (w.phase !== 'playing') return;
   w.runTime += DT;
 
-  const player = players(w)[0];
-  if (player && --w.flowTimer <= 0) {
-    buildFlowField(w.nav, foot(player), w.flow, FLOW_RANGE);
+  const living = players(w);
+  if (living.length && --w.flowTimer <= 0) {
+    buildFlowField(w.nav, living.map(foot), w.flow, FLOW_RANGE);
     w.flowTimer = 12;
   }
   if (w.spawning) updateDirector(w);
@@ -342,6 +368,7 @@ export function step(w: World): void {
     w.phase = 'gameover';
     return;
   }
+  stepRevives(w);
   for (const p of players(w)) {
     // Doc the Medic patches you up (armor too at higher levels; much faster when you're in trouble)
     const med = medicStats(p.prog);
@@ -354,7 +381,35 @@ export function step(w: World): void {
     }
     // Fortify: dug in, your armor knits back together
     if (fortified(p)) p.armor = Math.min(p.maxArmor, p.armor + 0.6 * passiveLevel(p, 'fortify') * DT);
-    if (p.prog && (p.prog.pending > 0 || p.prog.chests > 0) && w.phase === 'playing') openLevelUp(w, p);
+  }
+  // level-ups (and chests) for everyone at once: downed players pick too
+  for (const p of party(w)) if (p.prog && (p.prog.pending > 0 || p.prog.chests > 0) && !p.prog.choices) openLevelUp(w, p);
+}
+
+/** Co-op: a downed player comes back once a teammate has stood by them for REVIVE_TIME. */
+function stepRevives(w: World) {
+  for (const d of party(w)) {
+    if (!d.downed) continue;
+    const f = foot(d);
+    const by = players(w).find((p) => Math.hypot(foot(p).x - f.x, foot(p).y - f.y) < REVIVE_RADIUS);
+    d.revive = by ? (d.revive ?? 0) + DT : Math.max(0, (d.revive ?? 0) - DT * 0.5);
+    if (d.revive < REVIVE_TIME || !by) continue;
+    d.downed = false;
+    d.alive = true;
+    d.revive = 0;
+    d.hp = Math.round(d.maxHp * REVIVE_HP);
+    d.kx = d.ky = 0;
+    w.events.push({ type: 'revive', id: d.id, by: by.id, x: f.x, y: f.y });
+  }
+}
+
+/** Co-op: the card screen doesn't wait forever on anyone. */
+function pickClock(w: World) {
+  if (partySize(w) < 2) return;
+  for (const p of party(w)) {
+    if (!p.prog?.choices) continue;
+    p.prog.pickTimer = (p.prog.pickTimer ?? PICK_SECONDS) - DT;
+    if (p.prog.pickTimer <= 0) chooseUpgrade(w, p, 0);
   }
 }
 
@@ -807,7 +862,7 @@ export function damageObstacle(w: World, o: Obstacle, amount: number) {
   w.flowTimer = 0;
   w.events.push({ type: 'destroy', x: o.x, y: o.y, w: o.w, h: o.h, kind: o.kind });
   // Demolitions: cover that breaks goes up with a bang, hurting whoever hid behind it
-  const p0 = players(w)[0];
+  const p0 = players(w).reduce<Human | null>((b, p) => (!b || passiveLevel(p, 'demolitions') > passiveLevel(b, 'demolitions') ? p : b), null);
   const demo = p0 ? passiveLevel(p0, 'demolitions') : 0;
   if (demo > 0) explode(w, o.x + o.w / 2, o.y + o.h / 2, { blast: 46 + 4 * demo, damage: 10 * demo, team: 'player', ownerId: p0!.id, knockback: 160, src: 'demolitions' });
   // breaking cover sometimes turns up supplies
@@ -869,6 +924,16 @@ export function damage(
   if (h.hp <= 0) {
     h.hp = 0;
     h.alive = false;
+    // co-op: knocked down, not out, while a teammate is still standing
+    if (h.prog && players(w).length > 0) {
+      h.downed = true;
+      h.revive = 0;
+      h.dodgeTime = 0;
+      h.sprinting = h.moving = false;
+      const f = foot(h);
+      w.events.push({ type: 'down', id: h.id, x: f.x, y: f.y });
+      return;
+    }
     const fall = knock ? (knock.x >= 0 ? 1 : -1) : h.facing[0] === 'l' ? 1 : -1;
     const f = foot(h);
     w.events.push({ type: 'death', id: h.id, killerId: ownerId, x: h.x + BODY_WIDTH / 2, y: h.y + 20, kind: h.kind, colors: h.colors, facing: h.facing, fall, footX: f.x, footY: f.y, cause, knockX: knock?.x ?? 0, knockY: knock?.y ?? 0 });
@@ -892,7 +957,7 @@ function dropLoot(w: World, h: Human) {
   if (h.xpValue > 0) dropGem(w, f.x, f.y - 4, w.director.assault ? Math.max(1, Math.round(h.xpValue * ASSAULT_XP)) : h.xpValue);
   if (h.boss) {
     // a mini-boss leaves a stash: a chest, patch-up supplies and a magnet for the XP pile
-    spawnPickup(w, 'chest', f.x, f.y + 6, 1);
+    for (let i = 0; i < partySize(w); i++) spawnPickup(w, 'chest', f.x + i * 16 - (partySize(w) - 1) * 8, f.y + 6, 1);
     spawnPickup(w, 'heart', f.x - 22, f.y, HEART_HEAL);
     spawnPickup(w, 'heart', f.x + 22, f.y, HEART_HEAL);
     spawnPickup(w, 'shield', f.x, f.y - 18, SHIELD_AMOUNT);
@@ -900,7 +965,8 @@ function dropLoot(w: World, h: Human) {
     return;
   }
   if (h.elite) {
-    spawnPickup(w, 'chest', f.x + 14, f.y, 1);
+    // co-op: a chest each
+    for (let i = 0; i < partySize(w); i++) spawnPickup(w, 'chest', f.x + 14 + i * 16, f.y, 1);
     spawnPickup(w, 'heart', f.x - 14, f.y, HEART_HEAL);
     return;
   }
@@ -980,7 +1046,8 @@ function collect(w: World, p: Human, pk: Pickup) {
   w.events.push({ type: 'pickup', id: p.id, kind: pk.kind, x: pk.x, y: pk.y, value: pk.value });
   switch (pk.kind) {
     case 'xp':
-      addXp(p, pk.value);
+      // shared XP: everyone gets it (so the party levels together)
+      for (const m of party(w)) addXp(m, pk.value);
       break;
     case 'heart':
       p.hp = Math.min(p.maxHp, p.hp + pk.value);

@@ -137,6 +137,10 @@ export interface Progression {
   medic: { level: number; evolved: boolean } | null;
   /** extra XP from meta progression (Training): 0.04 = +4% */
   xpBonus?: number;
+  /** most squad members allowed (co-op keeps squads smaller); default MAX_SQUAD */
+  squadCap?: number;
+  /** co-op: seconds left to pick a card before one is picked for you */
+  pickTimer?: number;
 }
 
 export interface Human {
@@ -223,6 +227,11 @@ export interface Human {
   boss?: BossState;
   /** drawn (and hit) this much bigger than a person: mini-bosses */
   size?: number;
+  /** co-op: knocked down (not `alive`) until a teammate revives you; seconds of reviving so far */
+  downed?: boolean;
+  revive?: number;
+  /** co-op: player number 0..3 (name tag colour) */
+  playerNo?: number;
 }
 
 export type Affix = 'armored' | 'swift' | 'regen' | 'volatile' | 'splitter';
@@ -427,6 +436,8 @@ export type GameEvent =
   | { type: 'assault' }
   | { type: 'mission'; phase: 'start' | 'complete' | 'failed'; id: number; kind: MissionKind; x: number; y: number }
   | { type: 'dodge'; id: number; x: number; y: number }
+  | { type: 'down'; id: number; x: number; y: number }
+  | { type: 'revive'; id: number; by: number; x: number; y: number }
   | { type: 'tank'; x: number; y: number }
   | { type: 'boss'; phase: 'arrive' | 'down'; id: BossId; name: string; x: number; y: number }
   | { type: 'bossMove'; id: BossId; move: 'wind' | 'charge' | 'barrage' | 'rally'; x: number; y: number }

@@ -141,6 +141,16 @@ export class Effects {
           this.flash = { color: '120,0,0', life: 1.2, maxLife: 1.2 };
           this.shake = 12;
           break;
+        case 'down':
+          if (e.id === this.localId()) {
+            this.banner = { text: "You're down", sub: 'A teammate can revive you: they stand by you for 3 seconds', life: 3.5 };
+            this.flash = { color: '120,0,0', life: 0.8, maxLife: 0.8 };
+          } else this.banner = { text: 'Teammate down', sub: 'Stand by them to revive', life: 2.5 };
+          break;
+        case 'revive':
+          this.rings.push({ x: e.x, y: e.y - 10, r: 70, life: 0.5, maxLife: 0.5, color: '140,233,154' });
+          if (e.id === this.localId()) this.banner = { text: 'Back on your feet', life: 1.8 };
+          break;
         case 'boss':
           if (e.phase === 'arrive') {
             this.banner = { text: e.name.toUpperCase(), sub: BOSS_SUB[e.id], life: 3.2 };
