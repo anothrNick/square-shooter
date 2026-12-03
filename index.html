@@ -227,6 +227,61 @@
         opacity: 0.6;
         font-weight: 800;
       }
+      /* operator picker: avatars drawn by the game's own renderer */
+      #overlay .leads {
+        display: grid;
+        grid-template-columns: repeat(10, 1fr);
+        gap: 8px;
+      }
+      #overlay .lead {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        padding: 6px 2px 8px;
+        border: 3px solid #000;
+        background: #262c25;
+        color: #eee;
+        font: inherit;
+        cursor: pointer;
+        opacity: 0.7;
+        min-width: 0;
+      }
+      #overlay .lead img {
+        width: 60px;
+        height: 111px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        margin: -10px 0 -14px;
+        pointer-events: none;
+      }
+      #overlay .lead b {
+        font-size: 12px;
+      }
+      #overlay .lead span {
+        font-size: 10px;
+        color: #9aa49a;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 100%;
+      }
+      #overlay .lead:hover {
+        opacity: 0.9;
+      }
+      #overlay .lead.sel {
+        opacity: 1;
+        background: #3a3320;
+        outline: 3px solid #ffd54a;
+        outline-offset: 1px;
+      }
+      #overlay .lead-pick {
+        text-transform: none;
+        font-weight: 600;
+        color: #cfd8c8;
+        margin-left: 6px;
+        letter-spacing: 0;
+      }
       #overlay .stage.meadow { background: #3d6b2c; }
       #overlay .stage.desert { background: #8c6d3f; }
       #overlay .stage.snow { background: #6f8796; }
@@ -600,7 +655,24 @@
         }
       }
 
+      @media (max-width: 720px) {
+        #overlay .leads {
+          grid-template-columns: repeat(5, 1fr);
+        }
+      }
       @media (max-width: 480px) {
+        #overlay .lead img {
+          width: 44px;
+          height: 81px;
+          margin: -8px 0 -10px;
+        }
+        #overlay .lead span {
+          display: none;
+        }
+        #overlay .lead-pick {
+          display: block;
+          margin: 4px 0 0;
+        }
         #overlay .build.slots {
           grid-template-columns: 1fr 26px 1fr !important;
         }
@@ -721,7 +793,7 @@
         }
       }
     </style>
-    <script type="module" crossorigin src="./assets/index--CYsaIQU.js"></script>
+    <script type="module" crossorigin src="./assets/index-ZXWIA1nH.js"></script>
   </head>
   <body>
     <canvas id="canvas"></canvas>
