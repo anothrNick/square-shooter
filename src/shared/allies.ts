@@ -201,8 +201,20 @@ function dogs(w: World, p: Human, op: Human, g: GunState, def: GunStats) {
 /** Rex fires his plain pistol at your aim whenever you're shooting (it never levels up). */
 function sidearm(w: World, p: Human, op: Human) {
   op.sidearmCooldown = Math.max(0, (op.sidearmCooldown ?? 0) - DT);
+  op.sidearmAmmo ??= SIDEARM.clip;
+  // a magazine like any pistol: reload when it runs dry (or when you press reload)
+  if ((op.sidearmReload ?? 0) > 0) {
+    op.sidearmReload = Math.max(0, op.sidearmReload! - DT);
+    if (op.sidearmReload === 0) op.sidearmAmmo = SIDEARM.clip;
+    return;
+  }
+  if (p.input.reload && op.sidearmAmmo < SIDEARM.clip) {
+    op.sidearmReload = SIDEARM.reloadTime;
+    return;
+  }
   if (!p.input.fire || p.sprinting || p.dodgeTime > 0 || op.sidearmCooldown > 0) return;
   op.sidearmCooldown = SIDEARM.fireInterval;
+  if (--op.sidearmAmmo <= 0) op.sidearmReload = SIDEARM.reloadTime;
   const m = muzzle(op);
   const a = Math.atan2(op.aimY - m.y, op.aimX - m.x) + (nextRandom(w.rng) - 0.5) * SIDEARM.spread;
   w.bullets.push({

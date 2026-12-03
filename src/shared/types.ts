@@ -204,8 +204,10 @@ export interface Human {
   prog?: Progression;
   /** whose outfit to wear (a gear key like 'op_smg'), when it isn't `kind` (you, starting as an operator) */
   look?: string;
-  /** Rex's sidearm: seconds until his next pistol shot (whoever carries the K9 kit) */
+  /** Rex's sidearm (whoever carries the K9 kit): seconds until the next shot, rounds left, reload time left */
   sidearmCooldown?: number;
+  sidearmAmmo?: number;
+  sidearmReload?: number;
 }
 
 /**

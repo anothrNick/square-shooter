@@ -389,7 +389,7 @@ export const GUNS: Record<GunId, GunDef> = {
 
 /** Guns the player can unlock (the tank's weapons aren't among them). */
 /** Rex's sidearm: a plain pistol that never levels up and ignores passives. */
-export const SIDEARM = { damage: 14, fireInterval: 0.45, spread: 0.06, bulletSpeed: 1000, range: 700, bulletSize: 4, bulletColor: '#ffffff', knockback: 80 };
+export const SIDEARM = { clip: 12, reloadTime: 1.2, damage: 14, fireInterval: 0.45, spread: 0.06, bulletSpeed: 1000, range: 700, bulletSize: 4, bulletColor: '#ffffff', knockback: 80 };
 
 export const GUN_ORDER: GunId[] = ['pistol', 'smg', 'shotgun', 'rifle', 'flamer', 'launcher', 'k9', 'mortar', 'turret', 'shield', 'drone'];
 

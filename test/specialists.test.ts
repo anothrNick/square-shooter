@@ -75,6 +75,24 @@ describe('specialists', () => {
     expect(quiet).toBe(0);
   });
 
+  it("Rex's pistol has a 12-round magazine and has to reload", () => {
+    const { w, p } = arena();
+    recruit(p, 'k9');
+    run(w, 0.5);
+    const op = squadOf(w, p.id)[0];
+    p.input = { ...emptyInput(), aimX: 1200, aimY: 650, fire: true };
+    const times: number[] = [];
+    run(w, 9, () => {
+      if (w.events.some((e) => e.type === 'shot' && e.by === op.id)) times.push(w.time);
+    });
+    // 12 quick shots, then a pause for the reload, then more
+    const gaps = times.slice(1).map((t, i) => t - times[i]);
+    const reloads = gaps.filter((g) => g > SIDEARM.reloadTime * 0.9);
+    expect(reloads.length).toBeGreaterThan(0);
+    const firstPause = gaps.findIndex((g) => g > SIDEARM.reloadTime * 0.9);
+    expect(firstPause).toBe(SIDEARM.clip - 1);
+  });
+
   it('the dog never flickers left/right: in a scrum it turns around only now and then', () => {
     const { w, p } = arena();
     recruit(p, 'k9');

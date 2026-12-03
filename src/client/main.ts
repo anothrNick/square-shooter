@@ -1,5 +1,5 @@
 import { RUN_LENGTH } from '../shared/director';
-import { EVOLUTIONS, GUNS, type GunId } from '../shared/guns';
+import { EVOLUTIONS, GUNS, SIDEARM, type GunId } from '../shared/guns';
 import { isFlat, type Obstacle } from '../shared/level';
 import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { clamp } from '../shared/math';
@@ -730,7 +730,13 @@ function drawTouchControls() {
 
 /** One word on what a specialist is up to, for the squad list. */
 function specialStatus(w: World, id: string): string {
-  if (id === 'k9') return w.allies.some((a) => a.kind === 'dog' && a.ownerId === me.id && a.targetId) ? 'hunting' : 'heel';
+  if (id === 'k9') {
+    const dog = w.allies.some((a) => a.kind === 'dog' && a.ownerId === me.id && a.targetId) ? 'hunting' : 'heel';
+    // the pistol's magazine: yours if you're Rex, else his
+    const rex = me.guns[0]?.id === 'k9' ? me : w.squad.find((o) => o.ownerId === me.id && o.role === 'k9');
+    const ammo = rex && (rex.sidearmReload ?? 0) > 0 ? 'reloading' : `${rex?.sidearmAmmo ?? SIDEARM.clip}/${SIDEARM.clip}`;
+    return `${dog} · ${ammo}`;
+  }
   if (id === 'turret') {
     const n = w.allies.filter((a) => a.kind === 'turret' && a.ownerId === me.id).length;
     return n ? `${n} up` : 'ready';
