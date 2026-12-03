@@ -410,6 +410,8 @@ let last = performance.now();
 let acc = 0;
 let lastPhase = '';
 function frame(now: number, manual = false) {
+  // ask for the next frame first: if anything below throws, the game keeps going
+  if (!manual) requestAnimationFrame((t) => frame(t));
   const elapsed = Math.min(0.25, (now - last) / 1000); // clamp after tab switches
   last = now;
 
@@ -433,26 +435,7 @@ function frame(now: number, manual = false) {
     }
     if (net?.role === 'guest') guestFrame(now, elapsed);
     // online, pausing only opens your menu: the game goes on
-    else if ((!paused || net?.role === 'host') && world.phase !== 'gameover') {
-      acc += elapsed;
-      while (acc >= DT) {
-        if (me.alive) me.input = paused ? { ...emptyInput(), aimX: me.aimX, aimY: me.aimY } : input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
-        for (const b of party(world)) if (bots.has(b.id)) botTick(world, b);
-        if (net?.role === 'host') remoteInputs(world);
-        step(world);
-        if (net?.role === 'host') hostTick(world);
-        effects.handle(world.events);
-        buzzOnHit(world.events);
-        markHits(world);
-        audio.handle(world.events, me.id, foot(me));
-        input.endFrame();
-        acc -= DT;
-        if (world.phase !== 'playing') {
-          acc = 0;
-          break;
-        }
-      }
-    }
+    else simulate(world, elapsed, false);
     const live = (!paused || !!net) && world.phase === 'playing';
     if (!live) input.takeDodge(); // a Space press in a menu shouldn't roll you on resume
     if (live) {
@@ -485,7 +468,6 @@ function frame(now: number, manual = false) {
   input.endFrame();
   overlay.sync(overlayMode(), world, world ? me : null);
   render();
-  if (!manual) requestAnimationFrame((t) => frame(t));
 }
 
 const DUST: Record<string, [number, number, number]> = {
@@ -527,7 +509,8 @@ function kickUpDust(w: World, dt: number) {
 function render() {
   ctx.fillStyle = '#1a2416';
   ctx.fillRect(0, 0, viewW, viewH);
-  if (!world) return;
+  // (a co-op guest has the stage before its own player arrives in a snapshot)
+  if (!world || !me) return;
   const w = world;
 
   ctx.save();
@@ -659,6 +642,57 @@ function render() {
   viewH = fullH;
   ctx.restore();
   if (!overlay.isOpen && !input.touchMode && aimMode === 'manual') drawCrosshair();
+}
+
+/**
+ * Run the fixed-step simulation for `elapsed` seconds. `background`: the host's tab is hidden, so
+ * nothing is drawn or heard and you stand still, but the game goes on for everyone else.
+ */
+function simulate(w: World, elapsed: number, background: boolean) {
+  // online, pausing only opens your menu: the game goes on
+  if ((paused && net?.role !== 'host') || w.phase === 'gameover') return;
+  acc += elapsed;
+  while (acc >= DT) {
+    if (me.alive) me.input = paused || background ? { ...emptyInput(), aimX: me.aimX, aimY: me.aimY } : input.sample(camera, zoom, autoFire, pivot(me), autoTarget(w));
+    for (const b of party(w)) if (bots.has(b.id)) botTick(w, b);
+    if (net?.role === 'host') remoteInputs(w);
+    step(w);
+    if (net?.role === 'host') hostTick(w);
+    if (!background) {
+      effects.handle(w.events);
+      buzzOnHit(w.events);
+      markHits(w);
+      audio.handle(w.events, me.id, foot(me));
+      input.endFrame();
+    }
+    acc -= DT;
+    if (w.phase !== 'playing') {
+      acc = 0;
+      break;
+    }
+  }
+  if (background && (w.phase as string) === 'gameover' && lastPhase !== 'gameover') {
+    lastPhase = 'gameover';
+    bankRun();
+    broadcast(w);
+  }
+}
+
+/**
+ * A hidden tab gets no animation frames, which would freeze a hosted game for every guest. A
+ * worker's timer keeps ticking in the background, so the host's game carries on.
+ */
+let bgLast = performance.now();
+try {
+  const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 16)'], { type: 'text/javascript' })));
+  ticker.onmessage = () => {
+    const now = performance.now();
+    const dt = Math.min(0.25, (now - bgLast) / 1000);
+    bgLast = now;
+    if (document.hidden && net?.role === 'host' && world && !onTitle) simulate(world, dt, true);
+  };
+} catch {
+  /* no workers: a hidden host tab pauses the game, as before */
 }
 
 // --- online co-op ---------------------------------------------------------------------------------
