@@ -21,6 +21,7 @@ export class GolfSound {
   close() {
     void this.ctx?.close();
     this.ctx = null;
+    this.motorOsc = null;
   }
 
   private noise(dur: number, decay = 3) {
@@ -264,6 +265,61 @@ export class GolfSound {
     g.gain.value = vol * (kind === 3 ? 0.5 : 0.3);
     src.connect(f).connect(g).connect(a.destination);
     src.start(t);
+  }
+
+  private motorOsc: OscillatorNode | null = null;
+  private motorGain: GainNode | null = null;
+  private motorFilter: BiquadFilterNode | null = null;
+  /** The cart's electric motor: a soft whine that rises with speed (0 to quiet it). */
+  motor(speed: number) {
+    const a = this.ctx;
+    if (!a) return;
+    const want = this.on && speed > 0.2 ? Math.min(0.06, 0.012 + speed * 0.004) : 0;
+    if (!this.motorOsc) {
+      if (want === 0) return;
+      const o = a.createOscillator();
+      o.type = 'sawtooth';
+      const f = a.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 900;
+      const g = a.createGain();
+      g.gain.value = 0;
+      o.connect(f).connect(g).connect(a.destination);
+      o.start();
+      [this.motorOsc, this.motorFilter, this.motorGain] = [o, f, g];
+    }
+    const t = a.currentTime;
+    this.motorOsc.frequency.setTargetAtTime(70 + speed * 14, t, 0.08);
+    this.motorFilter!.frequency.setTargetAtTime(500 + speed * 70, t, 0.08);
+    this.motorGain!.gain.setTargetAtTime(want, t, 0.12);
+  }
+
+  /** beep beep */
+  horn() {
+    const a = this.ctx;
+    if (!a || !this.on) return;
+    const t = a.currentTime;
+    for (const [st, len] of [
+      [0, 0.14],
+      [0.2, 0.22],
+    ]) {
+      for (const f0 of [415, 523]) {
+        const o = a.createOscillator();
+        o.type = 'square';
+        o.frequency.value = f0;
+        const lp = a.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 1800;
+        const g = a.createGain();
+        g.gain.setValueAtTime(0.0001, t + st);
+        g.gain.exponentialRampToValueAtTime(0.07, t + st + 0.01);
+        g.gain.setValueAtTime(0.07, t + st + len - 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + st + len);
+        o.connect(lp).connect(g).connect(a.destination);
+        o.start(t + st);
+        o.stop(t + st + len + 0.02);
+      }
+    }
   }
 
   /** a chirp now and then while you walk the course */
