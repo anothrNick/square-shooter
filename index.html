@@ -1231,7 +1231,7 @@
       #golf-hud .g-row { display: flex; justify-content: space-between; gap: 18px; font-size: 13px; line-height: 1.55; }
       #golf-hud .g-row b { font-variant-numeric: tabular-nums; }
       #golf-hud .g-map { top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); padding: 8px; }
-      #golf-hud .g-map canvas { position: static; inset: auto; cursor: default; display: block; width: 170px; height: 170px; border-radius: 8px; }
+      #golf-hud .g-map canvas { position: static; inset: auto; cursor: default; display: block; width: 240px; height: 240px; border-radius: 8px; }
       #golf-hud .g-wind { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; font-weight: 600; }
       #golf-hud .g-wind span:first-child { width: 24px; height: 24px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); display: grid; place-items: center; font-size: 16px; }
       #golf-hud .g-club { left: max(12px, env(safe-area-inset-left)); bottom: max(68px, calc(env(safe-area-inset-bottom) + 58px)); min-width: 220px; display: none; }
@@ -1240,7 +1240,7 @@
       #golf-hud .g-clist { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
       #golf-hud .g-clist span { font-size: 11px; font-weight: 700; padding: 2px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.1); opacity: 0.7; }
       #golf-hud .g-clist span.on { background: #f4d03f; color: #1b2a12; opacity: 1; }
-      #golf-hud .g-meter { position: absolute; right: 30px; top: 50%; transform: translateY(-50%); width: 24px; height: 260px; border-radius: 13px; background: rgba(8, 22, 14, 0.6); border: 2px solid rgba(255, 255, 255, 0.35); overflow: hidden; display: none; }
+      #golf-hud .g-meter { position: absolute; right: 30px; bottom: 96px; width: 24px; height: 260px; border-radius: 13px; background: rgba(8, 22, 14, 0.6); border: 2px solid rgba(255, 255, 255, 0.35); overflow: hidden; display: none; }
       #golf-hud .g-meter div { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(to top, #3ccf6a, #c9e84a 70%, #ffcc33 87%, #ff5533); }
       #golf-hud .g-meter i { position: absolute; left: -2px; right: -2px; height: 3px; background: #fff; bottom: 86.9%; }
       #golf-hud .g-meter.active { border-color: #fff; }
@@ -1271,16 +1271,16 @@
       #golf-hud .g-touch button.wide { padding: 0 16px; font-size: 15px; }
       #golf-hud .g-touch button.hot { background: #f4d03f; color: #1b2a12; }
       @media (max-width: 760px) {
-        #golf-hud .g-map canvas { width: 110px; height: 110px; }
+        #golf-hud .g-map canvas { width: 150px; height: 150px; }
         #golf-hud .g-card { min-width: 0; font-size: 12px; }
-        #golf-hud .g-meter { right: 12px; height: 200px; }
+        #golf-hud .g-meter { right: 12px; height: 200px; bottom: auto; top: calc(max(12px, env(safe-area-inset-top)) + 200px); }
         #golf-hud .g-club { min-width: 0; max-width: 46vw; bottom: auto; top: calc(max(12px, env(safe-area-inset-top)) + 122px); padding: 8px 10px; }
         #golf-hud .g-cname { font-size: 16px; }
         #golf-hud .g-menu-btn { top: auto; left: max(12px, env(safe-area-inset-left)); bottom: max(20px, env(safe-area-inset-bottom)); transform: none; }
         #golf-hud .g-prompt { left: auto; right: max(12px, env(safe-area-inset-right)); transform: none; max-width: calc(100vw - 90px); white-space: normal; text-align: center; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/index-CkvfrRVj.js"></script>
+    <script type="module" crossorigin src="./assets/index-Bh3xgE6a.js"></script>
   </head>
   <body>
     <canvas id="canvas"></canvas>
