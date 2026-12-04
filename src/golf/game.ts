@@ -18,6 +18,8 @@ export type GolfEvent =
   | { type: 'big'; text: string; sub: string; dur: number }
   | { type: 'feedback'; text: string; dur: number }
   | { type: 'hole' }
+  /** a shot leaving the club: the ball's starting state (x, y, z, vx, vy, vz, backspin, sidespin, bite) and the swing */
+  | { type: 'launch'; club: number; power: number; tempo: number; err: number; tee: boolean; b: [number, number, number, number, number, number, number, number, number]; roll: boolean }
   /** the crowd reacts: everyone in a group of this hole (`kind` of group), or anyone near (x, y) */
   | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww' | 'boo'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number; level?: number }
   | { type: 'fore'; x: number; y: number }
@@ -405,6 +407,7 @@ export class GolfGame {
     if (!c.putter) msg.push(shape + (curve < 0 ? ' (pulled)' : ''));
     this.emit({ type: 'feedback', text: msg.join('\n'), dur: 3.2 });
     this.emit({ type: 'hit', club: c, power });
+    this.emit({ type: 'launch', club: this.club, power, tempo: sw.tempo, err, tee: this.from.tee, b: [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.sb, b.ss, b.bite], roll: b.mode === 'roll' });
   }
 
   /** The ball has stopped (or found water, or gone out of bounds). */

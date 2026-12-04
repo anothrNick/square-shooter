@@ -1,9 +1,10 @@
-import { CLUBS, M2YD, PUTT_RANGES, carryAt, type Club } from '../ball';
+import { BALL_DT, CLUBS, M2FT, M2YD, PUTT_RANGES, carryAt, moving, newBall, stepBall, type Ball, type Club } from '../ball';
 import { buildCourse, BUNKER, heightAt, mulberry32, ROUGH, SURF, surfAt, vnoise, type Course, type Fan, type Tree } from '../course';
 import { ADDRESS_RANGE, fmtPar, GET_UP, GolfGame, type Controls, type GolfEvent } from '../game';
 import { SwingTracker } from '../swing';
+import type { SwingInput } from '../game';
 import { Terrain } from './terrain';
-import { GolfNet, type PlayerState } from './net';
+import { GolfNet, type Fx, type PlayerState, type Remote } from './net';
 import type { Chat } from '../../client/chat';
 import { canShare, invite } from '../../client/invite';
 import { ROOMS_URL } from '../../client/net';
@@ -82,11 +83,23 @@ export class GolfClient {
   private bumped = new Map<number, number>();
   /** the full-course map is open */
   private mapOpen = false;
+  /** the swing tips page is open; the coaching tip for the swing just made */
+  private tipsOpen = false;
+  private tip = '';
   /** playing with friends (null: solo), why the last room ended, other golfers' art, when everyone holed out */
   private net: GolfNet | null = null;
   private netNotice = '';
   private otherArt = new Map<number, Human>();
   private doneSince = 0;
+  /** speech bubbles over players who just chatted, by player id */
+  private talk = new Map<number, { text: string; t: number }>();
+  /** others' shots, flown here from their launch so they look smooth (by player id) */
+  private ghosts = new Map<number, Ghost>();
+  /** spectating: whose game the camera is on (null: yours); whether to watch others while you wait; you stepped away from watching this hole */
+  private watch: number | null = null;
+  private autoWatch = true;
+  private watchDismissed = false;
+  private watchHole = -1;
   /** the cart's front wheels (radians, for drawing) and how far its tyres have rolled */
   private cartSteer = 0;
   /** the zoom is on the move (more than a hair from where it's heading) */
@@ -228,6 +241,7 @@ export class GolfClient {
   private swingMove(x: number, y: number) {
     const r = this.swing.move(x, y, performance.now());
     if (!r) return;
+    this.tip = coach(r, CLUBS[this.practice ? this.game.lastClub : this.game.club].putter === true);
     if (!this.practice) return this.game.swing(r);
     // a practice swing: just the swing, and how it felt
     const c = CLUBS[this.game.lastClub];
@@ -237,7 +251,8 @@ export class GolfClient {
     this.game.practiceSwing(this.practicePower);
     const tempo = r.tempo < 0.12 ? 'Rushed' : r.tempo > 0.6 ? 'Too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'Perfect tempo' : 'Good tempo';
     const shape = c.putter ? '' : Math.abs(r.err) < 0.18 ? ' · Straight' : r.err > 0 ? (r.err > 0.6 ? ' · Big slice' : ' · Fade') : r.err < -0.6 ? ' · Big hook' : ' · Draw';
-    this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}`;
+    this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}\nTip: ${this.tip}`;
+    this.fbT = 4;
     this.el.fb.style.opacity = '1';
     this.fbT = 2.5;
   }
@@ -284,8 +299,8 @@ export class GolfClient {
   }
 
   private controls(): Controls {
-    // (stand still for a practice swing)
-    if (this.practicing()) return { moveX: 0, moveY: 0, run: false };
+    // (stand still for a practice swing, or while watching someone)
+    if (this.practicing() || this.watch !== null) return { moveX: 0, moveY: 0, run: false };
     const k = this.keys;
     let mx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
     let my = (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0);
@@ -311,13 +326,24 @@ export class GolfClient {
     // in a room, Enter opens the chat (except while the ball's moving: then it skips the shot)
     if (this.net && !this.paused && g.mode !== 'follow' && !this.host.chat.isOpen && this.take('Enter')) this.host.chat.open();
     if (this.take('Escape')) {
-      if (this.mapOpen) this.mapOpen = false;
+      if (this.tipsOpen) this.tipsOpen = false;
+      else if (this.mapOpen) this.mapOpen = false;
       else if (g.mode === 'address' && !this.paused) g.exitAddress();
       else this.paused = !this.paused;
     }
     if (this.take('Tab')) this.card = !this.card;
+    if (this.take('KeyC')) this.cycleWatch();
+    if (this.watch !== null) {
+      const back = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyF', 'Escape', 'KeyE', 'KeyT'].some((k) => this.pressed.has(k));
+      if (back) {
+        this.stopWatching();
+        this.pressed.clear();
+        return;
+      }
+    }
     if (this.take('KeyN')) this.sound.on = !this.sound.on;
     if (this.take('KeyM')) this.mapOpen = !this.mapOpen;
+    if (this.take('KeyH')) this.tipsOpen = !this.tipsOpen;
     if (this.paused) return;
     if (g.mode === 'free') {
       if (this.take('KeyF') || this.take('Space')) {
@@ -390,6 +416,9 @@ export class GolfClient {
       if (!this.practicing()) this.practice = this.swing.state !== 'idle' && this.practice;
       for (const [k, r] of this.reacts) if ((r.t += dt) > r.dur + 0.6) this.reacts.delete(k);
       this.stepJunk(dt);
+      this.stepGhosts(dt);
+      for (const [id, b] of this.talk) if ((b.t += dt) > 5) this.talk.delete(id);
+      this.autoSpectate();
       for (const b of this.bubbles) b.t += dt;
       this.bubbles = this.bubbles.filter((b) => b.t < 1.8);
       if (this.bubbles.length > 24) this.bubbles.splice(0, this.bubbles.length - 24);
@@ -416,6 +445,8 @@ export class GolfClient {
       // things everyone in the room should see
       if (this.net) {
         if (e.type === 'bonk' && !e.remote) this.net.fx({ t: 'knock', i: e.i, vx: e.vx, vy: e.vy, how: e.how });
+        else if (e.type === 'launch')
+          this.net.fx({ t: 'shot', hole: g.hole, club: e.club, power: e.power, tempo: e.tempo, err: e.err, wind: g.wind, tee: e.tee, b: e.b, roll: e.roll });
         else if (e.type === 'crowd') this.net.fx({ t: 'crowd', mood: e.mood, hole: e.hole, group: e.group, x: e.x, y: e.y, radius: e.radius, dur: e.dur, level: e.level });
       }
       if (e.type === 'hit') this.sound.hit(e.club, e.power);
@@ -428,9 +459,12 @@ export class GolfClient {
         this.el.big.classList.add('show');
         this.bigT = e.dur;
       } else if (e.type === 'feedback') {
-        this.el.fb.textContent = e.text;
+        // (a swing's read-out gets the coaching tip underneath)
+        const tip = this.tip && /power/.test(e.text) ? `\nTip: ${this.tip}` : '';
+        if (tip) this.tip = '';
+        this.el.fb.textContent = e.text + tip;
         this.el.fb.style.opacity = '1';
-        this.fbT = e.dur;
+        this.fbT = e.dur + (tip ? 1.5 : 0);
       } else if (e.type === 'hole') this.preview = null;
       else if (e.type === 'crowd') this.crowdReacts(e);
       else if (e.type === 'fore') this.sound.thud();
@@ -461,7 +495,26 @@ export class GolfClient {
     let ty = p.y;
     let tz = 1 * this.userZoom;
     const fit = (d: number, f = 0.8) => Math.min(this.vw * f, this.vh * f) / (Math.max(d, 1) * this.base);
-    if (g.mode === 'free' && p.inCart) {
+    const watched = this.watched();
+    if (watched) {
+      // spectating: their swing up close, then ride their ball, otherwise follow them about
+      const gh = this.ghosts.get(watched.r.id);
+      const s = watched.r.s;
+      if (gh && !gh.done) {
+        tx = gh.b.x;
+        ty = gh.b.y;
+        const sp = Math.hypot(gh.b.vx, gh.b.vy);
+        tz = gh.club.putter ? 0.95 : gh.b.mode === 'flight' ? 0.42 : Math.min(0.9, 0.42 + Math.max(0, 1 - sp / 12) * 0.48);
+      } else if (s.sw) {
+        tx = s.sw[1] + Math.cos(s.sw[3]) * 6;
+        ty = s.sw[2] + Math.sin(s.sw[3]) * 6 - 0.8;
+        tz = 0.9;
+      } else {
+        tx = watched.x;
+        ty = watched.y;
+        tz = s.ic ? 0.6 : 0.85;
+      }
+    } else if (g.mode === 'free' && p.inCart) {
       tx = g.cart.x + Math.cos(g.cart.a) * g.cart.v * 1.4;
       ty = g.cart.y + Math.sin(g.cart.a) * g.cart.v * 1.4;
       tz = (0.62 - Math.min(0.2, Math.abs(g.cart.v) * 0.012)) * this.userZoom;
@@ -831,6 +884,7 @@ export class GolfClient {
     n.onFx = (fx, from) => {
       if (this.net !== n) return;
       if (fx.t === 'knock') g.knock(fx.i, fx.vx, fx.vy, fx.how, true);
+      else if (fx.t === 'shot') this.otherShot(from, fx);
       else if (fx.t === 'crowd') {
         // a boo aimed at whoever earned it
         const r = n.others.get(from);
@@ -846,7 +900,12 @@ export class GolfClient {
       if (g.hole !== hole || g.mode === 'final') g.setupHole(hole);
       g.setWind(wind);
     };
-    n.onChat = (line) => this.net === n && this.host.chat.add(line);
+    n.onChat = (line) => {
+      if (this.net !== n) return;
+      this.host.chat.add(line);
+      // and a speech bubble over whoever said it
+      if (line.id !== undefined && line.color >= 0) this.talk.set(line.id, { text: line.text, t: 0 });
+    };
     n.onEnd = (why) => {
       if (this.net !== n) return;
       this.net = null;
@@ -858,10 +917,10 @@ export class GolfClient {
     };
   }
 
-  private say(text: string) {
+  private say(text: string, dur = 3) {
     this.el.fb.textContent = text;
     this.el.fb.style.opacity = '1';
-    this.fbT = 3;
+    this.fbT = dur;
   }
 
   /** Open a room for friends to join (you're on whatever hole you're on). */
@@ -954,7 +1013,19 @@ export class GolfClient {
       }
       const art = h;
       const color = PLAYER_COLORS[r.no % PLAYER_COLORS.length];
-      if (s.hole === this.game.hole && s.bm !== 'holed' && inView(bx, by)) {
+      const gh = this.ghosts.get(r.id);
+      if (gh && gh.b.mode !== 'holed') {
+        // their shot, flown here: smooth, with a trail
+        const b = gh.b;
+        const lift = Math.max(0, b.z - heightAt(this.course, b.x, b.y));
+        items.push({
+          y: b.y + (lift > 0.4 ? 1000 : 0),
+          draw: () => {
+            this.trailLine(gh.trail, color);
+            this.ball(b.x, b.y, lift, color);
+          },
+        });
+      } else if (!gh && s.hole === this.game.hole && s.bm !== 'holed' && inView(bx, by)) {
         const lift = Math.max(0, bz - heightAt(this.course, bx, by));
         items.push({ y: by + (lift > 0.4 ? 1000 : 0), draw: () => this.ball(bx, by, lift, color) });
       }
@@ -969,6 +1040,179 @@ export class GolfClient {
           },
         });
     }
+  }
+
+  /** Someone else's shot: fly it here from how it left the club (smooth, unlike their 10-a-second updates). */
+  private otherShot(id: number, fx: Extract<Fx, { t: 'shot' }>) {
+    const f = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    if (!Array.isArray(fx.b) || fx.b.length !== 9) return;
+    const hole = Math.max(0, Math.min(this.course.holes.length - 1, Math.floor(f(fx.hole))));
+    const club = CLUBS[Math.max(0, Math.min(CLUBS.length - 1, Math.floor(f(fx.club))))];
+    const [x, y, z, vx, vy, vz, sb, ss, bite] = fx.b.map(f);
+    const b = newBall(x, y, z);
+    Object.assign(b, { vx, vy, vz, sb, ss, bite, mode: fx.roll ? 'roll' : 'flight', dryX: x, dryY: y });
+    this.ghosts.set(id, { b, fromX: x, fromY: y, club, hole, wind: { x: f(fx.wind?.x), y: f(fx.wind?.y) }, trail: [], done: false, doneT: 0 });
+    if (this.watch === id) {
+      const r = this.net?.others.get(id);
+      const power = f(fx.power);
+      const tempo = f(fx.tempo);
+      const err = f(fx.err);
+      const tt = tempo < 0.12 ? 'rushed' : tempo > 0.6 ? 'too slow' : tempo >= 0.18 && tempo <= 0.42 ? 'perfect tempo' : 'good tempo';
+      const shape = club.putter ? '' : Math.abs(err) < 0.18 ? ' · straight' : err > 0 ? (err > 0.6 ? ' · big slice' : ' · fade') : err < -0.6 ? ' · big hook' : ' · draw';
+      this.say(`${r?.s.n ?? 'They'} · ${club.name} · ${Math.round(power * 100)}% · ${tt}${shape}`, 3.5);
+    }
+  }
+
+  private stepGhosts(dt: number) {
+    for (const [id, gh] of this.ghosts) {
+      if (gh.done) {
+        // shown at rest a moment, then their own updates take over
+        if ((gh.doneT += dt) > 2) this.ghosts.delete(id);
+        continue;
+      }
+      const opts = { pin: this.course.holes[gh.hole].pinPos, wind: gh.wind, trees: true, rng: () => 0.5, skipFan: () => true };
+      for (let t = 0; t < dt - 1e-9 && moving(gh.b); t += BALL_DT) stepBall(this.course, gh.b, BALL_DT, opts);
+      if (gh.b.mode === 'flight' || gh.trail.length) gh.trail.push({ x: gh.b.x, y: gh.b.y, z: gh.b.z });
+      if (gh.trail.length > 90) gh.trail.shift();
+      if (moving(gh.b)) continue;
+      gh.done = true;
+      gh.trail = [];
+      // the caption, if you're watching them
+      if (this.watch === id) {
+        const name = this.net?.others.get(id)?.s.n ?? 'They';
+        const b = gh.b;
+        const pin = this.course.holes[gh.hole].pinPos;
+        const dist = Math.hypot(b.x - gh.fromX, b.y - gh.fromY);
+        const left = Math.hypot(b.x - pin.x, b.y - pin.y);
+        const where = SURF[surfAt(this.course, b.x, b.y)].name;
+        const fmt = (m: number) => (m < 30 ? `${Math.round(m * M2FT)} ft` : `${Math.round(m * M2YD)} yd`);
+        this.say(
+          b.mode === 'holed' ? `${name} holes out!` : b.mode === 'water' ? `${name} finds the water` : b.mode === 'ob' ? `${name} is out of bounds` : `${name}: ${fmt(dist)} · ${where} · ${fmt(left)} to the pin`,
+          3.5,
+        );
+      }
+    }
+  }
+
+  private trailLine(trail: { x: number; y: number; z: number }[], color: string) {
+    if (trail.length < 2) return;
+    const ctx = this.ctx;
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.6;
+    ctx.lineWidth = Math.max(1, 0.05 * this.S);
+    ctx.beginPath();
+    trail.forEach((q, i) => {
+      const X = this.sx(q.x);
+      const Y = this.sy(q.y, q.z - heightAt(this.course, q.x, q.y));
+      if (i) ctx.lineTo(X, Y);
+      else ctx.moveTo(X, Y);
+    });
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  /** The player you're watching, and where they're drawn right now. */
+  private watched(): { r: Remote; x: number; y: number } | null {
+    if (this.watch === null || !this.net) return null;
+    const r = this.net.others.get(this.watch);
+    if (!r) {
+      this.watch = null;
+      return null;
+    }
+    const t = Math.min(1, (performance.now() - r.at) / 110);
+    return { r, x: r.prev.x + (r.s.x - r.prev.x) * t, y: r.prev.y + (r.s.y - r.prev.y) * t };
+  }
+
+  /** C: watch the next player (after the last, back to you). */
+  private cycleWatch() {
+    const ids = [...(this.net?.others.keys() ?? [])].sort((a, b) => a - b);
+    if (!ids.length) return;
+    const i = this.watch === null ? -1 : ids.indexOf(this.watch);
+    this.watch = i + 1 < ids.length ? ids[i + 1] : null;
+    if (this.game.mode === 'address') this.game.exitAddress();
+    if (this.watch === null) this.watchDismissed = true;
+  }
+
+  private stopWatching() {
+    this.watch = null;
+    this.watchDismissed = true;
+  }
+
+  /** Holed out and waiting: watch whoever's still playing (unless you've switched that off, or stepped away). */
+  private autoSpectate() {
+    const g = this.game;
+    const n = this.net;
+    if (g.hole !== this.watchHole) {
+      this.watchHole = g.hole;
+      this.watchDismissed = false;
+      if (this.watch !== null && !g.holeDone) this.watch = null;
+    }
+    if (!n || !this.autoWatch || !g.holeDone || this.watchDismissed) return;
+    const playing = [...n.others.values()].filter((r) => r.s.hole === g.hole && r.s.sc[g.hole] == null);
+    const current = this.watch !== null ? playing.find((r) => r.id === this.watch) : undefined;
+    // (stay on whoever you're on until they're done, unless their shot's still flying)
+    if (current || (this.watch !== null && this.ghosts.get(this.watch) && !this.ghosts.get(this.watch)!.done)) return;
+    this.watch = playing.length ? playing[0].id : null;
+  }
+
+  /** Players' chat over their heads: comic bubbles that pop up for a few seconds. */
+  private playerTalk() {
+    const n = this.net;
+    if (!n || !this.talk.size) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    for (const [id, b] of this.talk) {
+      let at: { x: number; y: number } | null = null;
+      if (id === n.me) at = this.game.player;
+      else {
+        const r = n.others.get(id);
+        if (r && !r.s.ic) {
+          const t = Math.min(1, (performance.now() - r.at) / 110);
+          at = { x: r.prev.x + (r.s.x - r.prev.x) * t, y: r.prev.y + (r.s.y - r.prev.y) * t };
+        }
+      }
+      if (!at) continue;
+      // wrap to a few short lines
+      const words = b.text.split(' ');
+      const lines: string[] = [];
+      let line = '';
+      for (const w of words) {
+        if ((line + ' ' + w).trim().length > 24 && line) {
+          lines.push(line);
+          line = w;
+        } else line = (line + ' ' + w).trim();
+      }
+      if (line) lines.push(line);
+      if (lines.length > 3) lines.splice(2, lines.length - 2, lines.slice(2).join(' ').slice(0, 22) + '…');
+      const pop = Math.min(1, b.t / 0.15);
+      ctx.globalAlpha = Math.min(1, (5 - b.t) * 2);
+      const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 16;
+      const h = lines.length * 15 + 8;
+      const X = this.sx(at.x);
+      const Y = this.sy(at.y, 2.5) - 10 - h * pop;
+      ctx.fillStyle = '#fff';
+      ctx.strokeStyle = '#1b2a12';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(X - w / 2, Y, w, h * pop, 10);
+      ctx.fill();
+      ctx.stroke();
+      // the tail, pointing down at them
+      ctx.beginPath();
+      ctx.moveTo(X - 6, Y + h * pop - 1);
+      ctx.lineTo(X, Y + h * pop + 8);
+      ctx.lineTo(X + 6, Y + h * pop - 1);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(X - 5, Y + h * pop - 3, 10, 3);
+      if (pop >= 1) {
+        ctx.fillStyle = '#1b2a12';
+        lines.forEach((l, i) => ctx.fillText(l, X, Y + 17 + i * 15));
+      }
+    }
+    ctx.restore();
   }
 
   private nameTag(name: string, x: number, y: number, color: string) {
@@ -1408,7 +1652,8 @@ export class GolfClient {
   /** Off-screen, where you're headed: your ball (or, once you've holed out, the next tee). */
   private pointer() {
     const g = this.game;
-    if (g.mode !== 'free' || g.ball.mode !== 'rest') return;
+    // (not while you're watching someone else)
+    if (g.mode !== 'free' || g.ball.mode !== 'rest' || this.watch !== null) return;
     const ctx = this.ctx;
     const tx = this.sx(g.ball.x);
     const ty = this.sy(g.ball.y);
@@ -1468,9 +1713,10 @@ export class GolfClient {
     ctx.restore();
   }
 
-  /** Speech bubbles over spectators: rising and fading. */
+  /** Speech bubbles over spectators: rising and fading (and players' chat, in comic bubbles). */
   private speech() {
     const ctx = this.ctx;
+    this.playerTalk();
     ctx.save();
     ctx.font = 'bold 13px system-ui, sans-serif';
     ctx.textAlign = 'center';
@@ -1770,13 +2016,15 @@ export class GolfClient {
       <div class="g-panel g-map"><canvas width="480" height="480"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
       <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div data-g="clist" class="g-clist"></div></div>
       <div class="g-meter" data-g="meter"><div data-g="fill"></div><i></i></div>
-      <div class="g-trace" data-g="trace"><canvas width="220" height="520"></canvas><div class="g-trace-txt" data-g="tracetxt"></div></div>
+      <div class="g-trace" data-g="trace"><canvas width="220" height="520"></canvas><div class="g-trace-txt" data-g="tracetxt"></div><button class="g-tips-btn" data-act="tips" title="Swing tips (H)">? Tips</button></div>
       <div class="g-prompt" data-g="prompt"></div>
       <div class="g-fb" data-g="fb"></div>
       <div class="g-big" data-g="big"></div>
       <div class="g-touch" data-g="touch"></div>
       <button class="g-menu-btn" data-g="menubtn" aria-label="Menu">☰</button>
+      <div class="g-watch" data-g="watchbar"></div>
       <div class="g-overlay" data-g="sc"></div>
+      <div class="g-overlay" data-g="tips">${TIPS_HTML}</div>
       <div class="g-overlay g-bigmap" data-g="bigmap" data-act="map"><div class="g-sheet wide"><h2>${esc(this.course.name)} <small>M or click to close</small></h2><canvas width="1000" height="800"></canvas></div></div>
       <div class="g-overlay" data-g="pause"></div>`;
     document.body.appendChild(d);
@@ -1822,7 +2070,11 @@ export class GolfClient {
     else if (a === 'cart') g.player.inCart ? g.leaveCart() : g.enterCart();
     else if (a === 'ball') g.goToBall();
     else if (a === 'bump') g.greet();
+    else if (a === 'tips') this.tipsOpen = !this.tipsOpen;
     else if (a === 'skip') g.skipShot();
+    else if (a === 'watch') this.cycleWatch();
+    else if (a === 'unwatch') this.stopWatching();
+    else if (a === 'autowatch') this.autoWatch = !this.autoWatch;
     else if (a === 'hostroom') this.hostRoom();
     else if (a === 'joinroom') this.joinRoom((this.hud.querySelector<HTMLInputElement>('#golf-code')?.value ?? '').toUpperCase());
     else if (a === 'leaveroom') this.leaveRoom();
@@ -1887,6 +2139,13 @@ export class GolfClient {
     if (showTrace || addr) this.drawTrace();
     // what to do now
     this.set('prompt', this.prompt());
+    const w = this.watched();
+    this.el.watchbar.style.display = w ? 'block' : 'none';
+    if (w)
+      this.set(
+        'watchbar',
+        `👁 Watching <b>${esc(w.r.s.n)}</b> <span>${isTouch() ? '' : '· <b>C</b> next · <b>Esc</b> back to you'}</span> <button data-act="autowatch">${this.autoWatch ? 'Auto-watch: on' : 'Auto-watch: off'}</button>${isTouch() ? '<button data-act="unwatch">Back</button>' : ''}`,
+      );
     this.touchButtons();
     // big text and feedback fade out
     if (this.bigT > 0) {
@@ -1901,12 +2160,13 @@ export class GolfClient {
     this.el.sc.style.display = this.card || g.mode === 'final' ? 'grid' : 'none';
     if (this.card || g.mode === 'final') this.set('sc', this.scorecard());
     this.el.bigmap.style.display = this.mapOpen ? 'grid' : 'none';
+    this.el.tips.style.display = this.tipsOpen ? 'grid' : 'none';
     if (this.mapOpen) this.drawBigMap();
     this.el.pause.style.display = this.paused ? 'grid' : 'none';
     if (this.paused)
       this.set(
         'pause',
-        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
+        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="tips">Swing tips</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
         <p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p></div>`,
       );
   }
@@ -1941,11 +2201,12 @@ export class GolfClient {
         ? 'Drag DOWN to take it back, then UP to strike · ◀ ▶ aim'
         : `Drag DOWN to take it back, push UP to strike · <b>A/D</b> aim · <b>Q/E</b> club${g.currentClub.putter ? ' · <b>W/S</b> putt length' : ''} · hold <b>V</b> to look · <b>F</b> step away`;
     }
+    if (this.watch !== null) return '';
     if (g.mode === 'follow') return touch ? 'Hold ⏩ to speed up · <b>Skip</b> to jump ahead' : 'Hold <b>Space</b> (or click) to fast-forward · <b>Enter</b> to skip';
     if (g.mode !== 'free') return '';
     if (g.holeDone && this.net) {
       const waiting = [...this.net.others.values()].filter((r) => r.s.hole === g.hole && r.s.sc[g.hole] == null).map((r) => esc(r.s.n));
-      return waiting.length ? `Holed out · waiting for ${waiting.join(', ')}` : 'Everyone\'s in · next hole coming up';
+      return waiting.length ? `Holed out · waiting for ${waiting.join(', ')}${touch ? '' : ' · <b>C</b> to watch'}` : 'Everyone\'s in · next hole coming up';
     }
     if (g.player.inCart) return touch ? 'Drag to drive' : '<b>WASD</b> drive · <b>E</b> get out';
     if (g.canAddress()) return touch ? 'Tap <b>Address</b>' : '<b>F</b> address the ball';
@@ -1968,6 +2229,7 @@ export class GolfClient {
       if (g.player.inCart || g.nearCart()) html += `<button data-act="cart" class="wide">${g.player.inCart ? 'Get out' : 'Cart'}</button>`;
       if (!g.player.inCart && !g.nearCart() && g.fanNear(g.player.x, g.player.y, 1.8) >= 0) html += `<button data-act="bump">👊</button>`;
       html += `<button data-act="ball" class="wide">Ball</button>`;
+      if (this.net?.others.size) html += `<button data-act="watch" class="wide">👁</button>`;
     }
     this.set('touch', html);
   }
@@ -2340,6 +2602,40 @@ function artHuman(id: number, look: string, colors: Human['colors']): Human {
   } as Human;
 }
 
+/** One line of coaching for the swing just made: the thing most worth fixing first. */
+function coach(r: SwingInput, putter: boolean): string {
+  if (r.peak > 1) return 'Overswing: stop at the white "full" line. Past it, the shot gets a random push or pull.';
+  if (r.tempo < 0.12) return 'Rushed: you snapped up too fast, which pulls the shot left. Push up smoothly, in about 0.3 s.';
+  if (r.tempo > 0.6) return 'Too slow on the way up: that costs distance and leaks right. One smooth push, about 0.3 s.';
+  if (!putter && r.err > 0.6) return 'Big slice: your hand drifted right on the way up. Push straight up the centre line.';
+  if (!putter && r.err < -0.6) return 'Big hook: your hand drifted left on the way up. Push straight up the centre line.';
+  if (!putter && r.err > 0.18) return 'A fade (curves right): a little drift right on the way up. Aim a touch left, or push straighter.';
+  if (!putter && r.err < -0.18) return 'A draw (curves left): a little drift left on the way up. Aim a touch right, or push straighter.';
+  if (putter && Math.abs(r.err) > 0.6) return 'Keep the putt stroke straight: sideways drift pushes it off line.';
+  if (r.tempo < 0.18 || r.tempo > 0.42) return 'Solid. For a perfect tempo, take 0.18 to 0.42 s from the top to impact.';
+  return putter ? 'Pure stroke. Distance is all backswing: about the putt\'s length ÷ the stroke length shown.' : 'Pure! Shorter shots: stop the backswing short of full. The carry shown is for a full swing.';
+}
+
+/** The swing tips page. */
+const TIPS_HTML = `<div class="g-sheet wide g-tips"><h2>Swing tips <small>H or Esc to close</small></h2>
+  <h3>The swing</h3>
+  <p>Next to your ball press <b>F</b>, then drag: pull <b>down</b> to take the club back, and push <b>up</b> past where you started to hit it. The swing trace beside the power meter draws exactly what you did.</p>
+  <h3>Power: how far back</h3>
+  <p>How far you pull down sets the power. The <b>white "full" line</b> is a full swing: the club's carry (shown on the club panel) at that. Stop short of it for shorter shots. <b>Past the line is an overswing</b>: a little extra distance, but a random push or pull.</p>
+  <h3>Tempo: how fast through</h3>
+  <p>The time from the top of your backswing to impact. <b>0.18 to 0.42 seconds is perfect</b> (about "one-and"). Snapping up too fast (under 0.12 s) is <i>rushed</i> and pulls the shot left; dragging it out (over 0.6 s) loses distance and leaks right.</p>
+  <h3>Straightness: which way you push</h3>
+  <p>Push straight back up the line you pulled down. Drifting <b>right</b> on the way up curves the ball right (a <i>fade</i>, or a <i>slice</i> if it's a lot); drifting <b>left</b> curves it left (a <i>draw</i> or <i>hook</i>). The trace colours the way up: <span style="color:#2f9e44">green</span> straight, <span style="color:#d9a400">yellow</span> curving, <span style="color:#e03131">red</span> a big miss. A slight, repeatable fade or draw is fine: just aim for it.</p>
+  <h3>Clubs and lies</h3>
+  <p>The club is picked for the distance when you address the ball; <b>Q/E</b> or the wheel changes it. From the <b>rough</b> you get about 84% of the distance (woods 74%) and it's less predictable; from <b>sand</b> only 62% (the sand wedge 88%). The driver off the deck (not on a tee) is 82%.</p>
+  <h3>Wind</h3>
+  <p>The aim line shows a shot <b>with no wind</b>: the arrow by the minimap (and the flag) shows which way it's blowing. Into the wind, take more club; with it, less; across it, aim into it. High shots (wedges) drift more.</p>
+  <h3>Putting</h3>
+  <p>Putts don't fly: they roll, and the line shows the break. <b>W/S</b> picks the stroke length (10 to 80 ft): a full backswing rolls that far on a flat green, so pull back about <b>distance ÷ stroke length</b>. Keep it straight. The cup is a little forgiving: a ball dying near the hole gets drawn in, but one going too fast lips out.</p>
+  <h3>Aiming and looking</h3>
+  <p><b>A/D</b> (or right-drag) aims; hold <b>Shift</b> for fine aim. Hold <b>V</b> to look at where the shot will land. Practise anywhere: drag when you're not at your ball for a practice swing with the club you're carrying.</p>
+</div>`;
+
 /** A moment in a swing: where the hands are, and the club from them (angle, length), in the golfer's art space. */
 interface SwingPose {
   c: Club;
@@ -2375,6 +2671,19 @@ function swingPose(c: Club, bx: number, by: number, aim: number, th: number): Sw
   const hinge = c.putter ? 0 : th > 0 ? Math.min(th, 1.6) * 0.55 : Math.max(th, -1.6) * 0.42;
   const ha = u0 + s * arm;
   return { c, hx: px + Math.cos(ha) * R, hy: py + Math.sin(ha) * R, a: a0 + s * (arm + hinge), len };
+}
+
+/** Someone else's shot, flown here from its launch. */
+interface Ghost {
+  b: Ball;
+  fromX: number;
+  fromY: number;
+  club: Club;
+  hole: number;
+  wind: { x: number; y: number };
+  trail: { x: number; y: number; z: number }[];
+  done: boolean;
+  doneT: number;
 }
 
 /** Something the crowd threw: 0 cup, 1 can, 2 popcorn, 3 tomato, 4 cap. */

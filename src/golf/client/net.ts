@@ -49,6 +49,8 @@ export interface PlayerState {
 /** Things that happen that everyone should see. */
 export type Fx =
   | { t: 'knock'; i: number; vx: number; vy: number; how: 'cart' | 'club' | 'ball' }
+  /** a shot: how the ball left the club (so others can fly it smoothly), and how the swing went (for the caption) */
+  | { t: 'shot'; hole: number; club: number; power: number; tempo: number; err: number; wind: { x: number; y: number }; tee: boolean; b: [number, number, number, number, number, number, number, number, number]; roll: boolean }
   | { t: 'crowd'; mood: 'cheer' | 'clap' | 'aww' | 'boo'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number; level?: number };
 
 /** golf's messages, inside { t: 'golf', m } */
@@ -62,7 +64,7 @@ type Msg =
   | { t: 'left'; id: number }
   /** guest → host: something you typed; host → everyone: a chat line (the host relays all, so everyone sees the same order) */
   | { t: 'say'; text: string }
-  | { t: 'chat'; line: ChatLine };
+  | { t: 'chat'; line: ChatLine & { id?: number } };
 
 export interface Remote {
   id: number;
@@ -128,8 +130,8 @@ export class GolfNet {
   onFx = (_fx: Fx, _from: number) => {};
   /** the session ended (why) */
   onEnd = (_why: string) => {};
-  /** a chat line to show (including notices: "Sam joined") */
-  onChat = (_line: ChatLine) => {};
+  /** a chat line to show (including notices: "Sam joined"); `id`: who said it (for a speech bubble) */
+  onChat = (_line: ChatLine & { id?: number }) => {};
   /** host: guests' names (for their chat lines), and when each last spoke (a little flood protection) */
   private names = new Map<number, string>();
   private lastSaid = new Map<number, number>();
@@ -183,7 +185,7 @@ export class GolfNet {
         const now = performance.now();
         if (!text || now - (n.lastSaid.get(id) ?? 0) < 400) return;
         n.lastSaid.set(id, now);
-        n.relay({ from: n.names.get(id) ?? 'Golfer', text, color: n.noOf(id) });
+        n.relay({ from: n.names.get(id) ?? 'Golfer', text, color: n.noOf(id), id });
       } else if (gm?.t === 'fx' && gm.fx) {
         // shown here, and passed on to everyone else
         n.onFx(gm.fx, id);
@@ -228,7 +230,13 @@ export class GolfNet {
       else if (gm?.t === 'left') n.others.delete(finite(gm.id));
       else if (gm?.t === 'chat' && gm.line) {
         const text = cleanChat(gm.line.text);
-        if (text) n.onChat({ from: cleanName(gm.line.from), text, color: Math.max(-1, Math.min(3, Math.floor(finite(gm.line.color, -1)))) });
+        if (text)
+          n.onChat({
+            from: cleanName(gm.line.from),
+            text,
+            color: Math.max(-1, Math.min(3, Math.floor(finite(gm.line.color, -1)))),
+            id: typeof gm.line.id === 'number' ? gm.line.id : undefined,
+          });
       }
     };
     s.onEnd = (why) => n.onEnd(why || 'Left the room');
@@ -264,7 +272,7 @@ export class GolfNet {
   }
 
   /** host: show a chat line here and send it to everyone */
-  private relay(line: ChatLine) {
+  private relay(line: ChatLine & { id?: number }) {
     this.onChat(line);
     this.host?.sendAll({ t: 'golf', m: { t: 'chat', line } satisfies Msg });
   }
@@ -274,7 +282,7 @@ export class GolfNet {
     const t = cleanChat(text);
     if (!t) return;
     if (this.guest) this.guest.send({ t: 'golf', m: { t: 'say', text: t } satisfies Msg });
-    else this.relay({ from: myName, text: t, color: 0 });
+    else this.relay({ from: myName, text: t, color: 0, id: 0 });
   }
 
   /** Something happened here that everyone should see. */
