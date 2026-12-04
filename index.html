@@ -641,8 +641,16 @@
         color: #cfd8c8;
         font-style: italic;
       }
+      /* closed: only recent lines, no scrollbar */
       #chat:not(.open) .chat-line.old {
-        opacity: 0;
+        display: none;
+      }
+      #chat:not(.open) .chat-feed {
+        overflow: hidden;
+      }
+      #chat .chat-feed {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.3) transparent;
       }
       #chat .chat-bar,
       #chat .chat-quick {
@@ -873,6 +881,18 @@
         color: #9aa49a;
         font-size: 12px;
       }
+      #overlay .coop-name { margin-bottom: 8px; }
+      #overlay .coop-name label { font-weight: 700; }
+      #overlay #player-name {
+        width: 12em;
+        padding: 8px;
+        border: 3px solid #000;
+        background: #262c25;
+        color: #fff;
+        font: inherit;
+        font-weight: 700;
+      }
+      #overlay #player-name:focus { outline: 2px solid #f4d03f; }
       #overlay #join-code {
         width: 6em;
         padding: 8px;
@@ -1157,7 +1177,7 @@
         }
       }
     </style>
-    <script type="module" crossorigin src="./assets/index-OH_dFVl2.js"></script>
+    <script type="module" crossorigin src="./assets/index-DkvRngAN.js"></script>
   </head>
   <body>
     <canvas id="canvas"></canvas>
