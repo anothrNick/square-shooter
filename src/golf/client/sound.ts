@@ -125,28 +125,16 @@ export class GolfSound {
     src.start(t);
   }
 
-  private clapBuf: AudioBuffer | null = null;
+  private clapBufs: AudioBuffer[] | null = null;
   private crowdBuf: AudioBuffer | null = null;
-  /** The gallery: a cheer (with applause), applause, or a groan. `vol` 0..1 by distance. */
-  crowd(kind: 'cheer' | 'clap' | 'aww', vol: number) {
+  private bus: GainNode | null = null;
+  /** The gallery: a cheer (with applause), applause, or a groan. `vol` 0..1 by distance; `dur`: how long it goes on. */
+  crowd(kind: 'cheer' | 'clap' | 'aww', vol: number, dur = 3) {
     const a = this.ctx;
     if (!a || !this.on || vol <= 0) return;
     const t = a.currentTime;
     if (kind === 'clap') {
-      this.clapBuf ??= this.noise(0.035);
-      for (let i = 0; i < 170; i++) {
-        const st = t + Math.pow(Math.random(), 1.5) * 2.6;
-        const src = a.createBufferSource();
-        src.buffer = this.clapBuf;
-        const f = a.createBiquadFilter();
-        f.type = 'bandpass';
-        f.frequency.value = 1100 + Math.random() * 1900;
-        f.Q.value = 0.9;
-        const g = a.createGain();
-        g.gain.value = vol * (0.18 + Math.random() * 0.16);
-        src.connect(f).connect(g).connect(a.destination);
-        src.start(st);
-      }
+      applause(a, this.crowdBus(), (this.clapBufs ??= clapSounds(a)), vol, dur, Math.round(14 + Math.min(1, dur / 4) * 26));
       return;
     }
     if (!this.crowdBuf) {
@@ -159,21 +147,21 @@ export class GolfSound {
       }
       this.crowdBuf = b;
     }
-    const dur = kind === 'cheer' ? 3.6 : 2.3;
+    const len = kind === 'cheer' ? 3.6 : 2.3;
     const src = a.createBufferSource();
     src.buffer = this.crowdBuf;
     const f = a.createBiquadFilter();
     f.type = 'bandpass';
     f.Q.value = 0.6;
     f.frequency.setValueAtTime(kind === 'cheer' ? 750 : 520, t);
-    if (kind === 'aww') f.frequency.exponentialRampToValueAtTime(230, t + dur);
+    if (kind === 'aww') f.frequency.exponentialRampToValueAtTime(230, t + len);
     const g = a.createGain();
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(vol * (kind === 'cheer' ? 1.1 : 0.7), t + 0.22);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(f).connect(g).connect(a.destination);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    src.connect(f).connect(g).connect(this.crowdBus());
     src.start(t);
-    src.stop(t + dur + 0.1);
+    src.stop(t + len + 0.1);
     // a few voices on top
     const voices = kind === 'cheer' ? 7 : 4;
     for (let i = 0; i < voices; i++) {
@@ -197,7 +185,22 @@ export class GolfSound {
       o.start(st);
       o.stop(st + 1.45);
     }
-    if (kind === 'cheer') this.crowd('clap', vol * 0.8);
+    if (kind === 'cheer') this.crowd('clap', vol * 0.85, dur + 0.5);
+  }
+
+  /** Where the crowd's sounds go: straight out, plus a light outdoor reverb (made once). */
+  private crowdBus(): AudioNode {
+    if (this.bus) return this.bus;
+    const a = this.ctx!;
+    const bus = a.createGain();
+    const wet = a.createGain();
+    wet.gain.value = 0.28;
+    const verb = a.createConvolver();
+    verb.buffer = reverbImpulse(a, 1.4);
+    bus.connect(a.destination);
+    bus.connect(verb).connect(wet).connect(a.destination);
+    this.bus = bus;
+    return bus;
   }
 
   /** A booing crowd: a low, wobbling "boooo" from a few voices over crowd noise. `level` 1..5. */
@@ -284,4 +287,111 @@ export class GolfSound {
       o.stop(s + 0.1);
     }
   }
+}
+
+// --- applause ------------------------------------------------------------------------------
+
+/**
+ * A handful of single claps: a sharp crack of noise shaped by a resonance (each pair of hands
+ * rings at its own pitch) over a short low "thump" from cupped palms. Made once, in plain JS.
+ */
+export function clapSounds(a: BaseAudioContext): AudioBuffer[] {
+  const out: AudioBuffer[] = [];
+  const sr = a.sampleRate;
+  for (let v = 0; v < 10; v++) {
+    const len = Math.floor(sr * 0.07);
+    const buf = a.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    // band-pass (RBJ biquad) at this clap's ring, and a one-pole low-pass for the thump
+    const f0 = 850 + Math.random() * 1900;
+    const q = 1.1 + Math.random() * 1.6;
+    const w = (2 * Math.PI * f0) / sr;
+    const alpha = Math.sin(w) / (2 * q);
+    const b0 = alpha;
+    const a0 = 1 + alpha;
+    const a1 = -2 * Math.cos(w);
+    const a2 = 1 - alpha;
+    let x1 = 0;
+    let x2 = 0;
+    let y1 = 0;
+    let y2 = 0;
+    let lp = 0;
+    const tau = 0.006 + Math.random() * 0.008; // how quickly the crack dies away
+    const thump = 0.25 + Math.random() * 0.35;
+    let peak = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const env = t < 0.0008 ? t / 0.0008 : Math.exp(-(t - 0.0008) / tau);
+      const x = (Math.random() * 2 - 1) * env;
+      const y = (b0 * x - b0 * x2 - a1 * y1 - a2 * y2) / a0;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+      lp += (x - lp) * 0.08;
+      const sample = y * 2.2 + x * 0.35 + lp * thump * Math.exp(-t / 0.012) * 3;
+      d[i] = sample;
+      peak = Math.max(peak, Math.abs(sample));
+    }
+    for (let i = 0; i < len; i++) d[i] /= peak || 1;
+    out.push(buf);
+  }
+  return out;
+}
+
+/**
+ * A crowd applauding: `clappers` people, each clapping at their own steady rate with a little
+ * human wobble, joining in over the first moments and dropping out one by one toward the end
+ * (so it swells and tails off), spread left to right.
+ */
+export function applause(a: BaseAudioContext, out: AudioNode, claps: AudioBuffer[], vol: number, dur: number, clappers: number) {
+  const t0 = a.currentTime;
+  // more people: each one quieter (the sum stays about as loud)
+  const each = (vol * 2.6) / Math.sqrt(clappers);
+  for (let c = 0; c < clappers; c++) {
+    const rate = 3.4 + Math.random() * 2.8;
+    const start = t0 + Math.random() * 0.3 + (Math.random() < 0.25 ? Math.random() * 0.5 : 0);
+    const end = t0 + dur * (0.5 + Math.random() * 0.5);
+    if (end <= start) continue;
+    const g = a.createGain();
+    const level = each * (0.5 + Math.random() * 0.7);
+    // a little louder at first, easing off before they stop
+    g.gain.setValueAtTime(level, start);
+    g.gain.linearRampToValueAtTime(level * 0.55, end);
+    let node: AudioNode = g;
+    if (typeof a.createStereoPanner === 'function') {
+      const p = a.createStereoPanner();
+      p.pan.value = Math.random() * 1.7 - 0.85;
+      g.connect(p);
+      node = p;
+    }
+    node.connect(out);
+    // their hands, and a slightly different pitch each clap
+    const hands = claps[Math.floor(Math.random() * claps.length)];
+    const pitch = 0.85 + Math.random() * 0.3;
+    for (let t = start; t < end; t += (1 / rate) * (0.9 + Math.random() * 0.2)) {
+      const s = a.createBufferSource();
+      s.buffer = Math.random() < 0.8 ? hands : claps[Math.floor(Math.random() * claps.length)];
+      s.playbackRate.value = pitch * (0.96 + Math.random() * 0.08);
+      s.connect(g);
+      s.start(t);
+    }
+  }
+}
+
+/** A short, airy reverb tail (an open space with a few things to bounce off), made once. */
+function reverbImpulse(a: BaseAudioContext, seconds: number): AudioBuffer {
+  const sr = a.sampleRate;
+  const len = Math.floor(sr * seconds);
+  const buf = a.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      // a few early reflections, then a soft decaying wash
+      const early = t > 0.012 && t < 0.07 && Math.random() < 0.004 ? (Math.random() * 2 - 1) * 0.6 : 0;
+      d[i] = early + (Math.random() * 2 - 1) * Math.exp(-t / 0.32) * (t < 0.01 ? t / 0.01 : 1) * 0.35;
+    }
+  }
+  return buf;
 }

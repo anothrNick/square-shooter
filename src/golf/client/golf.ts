@@ -2,7 +2,6 @@ import { BALL_DT, CLUBS, M2FT, M2YD, PUTT_RANGES, carryAt, moving, newBall, step
 import { buildCourse, BUNKER, heightAt, mulberry32, ROUGH, SURF, surfAt, vnoise, type Course, type Fan, type Tree } from '../course';
 import { ADDRESS_RANGE, fmtPar, GET_UP, GolfGame, type Controls, type GolfEvent } from '../game';
 import { SwingTracker } from '../swing';
-import type { SwingInput } from '../game';
 import { Terrain } from './terrain';
 import { GolfNet, type Fx, type PlayerState, type Remote } from './net';
 import type { Chat } from '../../client/chat';
@@ -83,9 +82,8 @@ export class GolfClient {
   private bumped = new Map<number, number>();
   /** the full-course map is open */
   private mapOpen = false;
-  /** the swing tips page is open; the coaching tip for the swing just made */
+  /** the swing tips page is open */
   private tipsOpen = false;
-  private tip = '';
   /** playing with friends (null: solo), why the last room ended, other golfers' art, when everyone holed out */
   private net: GolfNet | null = null;
   private netNotice = '';
@@ -241,7 +239,6 @@ export class GolfClient {
   private swingMove(x: number, y: number) {
     const r = this.swing.move(x, y, performance.now());
     if (!r) return;
-    this.tip = coach(r, CLUBS[this.practice ? this.game.lastClub : this.game.club].putter === true);
     if (!this.practice) return this.game.swing(r);
     // a practice swing: just the swing, and how it felt
     const c = CLUBS[this.game.lastClub];
@@ -251,8 +248,7 @@ export class GolfClient {
     this.game.practiceSwing(this.practicePower);
     const tempo = r.tempo < 0.12 ? 'Rushed' : r.tempo > 0.6 ? 'Too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'Perfect tempo' : 'Good tempo';
     const shape = c.putter ? '' : Math.abs(r.err) < 0.18 ? ' · Straight' : r.err > 0 ? (r.err > 0.6 ? ' · Big slice' : ' · Fade') : r.err < -0.6 ? ' · Big hook' : ' · Draw';
-    this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}\nTip: ${this.tip}`;
-    this.fbT = 4;
+    this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}`;
     this.el.fb.style.opacity = '1';
     this.fbT = 2.5;
   }
@@ -459,12 +455,9 @@ export class GolfClient {
         this.el.big.classList.add('show');
         this.bigT = e.dur;
       } else if (e.type === 'feedback') {
-        // (a swing's read-out gets the coaching tip underneath)
-        const tip = this.tip && /power/.test(e.text) ? `\nTip: ${this.tip}` : '';
-        if (tip) this.tip = '';
-        this.el.fb.textContent = e.text + tip;
+        this.el.fb.textContent = e.text;
         this.el.fb.style.opacity = '1';
-        this.fbT = e.dur + (tip ? 1.5 : 0);
+        this.fbT = e.dur;
       } else if (e.type === 'hole') this.preview = null;
       else if (e.type === 'crowd') this.crowdReacts(e);
       else if (e.type === 'fore') this.sound.thud();
@@ -1186,31 +1179,29 @@ export class GolfClient {
       }
       if (line) lines.push(line);
       if (lines.length > 3) lines.splice(2, lines.length - 2, lines.slice(2).join(' ').slice(0, 22) + '…');
-      const pop = Math.min(1, b.t / 0.15);
-      ctx.globalAlpha = Math.min(1, (5 - b.t) * 2);
+      // a gentle fade in and out (no size change)
+      ctx.globalAlpha = Math.max(0, Math.min(1, b.t / 0.25, (5 - b.t) / 0.5));
       const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 16;
       const h = lines.length * 15 + 8;
       const X = this.sx(at.x);
-      const Y = this.sy(at.y, 2.5) - 10 - h * pop;
+      const Y = this.sy(at.y, 2.5) - 10 - h;
       ctx.fillStyle = '#fff';
       ctx.strokeStyle = '#1b2a12';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(X - w / 2, Y, w, h * pop, 10);
+      ctx.roundRect(X - w / 2, Y, w, h, 10);
       ctx.fill();
       ctx.stroke();
       // the tail, pointing down at them
       ctx.beginPath();
-      ctx.moveTo(X - 6, Y + h * pop - 1);
-      ctx.lineTo(X, Y + h * pop + 8);
-      ctx.lineTo(X + 6, Y + h * pop - 1);
+      ctx.moveTo(X - 6, Y + h - 1);
+      ctx.lineTo(X, Y + h + 8);
+      ctx.lineTo(X + 6, Y + h - 1);
       ctx.fill();
       ctx.stroke();
-      ctx.fillRect(X - 5, Y + h * pop - 3, 10, 3);
-      if (pop >= 1) {
-        ctx.fillStyle = '#1b2a12';
-        lines.forEach((l, i) => ctx.fillText(l, X, Y + 17 + i * 15));
-      }
+      ctx.fillRect(X - 5, Y + h - 3, 10, 3);
+      ctx.fillStyle = '#1b2a12';
+      lines.forEach((l, i) => ctx.fillText(l, X, Y + 17 + i * 15));
     }
     ctx.restore();
   }
@@ -1355,7 +1346,7 @@ export class GolfClient {
     });
     if (near === Infinity) return;
     const vol = Math.min(1, Math.max(0.12, 1.1 - near / 260));
-    if (e.mood !== 'boo') return this.sound.crowd(e.mood, vol);
+    if (e.mood !== 'boo') return this.sound.crowd(e.mood, vol, e.dur);
     // over par: boos, a few choice words, and a hail of whatever they're holding
     const level = Math.min(5, e.level ?? 1);
     this.sound.boo(level, vol);
@@ -2600,20 +2591,6 @@ function artHuman(id: number, look: string, colors: Human['colors']): Human {
     colors,
     input: emptyInput(),
   } as Human;
-}
-
-/** One line of coaching for the swing just made: the thing most worth fixing first. */
-function coach(r: SwingInput, putter: boolean): string {
-  if (r.peak > 1) return 'Overswing: stop at the white "full" line. Past it, the shot gets a random push or pull.';
-  if (r.tempo < 0.12) return 'Rushed: you snapped up too fast, which pulls the shot left. Push up smoothly, in about 0.3 s.';
-  if (r.tempo > 0.6) return 'Too slow on the way up: that costs distance and leaks right. One smooth push, about 0.3 s.';
-  if (!putter && r.err > 0.6) return 'Big slice: your hand drifted right on the way up. Push straight up the centre line.';
-  if (!putter && r.err < -0.6) return 'Big hook: your hand drifted left on the way up. Push straight up the centre line.';
-  if (!putter && r.err > 0.18) return 'A fade (curves right): a little drift right on the way up. Aim a touch left, or push straighter.';
-  if (!putter && r.err < -0.18) return 'A draw (curves left): a little drift left on the way up. Aim a touch right, or push straighter.';
-  if (putter && Math.abs(r.err) > 0.6) return 'Keep the putt stroke straight: sideways drift pushes it off line.';
-  if (r.tempo < 0.18 || r.tempo > 0.42) return 'Solid. For a perfect tempo, take 0.18 to 0.42 s from the top to impact.';
-  return putter ? 'Pure stroke. Distance is all backswing: about the putt\'s length ÷ the stroke length shown.' : 'Pure! Shorter shots: stop the backswing short of full. The carry shown is for a full swing.';
 }
 
 /** The swing tips page. */
