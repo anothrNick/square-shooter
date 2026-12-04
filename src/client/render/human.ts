@@ -62,7 +62,7 @@ export interface DrawOpts {
    * hanging at the sides, raised in a cheer, clapping, or both hands on a grip at (x, y)
    * relative to the feet (a golf club).
    */
-  arms?: 'hang' | 'cheer' | 'clap' | { x: number; y: number; oneHand?: boolean };
+  arms?: 'hang' | 'cheer' | 'clap' | 'boo' | { x: number; y: number; oneHand?: boolean };
   /** seconds into a cheer or clap, for the motion */
   armsT?: number;
 }
@@ -616,8 +616,8 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
   }
   if (o.arms) {
     const t = o.armsT ?? 0;
-    // hanging: straight down from each shoulder, just outside the body (not in front of it)
-    const hang = { rear: { x: cx + 10 * side, y: top + 20 }, fore: { x: cx - 10 * side, y: top + 19 } };
+    // hanging: straight down from the shoulders at the edges of the torso, at full length
+    const hang = { rear: { x: cx + 7 * side, y: top + 20.5 }, fore: { x: cx - 7 * side, y: top + 20.3 } };
     if (o.arms === 'hang') hands = hang;
     else if (o.arms === 'cheer') {
       // both arms up, pumping
@@ -626,11 +626,19 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     } else if (o.arms === 'clap') {
       const apart = 1 + Math.abs(Math.sin(t * 14)) * 4;
       hands = { rear: { x: cx + side * apart, y: top + 11 }, fore: { x: cx - side * (apart - 1), y: top + 12 } };
+    } else if (o.arms === 'boo') {
+      // shaking a fist (the other arm down)
+      const shake = Math.sin(t * 18) * 2;
+      hands = { rear: { x: cx + 9 * side + shake, y: top - 6 + Math.abs(shake) }, fore: hang.fore };
     } else if (o.arms.oneHand) hands = { rear: { x: cx + o.arms.x, y: ground + o.arms.y }, fore: hang.fore };
     else hands = { rear: { x: cx + o.arms.x, y: ground + o.arms.y }, fore: { x: cx + o.arms.x - side, y: ground + o.arms.y + 2 } };
   }
-  const nearShoulder = { x: cx + 5 * side, y: top + 4 };
-  const farShoulder = { x: cx - 5 * side, y: top + 3 };
+  // a hanging arm hangs from the edge of the torso (and the far one hangs behind it); a working
+  // arm (holding a gun, clapping) reaches from a little further in
+  const hangNear = o.arms === 'hang';
+  const hangFar = o.arms === 'hang' || o.arms === 'boo' || (typeof o.arms === 'object' && !!o.arms.oneHand);
+  const nearShoulder = { x: cx + (hangNear ? 6.5 : 5) * side, y: top + 4 };
+  const farShoulder = { x: cx - (hangFar ? 6.5 : 5) * side, y: top + (hangFar ? 4 : 3) };
   const sleeve = h.colors.shirt;
   const glove = gear.gloves ?? skin;
   const arm = (shoulder: Vec, hand: Vec, k: number) => {
@@ -660,11 +668,14 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     }
   };
 
+  // facing us, a hanging far arm is behind the body
+  if (!back && hands && hangFar) arm(farShoulder, hands.fore, 0.8);
   // facing away: gun and arms are in front of us, so they go behind the body
   if (back && hands) {
     arm(farShoulder, hands.fore, 0.8);
     drawGunNow();
-    arm(nearShoulder, hands.rear, 0.9);
+    // (a hanging near arm shows down our side even from behind: drawn after the torso)
+    if (!hangNear) arm(nearShoulder, hands.rear, 0.9);
   }
 
   // things worn on the back peek out behind the torso
@@ -714,9 +725,11 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     }
   }
 
+  if (back && hands && hangNear) arm(nearShoulder, hands.rear, 0.85);
+
   // --- facing us: far arm, gun, near arm on top of the body
   if (!back && hands) {
-    arm(farShoulder, hands.fore, 0.8);
+    if (!hangFar) arm(farShoulder, hands.fore, 0.8);
     if (h.kind !== 'medic') drawGunNow();
     arm(nearShoulder, hands.rear, 1);
     if (h.kind === 'medic') drawGunNow(); // the kit is held out in front of both arms

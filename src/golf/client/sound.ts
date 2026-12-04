@@ -200,6 +200,69 @@ export class GolfSound {
     if (kind === 'cheer') this.crowd('clap', vol * 0.8);
   }
 
+  /** A booing crowd: a low, wobbling "boooo" from a few voices over crowd noise. `level` 1..5. */
+  boo(level: number, vol: number) {
+    const a = this.ctx;
+    if (!a || !this.on || vol <= 0) return;
+    const t = a.currentTime;
+    const dur = 1.6 + level * 0.5;
+    const src = a.createBufferSource();
+    src.buffer = this.noise(dur, 0.6);
+    const f = a.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 1.2;
+    f.frequency.value = 260;
+    const g = a.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol * (0.35 + level * 0.1), t + 0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t);
+    const voices = 3 + level * 2;
+    for (let i = 0; i < voices; i++) {
+      const o = a.createOscillator();
+      o.type = 'sawtooth';
+      const st = t + Math.random() * 0.4;
+      const f0 = 110 + Math.random() * 70;
+      o.frequency.setValueAtTime(f0 * 1.15, st);
+      o.frequency.exponentialRampToValueAtTime(f0 * 0.85, st + dur * 0.8);
+      // a wobble in the voice
+      const lfo = a.createOscillator();
+      lfo.frequency.value = 4 + Math.random() * 3;
+      const lg = a.createGain();
+      lg.gain.value = 6;
+      lfo.connect(lg).connect(o.frequency);
+      const lp = a.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 700;
+      const og = a.createGain();
+      og.gain.setValueAtTime(0.0001, st);
+      og.gain.exponentialRampToValueAtTime(vol * 0.05, st + 0.25);
+      og.gain.exponentialRampToValueAtTime(0.0001, st + dur * 0.9);
+      o.connect(lp).connect(og).connect(a.destination);
+      o.start(st);
+      lfo.start(st);
+      o.stop(st + dur);
+      lfo.stop(st + dur);
+    }
+  }
+
+  /** something thrown landing: a cup, a can (clank), a tomato (splat) */
+  junk(kind: number, vol: number) {
+    const a = this.ctx;
+    if (!a || !this.on || vol <= 0) return;
+    const t = a.currentTime;
+    const src = a.createBufferSource();
+    src.buffer = this.noise(kind === 3 ? 0.18 : 0.06, kind === 3 ? 1.5 : 4);
+    const f = a.createBiquadFilter();
+    f.type = kind === 1 ? 'bandpass' : 'lowpass';
+    f.frequency.value = kind === 1 ? 3200 : kind === 3 ? 600 : 1400;
+    const g = a.createGain();
+    g.gain.value = vol * (kind === 3 ? 0.5 : 0.3);
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t);
+  }
+
   /** a chirp now and then while you walk the course */
   bird() {
     const a = this.ctx;

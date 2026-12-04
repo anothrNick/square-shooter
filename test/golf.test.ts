@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BALL_DT, carryAt, CLUBS, M2YD, moving, newBall, PUTTER, stepBall, YD2M } from '../src/golf/ball';
 import { buildCourse, FAIRWAY, GREEN, heightAt, outOfBounds, ROUGH, surfAt, TEE, WATER } from '../src/golf/course';
-import { GolfGame, MAKE_WAY } from '../src/golf/game';
+import { GolfGame, MAKE_WAY, type GolfEvent } from '../src/golf/game';
 import { SwingTracker } from '../src/golf/swing';
 
 const course = buildCourse();
@@ -118,6 +118,31 @@ describe('golf: spectators', () => {
     g.placeBall(g.current.tee.x, g.current.tee.y, true);
     for (let i = 0; i < 60 * 6; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
     expect(g.aside.size).toBe(0);
+  });
+
+  it('holing out over par gets you booed (worse the further over); par or better, a cheer', () => {
+    const holeOut = (strokes: number) => {
+      const g = new GolfGame(course, 12);
+      g.wind = { x: 0, y: 0 };
+      const pin = g.pin;
+      g.strokes = strokes - 1;
+      g.placeBall(pin.x - 1, pin.y, false);
+      g.player.x = g.ball.x;
+      g.player.y = g.ball.y + 1;
+      g.enterAddress();
+      g.aim = Math.atan2(pin.y - g.ball.y, pin.x - g.ball.x);
+      g.events = [];
+      g.swing({ peak: 0.32, tempo: 0.3, err: 0 });
+      for (let i = 0; i < 600 && g.mode === 'follow'; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+      expect(g.mode).toBe('holed');
+      return g.events.find((e) => e.type === 'crowd') as Extract<GolfEvent, { type: 'crowd' }>;
+    };
+    const par = course.holes[0].par;
+    expect(holeOut(par).mood).toBe('cheer');
+    const bogey = holeOut(par + 1);
+    expect(bogey.mood).toBe('boo');
+    expect(bogey.level).toBe(1);
+    expect(holeOut(par + 3).level).toBe(3);
   });
 
   it('the gallery cheers a holed shot and claps a good one', () => {

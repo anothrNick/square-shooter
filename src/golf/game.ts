@@ -19,7 +19,7 @@ export type GolfEvent =
   | { type: 'feedback'; text: string; dur: number }
   | { type: 'hole' }
   /** the crowd reacts: everyone in a group of this hole (`kind` of group), or anyone near (x, y) */
-  | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number }
+  | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww' | 'boo'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number; level?: number }
   | { type: 'fore'; x: number; y: number }
   /** a spectator got knocked flat (by the cart, a club, the ball), or got a fist bump */
   | { type: 'bonk'; i: number; how: 'cart' | 'club' | 'ball' }
@@ -405,14 +405,17 @@ export class GolfGame {
     const m = b.mode;
     const c = this.shot?.club ?? this.currentClub;
     const h = this.current;
-    const crowd = (mood: 'cheer' | 'clap' | 'aww', dur: number, at: { x: number; y: number }, group?: 'green' | 'tee' | 'fairway', radius?: number) =>
-      this.emit({ type: 'crowd', mood, hole: group ? this.hole : undefined, group, x: at.x, y: at.y, radius, dur });
+    const crowd = (mood: 'cheer' | 'clap' | 'aww' | 'boo', dur: number, at: { x: number; y: number }, group?: 'green' | 'tee' | 'fairway', radius?: number, level?: number) =>
+      this.emit({ type: 'crowd', mood, hole: group ? this.hole : undefined, group, x: at.x, y: at.y, radius, dur, level });
     if (b.hitFan) {
       this.emit({ type: 'fore', x: b.x, y: b.y });
       this.emit({ type: 'feedback', text: "FORE! You hit a spectator. They'll live.", dur: 3.5 });
     }
     if (m === 'holed') {
-      crowd('cheer', 4.5, this.pin, 'green');
+      // par or better: a cheer; over par: they let you know (more over, louder, and they throw things)
+      const over = this.strokes - h.par;
+      if (over >= 1) crowd('boo', 2.5 + over, this.pin, 'green', 50, over);
+      else crowd('cheer', 4.5, this.pin, 'green');
       this.emit({ type: 'cup' });
       this.mode = 'holed';
       this.timer = 0;
@@ -475,6 +478,7 @@ export class GolfGame {
       this.mode = 'holed';
       this.timer = 0;
       this.emit({ type: 'big', text: 'Picked up', sub: `Max ${MAX_STROKES} strokes`, dur: 3 });
+      crowd('boo', 7, this.ball, 'green', 60, 5);
     }
   }
 

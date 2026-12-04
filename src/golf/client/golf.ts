@@ -55,7 +55,12 @@ export class GolfClient {
   /** spectators drawn with the shooter's character art (made on first sight) */
   private fanArt: (Human | undefined)[] = [];
   /** what each crowd is doing: mood and how long */
-  private reacts = new Map<number, { mood: 'cheer' | 'clap' | 'aww'; t: number; dur: number }>();
+  private reacts = new Map<number, { mood: 'cheer' | 'clap' | 'aww' | 'boo'; t: number; dur: number }>();
+  /** things the crowd throws at you after a bad hole, and the throws still to come */
+  private junk: Junk[] = [];
+  private throws: { fan: number; at: number; level: number }[] = [];
+  /** a speech bubble over you ("Ow!") */
+  private myBubble: { text: string; t: number } | null = null;
   /** grass and flowers, by 8 m cell (worked out the first time a cell is on screen) */
   private decor = new Map<number, Decor[]>();
   /** a gusty wind for the grass and trees: strength (0..1) and lean (-1..1, which way it pushes) */
@@ -147,6 +152,8 @@ export class GolfClient {
     this.card = false;
     this.trail = [];
     this.preview = null;
+    this.junk = [];
+    this.throws = [];
   }
 
   // --- input -------------------------------------------------------------------------------
@@ -346,8 +353,10 @@ export class GolfClient {
       this.cartRoll += g.cart.v * dt;
       if (!this.practicing()) this.practice = this.swing.state !== 'idle' && this.practice;
       for (const [k, r] of this.reacts) if ((r.t += dt) > r.dur + 0.6) this.reacts.delete(k);
+      this.stepJunk(dt);
       for (const b of this.bubbles) b.t += dt;
       this.bubbles = this.bubbles.filter((b) => b.t < 1.8);
+      if (this.bubbles.length > 24) this.bubbles.splice(0, this.bubbles.length - 24);
       for (const [i, t] of this.bumped) if (t + dt > 1.3) this.bumped.delete(i);
       else this.bumped.set(i, t + dt);
       this.birdT -= dt;
@@ -491,6 +500,7 @@ export class GolfClient {
     this.stakes(inView);
     this.grass(x0, y0, x1, y1);
     this.ropes(inView);
+    for (const j of this.junk) if (j.landed && inView(j.x, j.y)) this.drawJunk(j, true);
     if (g.mode === 'address') this.aimLine();
 
     // shadows
@@ -554,6 +564,7 @@ export class GolfClient {
       ctx.stroke();
     }
     if (ballUp) this.ball(b.x, b.y, lift);
+    for (const j of this.junk) if (!j.landed) this.drawJunk(j, false);
     this.speech();
     this.pointer();
     ctx.restore();
@@ -845,7 +856,136 @@ export class GolfClient {
       this.reacts.set(i, { mood: e.mood, t: 0, dur: e.dur });
       near = Math.min(near, Math.hypot(grp.x - this.cam.x, grp.y - this.cam.y));
     });
-    if (near < Infinity) this.sound.crowd(e.mood, Math.min(1, Math.max(0.12, 1.1 - near / 260)));
+    if (near === Infinity) return;
+    const vol = Math.min(1, Math.max(0.12, 1.1 - near / 260));
+    if (e.mood !== 'boo') return this.sound.crowd(e.mood, vol);
+    // over par: boos, a few choice words, and a hail of whatever they're holding
+    const level = Math.min(5, e.level ?? 1);
+    this.sound.boo(level, vol);
+    const g = this.game;
+    const fans = c.fans.filter((f) => {
+      if (g.knocked.has(f.i)) return false;
+      const r = this.reacts.get(f.group);
+      return (r?.mood === 'boo' && r.t === 0) || Math.hypot(f.x - g.player.x, f.y - g.player.y) < 45;
+    });
+    if (!fans.length) return;
+    const n = Math.min(60, level === 1 ? 4 : level === 2 ? 12 : 8 * level + 6);
+    for (let k = 0; k < n; k++) this.throws.push({ fan: fans[Math.floor(Math.random() * fans.length)].i, at: g.time + 0.4 + Math.random() * (1 + level * 0.8), level });
+    const lines = ['Boo!', 'Booo!', 'You stink!', 'Ugh!', 'Get off the course!', 'My grandma putts better!'];
+    for (let k = 0; k < Math.min(6, 1 + level * 2); k++) {
+      const f = fans[Math.floor(Math.random() * fans.length)];
+      this.bubbles.push({ text: lines[Math.floor(Math.random() * Math.min(lines.length, 2 + level * 2))], i: f.i, t: -Math.random() * 1.2 });
+    }
+  }
+
+  /** The crowd's aim: throws fly toward you, closer the worse the hole went. */
+  private stepJunk(dt: number) {
+    const g = this.game;
+    const p = g.player;
+    for (let k = this.throws.length - 1; k >= 0; k--) {
+      const th = this.throws[k];
+      if (g.time < th.at) continue;
+      this.throws.splice(k, 1);
+      const from = g.fanPos(th.fan);
+      const spread = Math.max(0.5, 3.2 - th.level * 0.55);
+      const tx = p.x + (Math.random() - 0.5) * 2 * spread;
+      const ty = p.y + (Math.random() - 0.5) * 2 * spread;
+      const d = Math.hypot(tx - from.x, ty - from.y);
+      const T = 0.5 + d / 14;
+      const z0 = 1.6;
+      // cups and cans to start; popcorn on a double; tomatoes and the odd hat once it's really bad
+      const r = Math.random();
+      const kind = th.level >= 3 && r < 0.35 ? 3 : th.level >= 3 && r < 0.42 ? 4 : th.level >= 2 && r < 0.6 ? 2 : r < 0.55 ? 0 : 1;
+      this.junk.push({ x: from.x, y: from.y, z: z0, vx: (tx - from.x) / T, vy: (ty - from.y) / T, vz: (-z0 + 0.5 * 9.81 * T * T) / T, kind, rot: Math.random() * 6, spin: (Math.random() - 0.5) * 18, t: 0, landed: false });
+    }
+    for (const j of this.junk) {
+      j.t += dt;
+      if (j.landed) continue;
+      j.vz -= 9.81 * dt;
+      j.x += j.vx * dt;
+      j.y += j.vy * dt;
+      j.z += j.vz * dt;
+      j.rot += j.spin * dt;
+      if (j.z <= 0) {
+        j.z = 0;
+        j.landed = true;
+        j.t = 0;
+        const hit = !p.inCart && Math.hypot(j.x - p.x, j.y - p.y) < 0.7;
+        this.sound.junk(j.kind, hit ? 0.9 : 0.4);
+        if (hit) {
+          this.sound.thud();
+          this.myBubble = { text: ['Ow!', 'Hey!', 'Rude!', 'Ouch!'][Math.floor(Math.random() * 4)], t: 0 };
+        }
+      }
+    }
+    // litter lies about a while, then it's tidied away
+    this.junk = this.junk.filter((j) => !j.landed || j.t < 9);
+    if (this.myBubble && (this.myBubble.t += dt) > 1.5) this.myBubble = null;
+  }
+
+  /** One thrown thing: a cup, a can, a popcorn box, a tomato (splats), a cap. */
+  private drawJunk(j: Junk, ground: boolean) {
+    const ctx = this.ctx;
+    const S = this.S;
+    // (cartoon-sized, like the people: a real cup would be a speck)
+    const u = Math.max(1.5, 0.11 * S);
+    const X = this.sx(j.x);
+    const Y = this.sy(j.y, j.z);
+    const fade = j.landed ? Math.min(1, (9 - j.t) / 1.5) : 1;
+    ctx.save();
+    ctx.globalAlpha = fade;
+    if (!ground) {
+      // its shadow on the ground
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(this.sx(j.x) - u, this.sy(j.y) - u * 0.5, u * 2, u);
+    }
+    ctx.translate(X, Y);
+    if (j.kind === 3 && j.landed) {
+      // a splat
+      ctx.fillStyle = '#c62828';
+      ctx.fillRect(-u * 2.5, -u * 0.8, u * 5, u * 1.6);
+      ctx.fillRect(-u * 1.2, -u * 1.5, u * 2.4, u * 3);
+      ctx.fillStyle = '#e57373';
+      ctx.fillRect(-u * 0.8, -u * 0.6, u * 1.2, u * 0.8);
+      ctx.restore();
+      return;
+    }
+    ctx.rotate(j.landed ? Math.round(j.rot / (Math.PI / 2)) * (Math.PI / 2) : j.rot);
+    if (j.kind === 0) {
+      // a soda cup
+      ctx.fillStyle = '#f4f4f0';
+      ctx.fillRect(-u, -u * 1.4, u * 2, u * 2.8);
+      ctx.fillStyle = '#d32f2f';
+      ctx.fillRect(-u, -u * 0.4, u * 2, u * 0.8);
+    } else if (j.kind === 1) {
+      // a can
+      ctx.fillStyle = '#b8bec6';
+      ctx.fillRect(-u * 0.8, -u * 1.2, u * 1.6, u * 2.4);
+      ctx.fillStyle = '#1d5fa8';
+      ctx.fillRect(-u * 0.8, -u * 0.3, u * 1.6, u * 0.8);
+    } else if (j.kind === 2) {
+      // popcorn: a striped box with puffs
+      ctx.fillStyle = '#f4f4f0';
+      ctx.fillRect(-u * 1.2, -u * 1.2, u * 2.4, u * 2.4);
+      ctx.fillStyle = '#d32f2f';
+      ctx.fillRect(-u * 1.2, -u * 1.2, u * 0.6, u * 2.4);
+      ctx.fillRect(0, -u * 1.2, u * 0.6, u * 2.4);
+      ctx.fillStyle = '#ffe58a';
+      ctx.fillRect(-u, -u * 2, u * 0.9, u * 0.9);
+      ctx.fillRect(u * 0.1, -u * 2.2, u * 0.9, u * 0.9);
+    } else if (j.kind === 3) {
+      // a tomato
+      ctx.fillStyle = '#d32f2f';
+      ctx.fillRect(-u, -u, u * 2, u * 2);
+      ctx.fillStyle = '#3e7a2c';
+      ctx.fillRect(-u * 0.3, -u * 1.4, u * 0.6, u * 0.5);
+    } else {
+      // a cap
+      ctx.fillStyle = '#1d3557';
+      ctx.fillRect(-u * 1.3, -u * 0.8, u * 2.6, u * 1.6);
+      ctx.fillRect(u * 0.8, -u * 0.2, u * 1.4, u * 0.6);
+    }
+    ctx.restore();
   }
 
   /** A spectator: the shooter's character art in everyday clothes, watching the ball (or you). */
@@ -866,7 +1006,7 @@ export class GolfClient {
     // cheering: jumping up and down; applause: a little bounce
     const r = this.reacts.get(f.group);
     let hop = 0;
-    let arms: 'hang' | 'cheer' | 'clap' = 'hang';
+    let arms: 'hang' | 'cheer' | 'clap' | 'boo' = 'hang';
     let armsT = (r?.t ?? 0) + f.phase * 3;
     const kn = g.knocked.get(i);
     const aside = g.aside.get(i);
@@ -907,7 +1047,7 @@ export class GolfClient {
       } else if (r.mood === 'clap') {
         hop = Math.abs(Math.sin(r.t * 16 + f.phase * 6)) * 1.2;
         arms = 'clap';
-      }
+      } else if (r.mood === 'boo') arms = 'boo';
     }
     h.x = -8;
     h.y = -53 - hop;
@@ -1078,7 +1218,12 @@ export class GolfClient {
     ctx.save();
     ctx.font = 'bold 13px system-ui, sans-serif';
     ctx.textAlign = 'center';
+    if (this.myBubble) {
+      const p = this.game.player;
+      this.tag(this.myBubble.text, this.sx(p.x), this.sy(p.y, 2.4) - this.myBubble.t * 12);
+    }
     for (const b of this.bubbles) {
+      if (b.t < 0) continue;
       const at = this.game.fanPos(b.i);
       ctx.globalAlpha = Math.min(1, (1.8 - b.t) * 2);
       this.tag(b.text, this.sx(at.x), this.sy(at.y, 2.3) - b.t * 14);
@@ -1805,6 +1950,21 @@ function swingPose(c: Club, bx: number, by: number, aim: number, th: number): Sw
   const hinge = c.putter ? 0 : th > 0 ? Math.min(th, 1.6) * 0.55 : Math.max(th, -1.6) * 0.42;
   const ha = u0 + s * arm;
   return { c, hx: px + Math.cos(ha) * R, hy: py + Math.sin(ha) * R, a: a0 + s * (arm + hinge), len };
+}
+
+/** Something the crowd threw: 0 cup, 1 can, 2 popcorn, 3 tomato, 4 cap. */
+interface Junk {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  kind: number;
+  rot: number;
+  spin: number;
+  t: number;
+  landed: boolean;
 }
 
 /** A bit of ground cover: a grass tuft, a clump of long grass, or a flower. */
