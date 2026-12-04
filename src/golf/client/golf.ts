@@ -94,6 +94,7 @@ export class GolfClient {
   private el: Record<string, HTMLElement> = {};
   private mini!: HTMLCanvasElement;
   private big!: HTMLCanvasElement;
+  private traceCv!: HTMLCanvasElement;
   private shown: Record<string, string> = {};
   private bigT = 0;
   private fbT = 0;
@@ -1515,6 +1516,7 @@ export class GolfClient {
       <div class="g-panel g-map"><canvas width="480" height="480"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
       <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div data-g="clist" class="g-clist"></div></div>
       <div class="g-meter" data-g="meter"><div data-g="fill"></div><i></i></div>
+      <div class="g-trace" data-g="trace"><canvas width="220" height="520"></canvas><div class="g-trace-txt" data-g="tracetxt"></div></div>
       <div class="g-prompt" data-g="prompt"></div>
       <div class="g-fb" data-g="fb"></div>
       <div class="g-big" data-g="big"></div>
@@ -1528,6 +1530,7 @@ export class GolfClient {
     d.querySelectorAll<HTMLElement>('[data-g]').forEach((e) => (this.el[e.dataset.g!] = e));
     this.mini = d.querySelector('.g-map canvas')!;
     this.big = d.querySelector('.g-bigmap canvas')!;
+    this.traceCv = d.querySelector('.g-trace canvas')!;
     // tapping the minimap opens the full map
     this.mini.style.pointerEvents = 'auto';
     this.mini.addEventListener('click', () => (this.mapOpen = true));
@@ -1603,6 +1606,12 @@ export class GolfClient {
     this.el.meter.style.display = addr ? 'block' : 'none';
     (this.el.fill as HTMLElement).style.height = `${Math.min(1.15, this.swing.b) * (100 / 1.15)}%`;
     this.el.meter.classList.toggle('active', swinging);
+    // the swing trace: while you swing (or practice), and for a few seconds after
+    const sw = this.swing;
+    const recent = sw.last !== null && performance.now() - sw.lastAt < 3500;
+    const showTrace = (addr || this.practicing() || recent) && sw.trail.length > 1 && (g.mode !== 'free' || this.practice || recent);
+    this.el.trace.style.display = showTrace || addr ? 'block' : 'none';
+    if (showTrace || addr) this.drawTrace();
     // what to do now
     this.set('prompt', this.prompt());
     this.touchButtons();
@@ -1742,6 +1751,83 @@ export class GolfClient {
     x.stroke();
     x.restore();
     x.restore();
+  }
+
+  /**
+   * Your swing as you made it: the drag drawn top to bottom (down is further back), with the
+   * straight band, the full-power line and the impact line. The way down is coloured by how far
+   * it drifted: green straight, yellow a fade or draw, red a slice or hook.
+   */
+  private drawTrace() {
+    const cv = this.traceCv;
+    const x = cv.getContext('2d')!;
+    const W = cv.width;
+    const H = cv.height;
+    const sw = this.swing;
+    const Y0 = -0.35;
+    const Y1 = 1.2;
+    const py = (y: number) => ((y - Y0) / (Y1 - Y0)) * H;
+    const px = (v: number) => W / 2 + Math.max(-1.6, Math.min(1.6, v)) * W * 0.28;
+    x.clearRect(0, 0, W, H);
+    // overswing zone, the straight band, the middle
+    x.fillStyle = 'rgba(255,85,51,0.18)';
+    x.fillRect(0, py(1), W, H - py(1));
+    x.fillStyle = 'rgba(105,219,124,0.16)';
+    x.fillRect(px(-0.18), 0, px(0.18) - px(-0.18), H);
+    x.strokeStyle = 'rgba(255,255,255,0.35)';
+    x.setLineDash([6, 6]);
+    x.lineWidth = 2;
+    x.beginPath();
+    x.moveTo(W / 2, 0);
+    x.lineTo(W / 2, H);
+    x.stroke();
+    x.setLineDash([]);
+    // the full-power line and where impact is (where you started)
+    x.font = 'bold 20px system-ui, sans-serif';
+    x.fillStyle = 'rgba(255,255,255,0.8)';
+    x.fillRect(0, py(1) - 1.5, W, 3);
+    x.fillText('full', 8, py(1) - 8);
+    x.fillStyle = '#f4d03f';
+    x.fillRect(0, py(0) - 1.5, W, 3);
+    x.fillText('impact', 8, py(0) - 8);
+    x.fillStyle = 'rgba(255,255,255,0.55)';
+    x.font = 'bold 18px system-ui, sans-serif';
+    x.textAlign = 'right';
+    x.fillText('hook', px(-0.9) + 30, H - 10);
+    x.textAlign = 'left';
+    x.fillText('slice', px(0.9) - 30, H - 10);
+    // the drag: back in blue, down coloured by drift
+    const t = sw.trail;
+    x.lineCap = 'round';
+    x.lineWidth = 7;
+    for (let i = 1; i < t.length; i++) {
+      const a = t[i - 1];
+      const b = t[i];
+      const drift = Math.abs(b.x);
+      x.strokeStyle = !b.down ? '#8ecae6' : drift < 0.18 ? '#69db7c' : drift < 0.6 ? '#ffd43b' : '#ff6b6b';
+      x.beginPath();
+      x.moveTo(px(a.x), py(a.y));
+      x.lineTo(px(b.x), py(b.y));
+      x.stroke();
+    }
+    const end = t[t.length - 1];
+    if (end) {
+      x.fillStyle = '#fff';
+      x.beginPath();
+      x.arc(px(end.x), py(end.y), 8, 0, Math.PI * 2);
+      x.fill();
+    }
+    // what it came to
+    let txt = '';
+    if (sw.state === 'back') txt = 'Backswing…';
+    else if (sw.state === 'down') txt = 'Through!';
+    else if (sw.last) {
+      const r = sw.last;
+      const tempo = r.tempo < 0.12 ? 'rushed' : r.tempo > 0.6 ? 'too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'perfect' : 'good';
+      const shape = Math.abs(r.err) < 0.18 ? 'straight' : r.err > 0 ? (r.err > 0.6 ? 'big slice' : 'fade') : r.err < -0.6 ? 'big hook' : 'draw';
+      txt = `${Math.round(Math.min(r.peak, 1.15) * 100)}%${r.peak > 1 ? ' over!' : ''}<br>${tempo} tempo<br>${shape}`;
+    } else txt = 'Your swing';
+    this.set('tracetxt', txt);
   }
 
   /** The whole course: every hole numbered, the one you're on picked out, you, your cart and your ball. */
