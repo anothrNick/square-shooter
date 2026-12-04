@@ -61,6 +61,8 @@ export class GolfClient {
   /** a gusty wind for the grass and trees: strength (0..1) and lean (-1..1, which way it pushes) */
   /** the cart's front wheels (radians, for drawing) and how far its tyres have rolled */
   private cartSteer = 0;
+  /** the zoom is on the move (more than a hair from where it's heading) */
+  private zooming = false;
   private cartRoll = 0;
   private lastCartA = 0;
   private listeners: Listener[] = [];
@@ -423,6 +425,9 @@ export class GolfClient {
     this.cam.x += (tx - this.cam.x) * k;
     this.cam.y += (ty - this.cam.y) * k;
     this.cam.zoom += (tz - this.cam.zoom) * Math.min(1, dt * 2.5);
+    // (settled once it's within 0.3% of the target; snap the last bit so it really stops)
+    this.zooming = Math.abs(tz - this.cam.zoom) > this.cam.zoom * 0.003;
+    if (!this.zooming) this.cam.zoom = tz;
   }
 
   // --- drawing -----------------------------------------------------------------------------
@@ -443,9 +448,10 @@ export class GolfClient {
     const c = this.course;
     const S = this.S;
     ctx.save();
-    ctx.fillStyle = '#244a1c';
+    // (rough-coloured underneath, so any hairline between tiles doesn't show)
+    ctx.fillStyle = '#548f3e';
     ctx.fillRect(0, 0, this.vw, this.vh);
-    this.terrain.draw(ctx, { ...this.cam, zoom: this.cam.zoom }, this.base, this.vw, this.vh);
+    this.terrain.draw(ctx, { ...this.cam, zoom: this.cam.zoom }, this.base, this.vw, this.vh, this.zooming);
     const x0 = this.cam.x - this.vw / 2 / S - 15;
     const x1 = this.cam.x + this.vw / 2 / S + 15;
     const y0 = this.cam.y - this.vh / 2 / S - 4;
@@ -473,7 +479,7 @@ export class GolfClient {
     for (const t of trees) {
       const w = t.r * 1.5 * S;
       const h = t.r * 0.6 * S;
-      ctx.fillRect(Math.round(this.sx(t.x + t.r * 0.35) - w / 2), Math.round(this.sy(t.y + 0.2) - h / 2), Math.round(w), Math.round(h));
+      ctx.fillRect(this.sx(t.x + t.r * 0.35) - w / 2, this.sy(t.y + 0.2) - h / 2, w, h);
     }
     // the ball's shadow (on the ground under it)
     const b = g.ball;
@@ -611,8 +617,9 @@ export class GolfClient {
   private tree(t: Tree, fade: boolean) {
     const ctx = this.ctx;
     const S = this.S;
-    const X = Math.round(this.sx(t.x));
-    const Y = Math.round(this.sy(t.y));
+    // (exact positions, like everything else: rounding would make trees hop a pixel while zooming)
+    const X = this.sx(t.x);
+    const Y = this.sy(t.y);
     if (fade) ctx.globalAlpha = 0.35;
     // a little colour variety from tree to tree
     const v = 0.9 + t.tint * 0.2;

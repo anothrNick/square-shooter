@@ -48,7 +48,8 @@ export class Terrain {
   }
 
   /** Paints the visible ground. `budget`: milliseconds to spend painting new tiles this frame. */
-  draw(ctx: CanvasRenderingContext2D, cam: { x: number; y: number; zoom: number }, ppm: number, vw: number, vh: number, budget = 6) {
+  /** `zooming`: the camera's zoom is changing (the close-up tiles are smoothed so their pixels don't crawl) */
+  draw(ctx: CanvasRenderingContext2D, cam: { x: number; y: number; zoom: number }, ppm: number, vw: number, vh: number, zooming = false, budget = 6) {
     const s = ppm * cam.zoom;
     const x0 = cam.x - vw / 2 / s;
     const y0 = cam.y - vh / 2 / s;
@@ -60,8 +61,8 @@ export class Terrain {
     ctx.imageSmoothingEnabled = true;
     this.layer(ctx, LO, this.lo, x0, y0, x1, y1, cam, s, vw, vh, t0, useHi ? budget * 0.4 : budget, true);
     if (useHi) {
-      // close up: crisp pixels, like the shooter's art
-      ctx.imageSmoothingEnabled = false;
+      // close up: crisp pixels, like the shooter's art (smoothed mid-zoom: crisp pixels changing size every frame shimmer)
+      ctx.imageSmoothingEnabled = zooming;
       this.layer(ctx, HI, this.hi, x0, y0, x1, y1, cam, s, vw, vh, t0, budget, false);
       ctx.imageSmoothingEnabled = true;
       while (this.hi.size > this.maxHi) this.hi.delete(this.hi.keys().next().value!);
@@ -109,8 +110,9 @@ export class Terrain {
       const sx = (ix * L.size - cam.x) * s + vw / 2;
       const sy = (iy * L.size - cam.y) * s + vh / 2;
       const sz = L.size * s;
-      // (a hair of overlap hides seams between tiles)
-      ctx.drawImage(tile, Math.floor(sx), Math.floor(sy), Math.ceil(sz) + 1, Math.ceil(sz) + 1);
+      // exactly where it belongs (no rounding: rounded tiles jump a pixel against everything else
+      // as the zoom changes), with a hair of overlap to hide seams between tiles
+      ctx.drawImage(tile, sx, sy, sz + 0.75, sz + 0.75);
     }
   }
 
