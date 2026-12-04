@@ -5,6 +5,7 @@ import { SwingTracker } from '../swing';
 import { Terrain } from './terrain';
 import { GolfNet, type PlayerState } from './net';
 import type { Chat } from '../../client/chat';
+import { canShare, invite } from '../../client/invite';
 import { ROOMS_URL } from '../../client/net';
 import { GolfSound } from './sound';
 import { drawHuman } from '../../client/render/human';
@@ -875,7 +876,7 @@ export class GolfClient {
   }
 
   /** Join a friend's room: a fresh card, starting from the hole they're on. */
-  private joinRoom(code: string) {
+  joinRoom(code: string) {
     if (this.net || !code.trim()) return;
     const g = this.game;
     const n = GolfNet.joinRoom(code, this.host.name(), this.host.lead());
@@ -1805,11 +1806,11 @@ export class GolfClient {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
       if (!b) return;
       this.sound.unlock();
-      this.act(b.dataset.act!);
+      this.act(b.dataset.act!, b);
     });
   }
 
-  private act(a: string) {
+  private act(a: string, btn?: HTMLElement) {
     const g = this.game;
     if (a === 'resume') this.paused = false;
     else if (a === 'restart') this.restart();
@@ -1825,6 +1826,8 @@ export class GolfClient {
     else if (a === 'hostroom') this.hostRoom();
     else if (a === 'joinroom') this.joinRoom((this.hud.querySelector<HTMLInputElement>('#golf-code')?.value ?? '').toUpperCase());
     else if (a === 'leaveroom') this.leaveRoom();
+    else if (a === 'invitelink' && this.net) void invite('golf', this.net.code, 'link', btn);
+    else if (a === 'invitecode' && this.net) void invite('golf', this.net.code, 'code', btn);
     else if (a === 'nexthole') this.nextHoleForAll();
     else if (a === 'map') this.mapOpen = !this.mapOpen;
     else if (a === 'club+') g.changeClub(1);
@@ -1922,9 +1925,10 @@ export class GolfClient {
       .join(' · ');
     const status = n.role === 'host' ? `${n.everyone().length} playing` : n.connected ? 'connected' : n.reconnecting ? 'reconnecting…' : 'connecting…';
     return `<div class="g-room"><h3>Room <b class="g-code">${esc(n.code || '…')}</b> <small>${status}</small></h3><p class="g-people">${people}</p>
+      ${n.code ? `<div class="g-join"><button data-act="invitelink">${canShare() ? 'Share invite' : 'Copy invite link'}</button><button data-act="invitecode">Copy code</button></div>` : ''}
       ${n.role === 'host' && this.game.holeDone ? '<button data-act="nexthole">Next hole now</button>' : ''}
       <button data-act="leaveroom">${n.role === 'host' ? 'Close room' : 'Leave room'}</button>
-      ${n.role === 'host' ? '<p class="g-help">Friends join with this code from the golf menu. Everyone plays the same hole at once; the next hole starts when all have holed out.</p>' : ''}</div>`;
+      ${n.role === 'host' ? '<p class="g-help">Send friends the invite link (it opens straight into this room), or they can type the code in the golf menu. Everyone plays the same hole at once; the next hole starts when all have holed out.</p>' : ''}</div>`;
   }
 
   private prompt(): string {

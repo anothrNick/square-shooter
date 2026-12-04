@@ -3,6 +3,7 @@ import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL, type GunId } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { carrierName, LEADS, OPERATORS } from '../shared/operators';
 import { NAME_MAX } from '../net/protocol';
+import { canShare } from './invite';
 import { canBanish, MAX_PASSIVES, squadCap, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
 import { LEAD_COST, leadUnlocked, rank, UPGRADE_ORDER, UPGRADES, upgradeCost, type MetaState, type recordRun, type UpgradeId } from '../shared/meta';
 import type { Human, World } from '../shared/types';
@@ -46,6 +47,8 @@ export interface OverlayActions {
   setName(name: string): void;
   /** back to the game picker */
   games(): void;
+  /** copy (or share) an invite to your room: the link or just the code */
+  invite(what: 'link' | 'code', button: HTMLElement | null): void;
   /** co-op host: end the run for everyone (instead of handing it over and leaving) */
   endRun(): void;
   audio(): { music: boolean; sfx: boolean };
@@ -265,6 +268,7 @@ export class Overlay {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
       if (!el) return;
       const [act, arg] = el.dataset.act!.split(':');
+      this.pressed = el;
       this.run(act, arg === undefined ? undefined : Number(arg));
     });
     window.addEventListener('keydown', (e) => {
@@ -316,6 +320,9 @@ export class Overlay {
     this.tip.hidden = true;
     this.tipFor = null;
   }
+
+  /** the button just clicked (an invite button says "Copied!" on itself) */
+  private pressed: HTMLElement | null = null;
 
   private run(act: string, arg?: number) {
     const a = this.actions;
@@ -374,6 +381,10 @@ export class Overlay {
         return a.toTitle();
       case 'games':
         return a.games();
+      case 'invitelink':
+        return a.invite('link', this.pressed);
+      case 'invitecode':
+        return a.invite('code', this.pressed);
       case 'endrun':
         return a.endRun();
       case 'music':
@@ -731,7 +742,8 @@ function coopHtml(c: CoopInfo, name: string, callsign: string): string {
     </div>`;
   } else if (c.role === 'host') {
     body = `<div class="coop-row"><span>Room code <b class="coop-code">${esc(c.code || '…')}</b></span><button class="btn" data-act="leave">Close room</button></div>
-      <p class="hint">Share the code with up to 3 friends. Their names show here once they're connected; press Start when you're ready. Friends can also join after the run starts.</p>
+      ${c.code ? `<div class="coop-row"><button class="btn" data-act="invitelink">${canShare() ? 'Share invite' : 'Copy invite link'}</button><button class="btn" data-act="invitecode">Copy code</button></div>` : ''}
+      <p class="hint">Send up to 3 friends the invite link (it opens straight into this room) or the code. Their names show here once they're connected; press Start when you're ready. Friends can also join after the run starts.</p>
       <div class="coop-players">${list}</div>`;
   } else {
     body = `<div class="coop-row"><span>Room <b class="coop-code">${esc(c.code)}</b> · ${c.connected ? 'connected' : c.reconnecting ? 'reconnecting…' : 'connecting…'}</span><button class="btn" data-act="leave">Leave</button></div>

@@ -32,6 +32,7 @@ import { debrisColor, drawCanopies, drawGround, drawObstacle, visible } from './
 import { drawPickups } from './render/pickups';
 import { clock, Overlay, type OverlayMode } from './ui';
 import { Landing, type GameId } from './landing';
+import { invite, inviteFromHash } from './invite';
 import { GolfClient } from '../golf/client/golf';
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement;
@@ -171,6 +172,7 @@ const overlay = new Overlay({
     store.set('name', playerName);
   },
   games: () => go('landing'),
+  invite: (what, button) => net && void invite('shooter', net.s.code, what, button),
   coop: () => coopInfo(),
   hostCoop: () => hostCoop(),
   joinCoop: (code) => joinCoop(code),
@@ -1858,13 +1860,22 @@ if (import.meta.env.DEV) {
 }
 // --- which game is on screen ---------------------------------------------------------------
 type App = 'landing' | GameId;
-const appFromHash = (): App => (location.hash === '#golf' ? 'golf' : location.hash === '#shooter' ? 'shooter' : 'landing');
+const appFromHash = (): App => {
+  const inv = inviteFromHash();
+  if (inv) return inv.game;
+  return location.hash === '#golf' ? 'golf' : location.hash === '#shooter' ? 'shooter' : 'landing';
+};
 let app: App = 'landing';
 let golf: GolfClient | null = null;
 const landing = new Landing((id) => go(id));
 /** Switches games (and keeps the address bar in step, so Back works). */
 function go(next: App) {
-  if (next === app) return;
+  // an invite link (#golf/ABCD): into that game, and into the room
+  const inv = inviteFromHash();
+  if (next === app) {
+    if (inv) joinInvite(inv.code);
+    return;
+  }
   if (app === 'golf') {
     golf?.stop();
     golf = null;
@@ -1887,8 +1898,16 @@ function go(next: App) {
   document.body.classList.toggle('golf-mode', app === 'golf');
   canvas.style.cursor = app === 'golf' ? 'crosshair' : '';
   landing.show(app === 'landing');
-  const hash = app === 'landing' ? '' : `#${app}`;
+  // (an invite link keeps its code in the address, so a refresh joins again)
+  const hash = app === 'landing' ? '' : inv && inv.game === app ? `#${app}/${inv.code}` : `#${app}`;
   if (location.hash !== hash) history.pushState(null, '', hash || location.pathname + location.search);
+  if (inv && inv.game === app) joinInvite(inv.code);
+}
+
+/** Join the room an invite link names (in whichever game is up). */
+function joinInvite(code: string) {
+  if (app === 'golf') golf?.joinRoom(code);
+  else if (app === 'shooter' && !net) joinCoop(code);
 }
 window.addEventListener('popstate', () => go(appFromHash()));
 go(appFromHash());
