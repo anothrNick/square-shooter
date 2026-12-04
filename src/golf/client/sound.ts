@@ -137,8 +137,10 @@ export class GolfSound {
     const a = this.ctx;
     if (!a || !this.on || vol <= 0) return;
     const t = a.currentTime;
-    if (kind === 'clap') {
-      applause(a, this.applauseBus(), (this.clapBufs ??= clapSounds(a)), vol, dur, Math.round(20 + Math.min(1, dur / 4) * 30));
+    if (kind === 'clap' || kind === 'cheer') {
+      // (a cheer is just a bigger, longer round of applause: no burst of crowd noise before it)
+      const big = kind === 'cheer';
+      applause(a, this.applauseBus(), (this.clapBufs ??= clapSounds(a)), vol * (big ? 1.1 : 1), big ? dur + 0.5 : dur, Math.round((big ? 34 : 20) + Math.min(1, dur / 4) * 30));
       return;
     }
     if (!this.crowdBuf) {
@@ -151,45 +153,40 @@ export class GolfSound {
       }
       this.crowdBuf = b;
     }
-    const len = kind === 'cheer' ? 3.6 : 2.3;
+    // what's left is the groan ("awww"): a sinking murmur and a few falling voices
+    const len = 2.3;
     const src = a.createBufferSource();
     src.buffer = this.crowdBuf;
     const f = a.createBiquadFilter();
     f.type = 'bandpass';
     f.Q.value = 0.6;
-    f.frequency.setValueAtTime(kind === 'cheer' ? 750 : 520, t);
-    if (kind === 'aww') f.frequency.exponentialRampToValueAtTime(230, t + len);
+    f.frequency.setValueAtTime(520, t);
+    f.frequency.exponentialRampToValueAtTime(230, t + len);
     const g = a.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol * (kind === 'cheer' ? 1.1 : 0.7), t + 0.22);
+    g.gain.exponentialRampToValueAtTime(vol * 0.5, t + 0.22);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     src.connect(f).connect(g).connect(this.crowdBus());
     src.start(t);
     src.stop(t + len + 0.1);
-    // a few voices on top
-    const voices = kind === 'cheer' ? 7 : 4;
-    for (let i = 0; i < voices; i++) {
+    for (let i = 0; i < 4; i++) {
       const o = a.createOscillator();
       o.type = 'triangle';
-      const st = t + Math.random() * (kind === 'cheer' ? 0.9 : 0.2);
-      const f0 = (kind === 'cheer' ? 320 : 260) + Math.random() * 260;
+      const st = t + Math.random() * 0.2;
+      const f0 = 260 + Math.random() * 260;
       o.frequency.setValueAtTime(f0, st);
-      if (kind === 'cheer') {
-        o.frequency.linearRampToValueAtTime(f0 * 1.45, st + 0.35);
-        o.frequency.linearRampToValueAtTime(f0 * 1.1, st + 1);
-      } else o.frequency.exponentialRampToValueAtTime(f0 * 0.55, st + 1.4);
+      o.frequency.exponentialRampToValueAtTime(f0 * 0.55, st + 1.4);
       const lp = a.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.value = 850;
       const og = a.createGain();
       og.gain.setValueAtTime(0.0001, st);
-      og.gain.exponentialRampToValueAtTime(vol * 0.04, st + 0.12);
+      og.gain.exponentialRampToValueAtTime(vol * 0.035, st + 0.12);
       og.gain.exponentialRampToValueAtTime(0.0001, st + 1.4);
       o.connect(lp).connect(og).connect(this.crowdBus());
       o.start(st);
       o.stop(st + 1.45);
     }
-    if (kind === 'cheer') this.crowd('clap', vol * 0.85, dur + 0.5);
   }
 
   private clapBus: AudioNode | null = null;
