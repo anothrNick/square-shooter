@@ -1,6 +1,6 @@
 # square-shooter
 
-A top-down browser shooter where everything — people, guns, blood — is drawn from plain rectangles.
+A browser game collection for friends, starting with a top-down shooter where everything (people, guns, blood) is drawn from plain rectangles, and a free-roam golf course. The front page is a game picker: **Square Shooter**, **Hollow Pines Golf**, and a **Hangout** marked as coming later (the plan: a space to hang out in, with a shared music queue from YouTube links, and games to jump into from there). Each game has its own address: `#shooter`, `#golf` (the browser's Back button returns to the picker).
 
 ```bash
 npm install
@@ -17,6 +17,18 @@ Play it at https://sjostrom.io/square-shooter/ (the original version lives on at
 **On a phone or tablet:** drag on the left half of the screen to move (push past the ring to sprint) and on the right half to aim (a quick tap there dodge-rolls); your squad always fires, and auto-aims at the nearest visible enemy when your aim thumb is off the screen. Aim defaults to **Auto** on every device (switch to **Manual** on the title screen or in the pause menu for twin-stick / mouse aiming). In Auto, a thumb anywhere (left or right) is the move stick, a quick tap rolls, and your squad aims for you (a bracket marks its target; with nothing in sight they face where you're heading). Auto aim works with a keyboard too. **Fullscreen** is a button in the same places on Android and desktop; on iPhone use Share → Add to Home Screen. Tap ❚❚ to pause. Small screens zoom out to show a similar amount of the map; landscape is best. The run pauses if you switch apps.
 
 **Controls:** WASD / arrows move · Space, right-click or Alt dodge-rolls (a quick burst you're invulnerable for most of: bullets, blasts and bites pass through; costs stamina, short cooldown, no shooting mid-roll; your squad rolls with you) · Shift sprints (uses stamina; you can't shoot while sprinting) · mouse aims · auto-fire is on (F toggles it; when off, hold click) · R reloads · Esc / P pauses · M toggles music, N toggles sound (also in the pause menu) · 1–4 pick a level-up card, R rerolls, X skips.
+
+## Golf: Hollow Pines
+
+Nine holes, par 35 (2,928 yards), in the same top-down 3/4 view as the shooter, with your operator's face in a golfer's polo and cap. The mechanics are ported from the Open Fairway prototype (`~/Documents/personal/3d-golf-test`).
+
+- **Free roam.** Walk anywhere (WASD, Shift runs) or drive the golf cart (E to get in and out; W/S throttle and brake, A/D steer; slower in the rough, crawls in sand, can't go in water or through trees). Your ball stays where it lies. **T** jumps you (and the cart) to your ball. After you hole out, the next hole's ball waits on its tee: follow the cart path there, or press T.
+- **Address and swing.** Next to your ball, **F** addresses it (the club is picked for the distance and lie; Q/E or the wheel changes it). **A/D** or right-drag aims; hold **V** to look at the landing spot. Swing by dragging: pull the mouse **down** to take the club back (how far sets the power; past the white mark is an overswing that adds random error), then push **up** through where you started to strike. The time from the top to impact is the tempo (about 0.18 to 0.42 s is perfect; rushed pulls the shot, slow loses power), and drifting sideways on the way down curves it: right for a fade or slice, left for a draw or hook. The same drag works with a finger on a phone.
+- **Clubs.** Driver 260 yd, 3 wood, 4 hybrid, 5/7/9 iron, pitching and sand wedges, putter. Each club's launch speed is worked out from its carry, launch angle and spin by the same flight model the ball uses. Putts have five stroke lengths (10 to 80 ft; W/S) and a full stroke rolls that far on a flat green.
+- **Ball physics.** Flight with drag, backspin lift, sidespin curve and wind (shown by the arrow and the flag; the aim line ignores it, reading it is your job). Bounces and roll depend on what it lands on: fairway, rough (shorter shots, flyers), green (fast), fringe, bunker (sand wedge gets 88%, others 62%), cart path. Slopes pull a rolling ball downhill, so putts break. A putt only drops if it's slow enough at the cup (faster ones lip out); a dying putt at the edge gets drawn in. Trees: hit a trunk and it caroms off; clip the canopy and it drops. The physics steps at 240Hz.
+- **Rules.** Water: a penalty stroke and a drop on dry land back along the line it came in on. Out of bounds (the white stakes): stroke and distance. Ten strokes is the maximum on a hole. Tab shows the scorecard; Esc pauses (restart the round, or go back to the game picker).
+- **The course** is built the same way on every device: the holes are hand-placed lines with fairway widths, greens (tilted, with gentle rolls), tee boxes, bunkers and ponds set along them; the terrain is noise-shaped hills that flatten for tees and greens; trees are planted from a fixed seed (woods between holes, a few lone ones closer in); cart paths run beside each hole to the next tee. The ground is painted into image tiles once (8 pixels a metre close up, 2 when the camera pulls back) with mowing stripes along each hole and hill shading.
+- Solo for now. Golf in co-op rooms (everyone playing the course at once, a shared scorecard) is the next step; the course is deterministic and the rules have no DOM, the same as the shooter, so it'll follow the same host-runs-it netcode.
 
 ## How a run works
 
@@ -100,8 +112,17 @@ src/
     guns.ts        weapon stats, level tables, evolutions + rectangle sprites
     types.ts       World / Human / Bullet / Pickup / InputState / GameEvent
     math.ts        rects, swept segment test, seeded RNG, spatial grid
+  golf/            golf: rules and physics with no DOM (like shared/), plus its client
+    course.ts      the course: holes, surfaces, terrain heights, trees, cart paths, out of bounds
+    ball.ts        clubs and ball physics: flight, bounces, roll, slopes, trees, the cup
+    game.ts        a round: holes, strokes, penalties, auto club, aim preview, walking, the cart
+    swing.ts       reads a drag as a swing: power, tempo, sideways error
+    client/golf.ts     camera, drawing the course and the golfer, controls, HUD, scorecard
+    client/terrain.ts  paints the ground into cached tiles (two levels of detail) and the minimap
+    client/sound.ts    synthesized strike, cup, splash and birds
   client/
-    main.ts        loop (fixed timestep + render), camera, HUD, pause
+    main.ts        loop (fixed timestep + render), camera, HUD, pause; switches between the picker and the games
+    landing.ts     the game picker
     ui.ts          DOM overlays: stage select, level-up cards, pause, game over
     input.ts       keyboard/mouse -> InputState
     effects.ts     particles, hit flash, explosions, popups, banners (driven by sim events)

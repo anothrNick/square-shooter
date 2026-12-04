@@ -111,6 +111,12 @@ interface Gear {
 const HEADBAND = { color: '#c62828', rects: [[0, 2, 10, 2], [-3, 3, 3, 2], [-5, 4, 3, 2]] as Rect4[] };
 
 const GEAR: Record<string, Gear> = {
+  // golf: a cap, a polo collar, one white glove
+  golfer: {
+    head: [{ color: '#f4f4f0', rects: [[-1, -1, 12, 4]] }, { color: '#f4f4f0', rects: [[1, 2, 10, 2]], frontOnly: true }, { color: '#1d5fa8', rects: [[4, 0, 2, 2]], frontOnly: true }],
+    torso: [{ color: '#ffffff', rects: [[4, 0, 8, 2]], frontOnly: true }, { color: '#e9e9e4', rects: [[6, 2, 4, 3]], frontOnly: true }],
+    gloves: '#f6f6f2',
+  },
   // --- your squad: one build per weapon, same headband ---
   op_pistol: {
     // Gunslinger: wide-brimmed hat, a neckerchief, a holster belt
