@@ -11,21 +11,24 @@ const HI = { ppm: 8, size: 32 }; // 32 m tiles, 256 px
 const LO = { ppm: 2, size: 128 }; // 128 m tiles, 256 px
 
 type RGB = [number, number, number];
+// flat, bright colours in the shooter's meadow family
 const BASE: Record<Surface, RGB> = {
-  [ROUGH]: [60, 122, 42],
-  [FAIRWAY]: [91, 171, 63],
-  [GREEN]: [114, 197, 86],
-  [TEE]: [96, 178, 68],
-  [BUNKER]: [230, 213, 161],
-  [WATER]: [44, 116, 176],
-  [FRINGE]: [98, 182, 72],
-  [PATH]: [189, 179, 154],
+  [ROUGH]: [84, 158, 62],
+  [FAIRWAY]: [116, 194, 82],
+  [GREEN]: [136, 212, 100],
+  [TEE]: [120, 198, 86],
+  [BUNKER]: [238, 222, 170],
+  [WATER]: [74, 144, 200],
+  [FRINGE]: [124, 202, 90],
+  [PATH]: [198, 188, 162],
 };
 const ALT: Partial<Record<Surface, RGB>> = {
-  [FAIRWAY]: [104, 184, 75],
-  [GREEN]: [122, 205, 94],
-  [TEE]: [106, 188, 78],
+  [FAIRWAY]: [126, 204, 92],
+  [GREEN]: [145, 220, 108],
+  [TEE]: [130, 208, 96],
 };
+/** how strongly slopes are shaded */
+const SHADE = 1.5;
 
 /** light from the north-west, a little above the horizon's middle */
 const LX = -0.5;
@@ -57,11 +60,13 @@ export class Terrain {
     ctx.imageSmoothingEnabled = true;
     this.layer(ctx, LO, this.lo, x0, y0, x1, y1, cam, s, vw, vh, t0, useHi ? budget * 0.4 : budget, true);
     if (useHi) {
-      ctx.imageSmoothingEnabled = s < 12;
+      // close up: crisp pixels, like the shooter's art
+      ctx.imageSmoothingEnabled = false;
       this.layer(ctx, HI, this.hi, x0, y0, x1, y1, cam, s, vw, vh, t0, budget, false);
       ctx.imageSmoothingEnabled = true;
       while (this.hi.size > this.maxHi) this.hi.delete(this.hi.keys().next().value!);
     }
+    ctx.imageSmoothingEnabled = false;
   }
 
   private layer(
@@ -147,10 +152,12 @@ export class Terrain {
         const gx = Math.floor(pxi / step);
         const gy = Math.floor(py / step);
         const sIdx = (gy + 1) * (n + 2) + gx + 1;
-        const sf = grid[sIdx] as Surface;
-        let [r, gg, b] = BASE[sf];
+        let sf = grid[sIdx] as Surface;
         // edges: a darker lip round the sand, lighter shallows at the shore, a fringe line on greens
         const edge = grid[sIdx - 1] !== sf || grid[sIdx + 1] !== sf || grid[sIdx - (n + 2)] !== sf || grid[sIdx + (n + 2)] !== sf;
+        // (along an edge, every pixel gets its own surface, so outlines are smooth, not stair-stepped)
+        if (edge && step > 1) sf = surfAt(c, wx, wy);
+        let [r, gg, b] = BASE[sf];
         if (sf === FAIRWAY || sf === GREEN || sf === TEE) {
           const dx = dirs[sIdx * 2];
           const dy = dirs[sIdx * 2 + 1];
@@ -158,8 +165,9 @@ export class Terrain {
           const across = -wx * dy + wy * dx;
           if (Math.floor(across / lane) % 2 === 0) [r, gg, b] = ALT[sf]!;
         }
-        let k = 1 + vnoise(wx * 0.35, wy * 0.35) * 0.05 + vnoise(wx * 2.2, wy * 2.2) * (sf === ROUGH ? 0.07 : 0.025);
-        if (sf === ROUGH) k += vnoise(wx * 0.08 + 9, wy * 0.08) * 0.08;
+        // gentle variation: broad patches, a little fine grain
+        let k = 1 + vnoise(wx * 0.3, wy * 0.3) * 0.035 + vnoise(wx * 1.6, wy * 1.6) * (sf === ROUGH ? 0.035 : 0.012);
+        if (sf === ROUGH) k += vnoise(wx * 0.07 + 9, wy * 0.07) * 0.05;
         if (edge) {
           if (sf === BUNKER) k *= 0.84;
           else if (sf === WATER) {
@@ -173,9 +181,9 @@ export class Terrain {
         if (sf !== WATER) {
           normalAt(c, wx, wy, nrm);
           const lit = nrm.x * LX + nrm.y * LY + nrm.z * LZ;
-          k *= 1 + (lit - LZ) * 2.4;
+          k *= 1 + (lit - LZ) * SHADE;
         }
-        if (outOfBounds(c, wx, wy)) k *= 0.8;
+        if (outOfBounds(c, wx, wy)) k *= 0.82;
         const i = (py * px + pxi) * 4;
         d[i] = r * k;
         d[i + 1] = gg * k;
@@ -204,7 +212,7 @@ export class Terrain {
         const sf = surfAt(c, wx, wy);
         const [r, gg, b] = BASE[sf];
         normalAt(c, wx, wy, nrm);
-        let k = sf === WATER ? 1 : 1 + (nrm.x * LX + nrm.y * LY + nrm.z * LZ - LZ) * 2.4;
+        let k = sf === WATER ? 1 : 1 + (nrm.x * LX + nrm.y * LY + nrm.z * LZ - LZ) * SHADE;
         if (outOfBounds(c, wx, wy)) k *= 0.75;
         const i = (y * w + x) * 4;
         img.data[i] = r * k;
@@ -213,6 +221,13 @@ export class Terrain {
         img.data[i + 3] = 255;
       }
     g.putImageData(img, 0, 0);
+    // trees as dark dots, so the woods read on the map
+    g.fillStyle = 'rgba(30, 80, 30, 0.75)';
+    for (const t of c.trees) {
+      g.beginPath();
+      g.arc(t.x / mpp, t.y / mpp, Math.max(0.8, t.r / mpp), 0, Math.PI * 2);
+      g.fill();
+    }
     return cv;
   }
 }

@@ -30,7 +30,7 @@ export interface Controls {
 
 export const WALK = 4;
 export const RUN = 7;
-export const CART_MAX = 11;
+export const CART_MAX = 17;
 /** how close you need to be to address the ball / get in the cart */
 export const ADDRESS_RANGE = 2.5;
 export const CART_RANGE = 4.5;
@@ -562,15 +562,16 @@ export class GolfGame {
       steer = ctl.moveX;
     }
     const srf = surfAt(this.course, k.x, k.y);
-    const cap = srf === BUNKER ? 3 : srf === ROUGH ? 8 : CART_MAX;
+    const cap = srf === BUNKER ? 4 : srf === ROUGH ? 12 : CART_MAX;
     if (throttle !== 0) {
       // braking is stronger than accelerating
-      const accel = Math.sign(throttle) !== Math.sign(k.v) && Math.abs(k.v) > 0.3 ? 10 : 5;
+      const accel = Math.sign(throttle) !== Math.sign(k.v) && Math.abs(k.v) > 0.3 ? 14 : 7.5;
       k.v += throttle * accel * dt;
     } else k.v *= Math.max(0, 1 - 1.4 * dt);
     k.v = clamp(k.v, -4, cap);
     if (Math.abs(k.v) > cap) k.v *= 0.95;
-    k.a += steer * 1.9 * dt * clamp(Math.abs(k.v) / 4, 0, 1) * Math.sign(k.v);
+    // (a little less twitchy at top speed)
+    k.a += steer * 2 * dt * clamp(Math.abs(k.v) / 4, 0, 1) * (1 - Math.min(0.35, Math.abs(k.v) / 50)) * Math.sign(k.v);
     const nx = k.x + Math.cos(k.a) * k.v * dt;
     const ny = k.y + Math.sin(k.a) * k.v * dt;
     if (!this.blocked(nx, ny, 0.9)) {

@@ -76,7 +76,7 @@ export class GolfClient {
   ) {
     this.course = buildCourse();
     this.terrain = new Terrain(this.course);
-    this.overview = Terrain.overview(this.course, 3);
+    this.overview = Terrain.overview(this.course, 2);
     this.game = new GolfGame(this.course, (Date.now() & 0xffff) + 1);
     this.man = golferFor(host.lead());
     this.cam.x = this.game.player.x;
@@ -337,7 +337,7 @@ export class GolfClient {
     if (g.mode === 'free' && p.inCart) {
       tx = g.cart.x + Math.cos(g.cart.a) * g.cart.v * 1.4;
       ty = g.cart.y + Math.sin(g.cart.a) * g.cart.v * 1.4;
-      tz = 0.6 * this.userZoom;
+      tz = (0.62 - Math.min(0.2, Math.abs(g.cart.v) * 0.012)) * this.userZoom;
     } else if (g.mode === 'address') {
       const pv = this.previewData();
       const d = Math.hypot(pv.end.x - g.ball.x, pv.end.y - g.ball.y);
@@ -347,11 +347,16 @@ export class GolfClient {
         ty = pv.end.y;
         tz = Math.min(1, Math.max(0.3, fit(d * 0.5)));
       } else {
-        // you and your swing up close, leaning toward the target
+        // you and your swing up close, leaning toward the target, but never so far that you leave
+        // the middle of the screen (it's tighter up and down: the screen is shorter, and you're tall)
         tz = Math.min(1.05, Math.max(0.8, fit(d)));
-        const lean = Math.min(d, (this.vw * 0.3) / (tz * this.base));
+        const cx = Math.abs(Math.cos(g.aim));
+        const cy = Math.abs(Math.sin(g.aim));
+        const room = Math.min(cx > 0.01 ? (this.vw * 0.28) / cx : Infinity, cy > 0.01 ? (this.vh * 0.2) / cy : Infinity);
+        const lean = Math.min(d * 0.5, room / (tz * this.base));
         tx = g.ball.x + Math.cos(g.aim) * lean;
-        ty = g.ball.y + Math.sin(g.aim) * lean;
+        // (aim at the golfer's middle, not their feet)
+        ty = g.ball.y + Math.sin(g.aim) * lean - 0.8;
       }
     } else if (g.mode === 'follow' || g.mode === 'result') {
       const b = g.ball;
@@ -412,11 +417,12 @@ export class GolfClient {
     // shadows
     const trees: Tree[] = [];
     for (const t of c.trees) if (inView(t.x, t.y)) trees.push(t);
-    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    // blocky shadows, cast down and to the right (the light's from the upper left)
+    ctx.fillStyle = 'rgba(0,0,0,0.1)';
     for (const t of trees) {
-      ctx.beginPath();
-      ctx.ellipse(this.sx(t.x + t.h * 0.18), this.sy(t.y + t.h * 0.1), t.r * S * 1.05, t.r * S * 0.62, 0, 0, Math.PI * 2);
-      ctx.fill();
+      const w = t.r * 1.5 * S;
+      const h = t.r * 0.6 * S;
+      ctx.fillRect(Math.round(this.sx(t.x + t.r * 0.35) - w / 2), Math.round(this.sy(t.y + 0.2) - h / 2), Math.round(w), Math.round(h));
     }
     // the ball's shadow (on the ground under it)
     const b = g.ball;
@@ -548,63 +554,60 @@ export class GolfClient {
     ctx.restore();
   }
 
+  /** Trees in the shooter's style: blocky two-tone canopies on a little trunk box, sized to the tree. */
   private tree(t: Tree, fade: boolean) {
     const ctx = this.ctx;
     const S = this.S;
-    const X = this.sx(t.x);
-    const Y = this.sy(t.y);
-    if (fade) ctx.globalAlpha = 0.4;
-    const shade = (r: number, g: number, b: number, k: number) => `rgb(${Math.round(r * k)},${Math.round(g * k)},${Math.round(b * k)})`;
-    const v = 0.85 + t.tint * 0.3;
-    // trunk
-    ctx.fillStyle = '#6b4a2f';
-    const tw = Math.max(1, t.trunk * 2 * S);
-    ctx.fillRect(X - tw / 2, Y - t.h * 0.45 * S * ZF, tw, t.h * 0.45 * S * ZF);
+    const X = Math.round(this.sx(t.x));
+    const Y = Math.round(this.sy(t.y));
+    if (fade) ctx.globalAlpha = 0.35;
+    // a little colour variety from tree to tree
+    const v = 0.9 + t.tint * 0.2;
+    const col = (r: number, g: number, b: number) => `rgb(${Math.round(r * v)},${Math.round(g * v)},${Math.round(b * v)})`;
     if (S < 4) {
-      ctx.fillStyle = t.pine ? shade(47, 93, 50, v) : shade(74, 125, 52, v);
-      ctx.beginPath();
-      ctx.arc(X, Y - t.h * 0.6 * S * ZF, t.r * S, 0, Math.PI * 2);
-      ctx.fill();
+      // far away: one block
+      ctx.fillStyle = t.pine ? col(40, 104, 52) : col(52, 128, 44);
+      const w = t.r * 2 * S;
+      ctx.fillRect(X - w / 2, Y - t.h * 0.85 * S * ZF, w, t.h * 0.6 * S * ZF);
       ctx.globalAlpha = 1;
       return;
     }
+    // the shooter's canopy art is about 31 px a metre and 1 m across the middle: scale it to this tree
+    const k = (S / ART_PPM) * (t.r / (t.pine ? 0.87 : 0.97));
+    ctx.save();
+    ctx.translate(X, Y);
+    ctx.scale(k, k);
+    // trunk box
+    const th = t.pine ? 12 : 16;
+    ctx.fillStyle = 'rgba(0,0,0,.14)';
+    ctx.fillRect(-2, -3, 10, 6);
+    ctx.fillStyle = '#4f361f';
+    ctx.fillRect(-5, -th, 10, th);
+    ctx.fillStyle = '#6b4a2b';
+    ctx.fillRect(-5, -th - 4, 10, 5);
+    const base = -th;
     if (t.pine) {
-      // stacked tiers, light from the left
-      for (let i = 0; i < 3; i++) {
-        const base = t.h * (0.22 + i * 0.22);
-        const top = t.h * (0.62 + i * 0.19);
-        const w = t.r * (1 - i * 0.25);
-        const yb = Y - base * S * ZF;
-        const yt = Y - top * S * ZF;
-        ctx.fillStyle = shade(40, 84, 44, v * (0.95 + i * 0.07));
-        ctx.beginPath();
-        ctx.moveTo(X - w * S, yb);
-        ctx.lineTo(X, yt);
-        ctx.lineTo(X + w * S, yb);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = shade(62, 112, 60, v * (0.95 + i * 0.07));
-        ctx.beginPath();
-        ctx.moveTo(X - w * S, yb);
-        ctx.lineTo(X, yt);
-        ctx.lineTo(X - w * 0.15 * S, yb);
-        ctx.closePath();
-        ctx.fill();
+      const c = [col(47, 122, 58), col(35, 95, 44)];
+      for (let i = 0; i < 4; i++) {
+        const w = 54 - i * 12;
+        const y = base - 6 - i * 14;
+        ctx.fillStyle = c[i % 2];
+        ctx.fillRect(-w / 2, y - 12, w, 14);
+        // light catches the left edge
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(-w / 2, y - 12, 4, 14);
       }
     } else {
-      const cy = Y - t.h * 0.62 * S * ZF;
-      const R = t.r * S;
-      ctx.fillStyle = shade(58, 100, 40, v);
-      ctx.beginPath();
-      ctx.arc(X + R * 0.25, cy + R * 0.1, R * 0.8, 0, Math.PI * 2);
-      ctx.arc(X - R * 0.3, cy + R * 0.15, R * 0.75, 0, Math.PI * 2);
-      ctx.arc(X, cy - R * 0.3, R * 0.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = shade(88, 140, 60, v);
-      ctx.beginPath();
-      ctx.arc(X - R * 0.3, cy - R * 0.38, R * 0.42, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = col(47, 115, 38);
+      ctx.fillRect(-30, base - 44, 60, 36);
+      ctx.fillRect(-22, base - 58, 44, 56);
+      ctx.fillStyle = col(63, 143, 51);
+      ctx.fillRect(-24, base - 52, 40, 32);
+      ctx.fillRect(-14, base - 60, 26, 14);
+      ctx.fillStyle = 'rgba(255,255,255,0.1)';
+      ctx.fillRect(-20, base - 50, 12, 8);
     }
+    ctx.restore();
     ctx.globalAlpha = 1;
   }
 
@@ -901,7 +904,7 @@ export class GolfClient {
         <div class="g-row"><span>Score</span><b data-g="score"></b></div>
         <div class="g-row"><span>Ball → pin</span><b data-g="pin"></b></div>
         <div class="g-row"><span>You → ball</span><b data-g="you"></b></div></div>
-      <div class="g-panel g-map"><canvas width="200" height="200"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
+      <div class="g-panel g-map"><canvas width="480" height="480"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
       <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div data-g="clist" class="g-clist"></div></div>
       <div class="g-meter" data-g="meter"><div data-g="fill"></div><i></i></div>
       <div class="g-prompt" data-g="prompt"></div>
@@ -1065,7 +1068,11 @@ export class GolfClient {
     x.clearRect(0, 0, m.width, m.height);
     x.imageSmoothingEnabled = true;
     x.drawImage(this.overview, x0 / mpp, y0 / mpp, span / mpp, span / mpp, 0, 0, m.width, m.height);
-    const P = (wx: number, wy: number): [number, number] => [(wx - x0) * k, (wy - y0) * k];
+    // markers are drawn in a 200-unit space, scaled up to the canvas's real resolution
+    const u = m.width / 200;
+    x.save();
+    x.scale(u, u);
+    const P = (wx: number, wy: number): [number, number] => [((wx - x0) * k) / u, ((wy - y0) * k) / u];
     if (g.mode === 'address') {
       const pv = this.previewData();
       x.strokeStyle = 'rgba(255,255,255,0.85)';
@@ -1114,6 +1121,7 @@ export class GolfClient {
     x.closePath();
     x.fill();
     x.stroke();
+    x.restore();
     x.restore();
   }
 
