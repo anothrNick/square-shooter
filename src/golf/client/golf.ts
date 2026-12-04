@@ -727,30 +727,31 @@ export class GolfClient {
     ctx.translate(this.sx(p.x), this.sy(p.y));
     ctx.scale(k, k);
     const back = h.facing[1] === 'b';
+    // the swing (or none): where the hands are and where the club points
+    let pose: SwingPose | null = null;
+    if (g.mode === 'address' || g.mode === 'follow' || g.mode === 'result') {
+      // a real shot: the club sits behind the ball (where it was struck: it doesn't chase the ball)
+      const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
+      const th = g.mode === 'address' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, g.mode === 'result' ? 1 : this.follow, g.shot?.power ?? 1);
+      const at = g.mode === 'address' ? g.ball : g.from;
+      pose = swingPose(c, (at.x - p.x) * ART_PPM, (at.y - p.y) * ART_PPM, g.aim, th);
+    } else if (this.practicing()) {
+      // a practice swing at an imaginary ball in front of you
+      const c = CLUBS[g.lastClub];
+      const far = c.putter ? 0.55 : 0.75;
+      const th = this.swing.state !== 'idle' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, this.practiceT, this.practicePower);
+      pose = swingPose(c, fx * far * ART_PPM, fy * far * ART_PPM, p.face - Math.PI / 2, th);
+    }
+    const carrying = !pose && (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final');
     const drawClub = () => {
-      if (g.mode === 'address' || g.mode === 'follow' || g.mode === 'result') {
-        // a real shot: the club sits behind the ball (where it was struck: it doesn't chase the ball)
-        const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
-        const th = g.mode === 'address' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, g.mode === 'result' ? 1 : this.follow, g.shot?.power ?? 1);
-        const at = g.mode === 'address' ? g.ball : g.from;
-        this.club(c, (at.x - p.x) * ART_PPM, (at.y - p.y) * ART_PPM, g.aim, th);
-      } else if (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') {
-        const c = CLUBS[g.lastClub];
-        if (this.practicing()) {
-          // a practice swing at an imaginary ball in front of you
-          const aim = p.face - Math.PI / 2;
-          const far = c.putter ? 0.55 : 0.75;
-          const th = this.swing.state !== 'idle' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, this.practiceT, this.practicePower);
-          this.club(c, fx * far * ART_PPM, fy * far * ART_PPM, aim, th);
-        } else this.carried(c, fx);
-      }
+      if (pose) this.drawPose(pose);
+      else if (carrying) this.carried(CLUBS[g.lastClub], fx);
     };
     // (a club held at your side is beside you, so it's never hidden behind your back)
-    const carrying = (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') && !this.practicing();
     if (back && !carrying) drawClub();
-    // hands on the grip: at the side when carrying, together in front for a swing
+    // the arms follow the hands: round the swing, or down at your side carrying the club
     const bob = p.moving ? Math.sin(p.anim * 13) * 1.2 : 0;
-    const arms = carrying ? { x: (fx >= 0 ? 1 : -1) * 7, y: -26 + bob } : { x: 0, y: -27 };
+    const arms = pose ? { x: pose.hx, y: pose.hy } : carrying ? { x: (fx >= 0 ? 1 : -1) * 7, y: -26 + bob } : 'hang';
     drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time, arms });
     if (!back || carrying) drawClub();
     ctx.restore();
@@ -792,18 +793,10 @@ export class GolfClient {
     this.clubHead(c, ex, ey, Math.atan2(ey - hy, ex - hx));
   }
 
-  /** The club in the golfer's art space (31 units a metre, feet at 0,0), from the hands toward a ball at (bx, by), turned back by `th`. */
-  private club(c: Club, bx: number, by: number, aim: number, th: number) {
+  /** The club in the golfer's art space, from the hands along the pose's angle. */
+  private drawPose(pose: SwingPose) {
     const ctx = this.ctx;
-    const hx = 0;
-    const hy = -27;
-    const vx = bx - hx;
-    const vy = by - hy;
-    const len = Math.hypot(vx, vy) * (c.putter ? 0.96 : 1);
-    const a0 = Math.atan2(vy, vx);
-    // which way round takes the head away from the target
-    const s = vy * Math.cos(aim) - vx * Math.sin(aim) > 0 ? 1 : -1;
-    const a = a0 + s * th;
+    const { c, hx, hy, a, len } = pose;
     const ex = hx + Math.cos(a) * len;
     const ey = hy + Math.sin(a) * len;
     ctx.strokeStyle = '#7d838c';
@@ -1763,6 +1756,43 @@ function artHuman(id: number, look: string, colors: Human['colors']): Human {
     colors,
     input: emptyInput(),
   } as Human;
+}
+
+/** A moment in a swing: where the hands are, and the club from them (angle, length), in the golfer's art space. */
+interface SwingPose {
+  c: Club;
+  hx: number;
+  hy: number;
+  a: number;
+  len: number;
+}
+
+/**
+ * The swing as a body does it: the hands travel round an arc in front of the chest (so the arms
+ * come up and round), and the wrists add a hinge on top: setting on the way back, fully cocked
+ * at the top, released through impact, hinging again into the finish. At address the hands hang
+ * toward the ball and the club runs from them to it. `th` is how far round the swing is (radians:
+ * positive on the backswing, negative through the finish).
+ */
+function swingPose(c: Club, bx: number, by: number, aim: number, th: number): SwingPose {
+  // the chest, which the hands swing round
+  const px = 0;
+  const py = -37;
+  const R = c.putter ? 9 : 11;
+  const u0 = Math.atan2(by - py, bx - px);
+  const h0x = px + Math.cos(u0) * R;
+  const h0y = py + Math.sin(u0) * R;
+  const vx = bx - h0x;
+  const vy = by - h0y;
+  const len = Math.hypot(vx, vy) * (c.putter ? 0.96 : 1);
+  const a0 = Math.atan2(vy, vx);
+  // which way round takes the club away from the target
+  const s = vy * Math.cos(aim) - vx * Math.sin(aim) > 0 ? 1 : -1;
+  // a putt is a pendulum of the arms (no wrists); a full swing turns the arms most of the way and hinges the wrists for the rest
+  const arm = th * (c.putter ? 1 : 0.72);
+  const hinge = c.putter ? 0 : th > 0 ? Math.min(th, 1.6) * 0.55 : Math.max(th, -1.6) * 0.42;
+  const ha = u0 + s * arm;
+  return { c, hx: px + Math.cos(ha) * R, hy: py + Math.sin(ha) * R, a: a0 + s * (arm + hinge), len };
 }
 
 /** A bit of ground cover: a grass tuft, a clump of long grass, or a flower. */
