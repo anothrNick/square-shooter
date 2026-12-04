@@ -1,4 +1,5 @@
 import { RUN_LENGTH } from './director';
+import { BONUS_MEDALS } from './progression';
 import type { GunId } from './guns';
 import { LEADS } from './operators';
 import type { Human, World } from './types';
@@ -106,7 +107,8 @@ export function applyMeta(p: Human, m: MetaState) {
 }
 
 /** What a run earned, line by line. */
-export function medalsFor(w: World): { total: number; lines: [string, number][] } {
+/** `spoils`: Spoils of War cards you took (each worth BONUS_MEDALS) */
+export function medalsFor(w: World, spoils = 0): { total: number; lines: [string, number][] } {
   const lines: [string, number][] = [];
   const minutes = Math.floor(Math.min(w.runTime, RUN_LENGTH) / 60);
   if (minutes) lines.push([`${minutes} min survived`, minutes]);
@@ -120,12 +122,13 @@ export function medalsFor(w: World): { total: number; lines: [string, number][] 
     lines.push(['Reached the final assault', 5]);
     if (held) lines.push([`Held ${held} min`, held * 2]);
   }
+  if (spoils) lines.push([`Spoils of War ×${spoils}`, spoils * BONUS_MEDALS]);
   return { total: lines.reduce((s, [, n]) => s + n, 0), lines };
 }
 
 /** Banks a finished run: medals, best time, run count. Returns what was earned and whether it's a new best. */
-export function recordRun(m: MetaState, w: World): { earned: number; lines: [string, number][]; best: boolean } {
-  const { total, lines } = medalsFor(w);
+export function recordRun(m: MetaState, w: World, spoils = 0): { earned: number; lines: [string, number][]; best: boolean } {
+  const { total, lines } = medalsFor(w, spoils);
   m.medals += total;
   m.runs++;
   const best = w.runTime > (m.best[w.area] ?? 0);

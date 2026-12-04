@@ -4,7 +4,7 @@ import { ENEMIES, partyCount, spawnEnemy, targetAlive } from '../src/shared/dire
 import { spawnBoss } from '../src/shared/bosses';
 import { emptyLevel } from '../src/shared/level';
 import { FLOW_UNREACHED } from '../src/shared/nav';
-import { applyChoice, chooseUpgrade, MAX_SQUAD, PICK_SECONDS, rollChoices, skipLevelUp, squadCap } from '../src/shared/progression';
+import { applyChoice, chooseUpgrade, coopXpShare, MAX_SQUAD, PICK_SECONDS, rollChoices, skipLevelUp, squadCap } from '../src/shared/progression';
 import { emptyInput, type Human } from '../src/shared/types';
 import { COOP_SQUAD, createWorld, damage, foot, placeAtFoot, REVIVE_HP, REVIVE_TIME, spawnHuman, spawnPickup, step } from '../src/shared/world';
 
@@ -40,6 +40,18 @@ describe('co-op', () => {
     // solo keeps the full squad
     const solo = createWorld(1, emptyLevel());
     expect(squadCap(spawnHuman(solo, { team: 'player', name: 'S', x: 0, y: 0, guns: ['pistol'] }))).toBe(MAX_SQUAD);
+  });
+
+  it('a bigger party gets less of each gem (it kills much faster), the same for everyone', () => {
+    expect(coopXpShare(1)).toBe(1);
+    expect(coopXpShare(2)).toBeCloseTo(0.35, 2);
+    expect(coopXpShare(3)).toBeLessThan(coopXpShare(2));
+    expect(coopXpShare(4)).toBeLessThan(coopXpShare(3));
+    const { w, ps } = coop(2);
+    spawnPickup(w, 'xp', foot(ps[0]).x, foot(ps[0]).y - 6, 4);
+    step(w);
+    expect(ps[0].prog!.xp).toBeCloseTo(4 * coopXpShare(2), 5);
+    expect(ps[1].prog!.xp).toBeCloseTo(ps[0].prog!.xp, 5);
   });
 
   it('a downed player is out of the fight until a teammate stands by them', () => {
@@ -79,21 +91,54 @@ describe('co-op', () => {
     expect(w.phase).toBe('gameover');
   });
 
-  it('XP is shared, so the party levels together, and the world waits for everyone to pick', () => {
+  it('XP is shared, so the party levels together; picking cards never pauses the run', () => {
     const { w, ps } = coop(2);
     const [a, b] = ps;
-    spawnPickup(w, 'xp', foot(a).x, foot(a).y - 6, 6);
+    spawnPickup(w, 'xp', foot(a).x, foot(a).y - 6, 16);
     step(w);
     expect(a.prog!.level).toBe(2);
     expect(b.prog!.level).toBe(2);
     step(w);
-    expect(w.phase).toBe('levelup');
+    expect(w.phase).toBe('playing');
     expect(a.prog!.choices).not.toBeNull();
     expect(b.prog!.choices).not.toBeNull();
+    const t0 = w.runTime;
     chooseUpgrade(w, a, 0);
-    expect(w.phase).toBe('levelup'); // b hasn't picked
+    step(w);
+    expect(w.runTime).toBeGreaterThan(t0); // the clock runs while b is still picking
+    expect(a.invulnerable).toBe(false);
+    expect(b.invulnerable).toBe(true);
     chooseUpgrade(w, b, 0);
-    expect(w.phase).toBe('playing');
+    step(w);
+    expect(b.invulnerable).toBe(false);
+  });
+
+  it("whoever's picking can't be hurt and stands still; enemies go for someone else", () => {
+    const { w, ps } = coop(2);
+    const [a, b] = ps;
+    a.prog!.pending = 1;
+    step(w);
+    expect(a.prog!.choices).not.toBeNull();
+    const hp = a.hp;
+    damage(w, a, 50, 0, 0, 0);
+    expect(a.hp).toBe(hp);
+    const x0 = a.x;
+    for (let i = 0; i < 30; i++) {
+      a.input = { ...emptyInput(), moveX: 1 };
+      step(w);
+    }
+    expect(a.x).toBe(x0);
+    // an enemy right next to the picker targets the other player
+    const e = spawnEnemy(w, ENEMIES[0], { x: foot(a).x + 40, y: foot(a).y }, 1);
+    run(w, 0.5);
+    expect(e.brain!.targetId).toBe(b.id);
+    // solo still pauses
+    const solo = createWorld(3, emptyLevel());
+    const s1 = spawnHuman(solo, { team: 'player', name: 'S', x: 0, y: 0, guns: ['pistol'] });
+    s1.prog!.pending = 1;
+    step(solo);
+    expect(solo.phase).toBe('levelup');
+    expect(s1.invulnerable).toBe(false);
   });
 
   it('XP stays identical across the party, whatever Growth, Training or Skip each player has', () => {
@@ -130,13 +175,14 @@ describe('co-op', () => {
 
   it("a teammate who doesn't pick gets a card picked for them", () => {
     const { w, ps } = coop(2);
-    spawnPickup(w, 'xp', foot(ps[0]).x, foot(ps[0]).y - 6, 6);
+    spawnPickup(w, 'xp', foot(ps[0]).x, foot(ps[0]).y - 6, 16);
     run(w, 0.1);
     chooseUpgrade(w, ps[0], 0);
-    expect(w.phase).toBe('levelup');
+    expect(ps[1].prog!.choices).not.toBeNull();
     run(w, PICK_SECONDS + 0.5);
-    expect(w.phase).toBe('playing');
+    expect(ps[1].prog!.choices).toBeNull();
     expect(ps[1].prog!.pending).toBe(0);
+    expect(ps[1].invulnerable).toBe(false);
   });
 
   it('enemies head for whoever is nearest: the flow field leads to every player', () => {

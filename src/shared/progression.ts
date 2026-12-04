@@ -111,6 +111,14 @@ export function newProgression(): Progression {
   return { level: 1, xp: 0, xpNext: xpForLevel(1), passives: {}, pending: 0, chests: 0, chest: false, choices: null, rerolls: START_REROLLS, banishes: START_BANISHES, banished: [], medic: null };
 }
 
+/**
+ * Co-op: how much of each gem's XP the party gets. XP is shared (everyone gets every gem), and a
+ * party kills far faster than one player (2 players ≈ 2.3×, 3 ≈ 4×, 4 ≈ 5× the kills), on top
+ * of having smaller squads to fill. Unscaled, a party maxed its builds around minute 9; this
+ * keeps level-ups coming until about the end of the run.
+ */
+export const coopXpShare = (players: number) => (players < 2 ? 1 : 0.8 / Math.pow(players, 1.2));
+
 /** How much more XP this player gets: Growth, plus Training from meta progression. */
 export const xpMultiplier = (h: Human) => 1 + 0.1 * passiveLevel(h, 'growth') + (h.prog?.xpBonus ?? 0);
 
@@ -140,7 +148,7 @@ export interface GunStats extends GunDef {
 }
 
 /** Effective stats of a held gun: base + its levels + evolution + the owner's passives. */
-export function gunStats(g: GunState, passives: Progression['passives'] = {}, lowHp = false): GunStats {
+export function gunStats(g: GunState, passives: Progression['passives'] = {}, lowHp = false, bonusDamage = 0): GunStats {
   const d = GUNS[g.id];
   const m: Required<GunMod> = { dmg: 0, rate: 0, pellets: 0, pierce: 0, clip: 0, range: 0, blast: 0, speed: 0, reload: 0, size: 0 };
   const add = (mod: GunMod) => {
@@ -157,7 +165,7 @@ export function gunStats(g: GunState, passives: Progression['passives'] = {}, lo
     ...d,
     name: evo ? evo.name : d.name,
     bulletColor: evo ? evo.bulletColor : d.bulletColor,
-    damage: d.damage * (1 + m.dmg) * (1 + 0.1 * lv('might')) * explosive,
+    damage: d.damage * (1 + m.dmg) * (1 + 0.1 * lv('might')) * explosive * (1 + BONUS_DAMAGE * bonusDamage),
     fireInterval: d.fireInterval / ((1 + m.rate) * (1 + 0.08 * lv('haste')) * adrenaline),
     clip: Math.round(d.clip * (1 + m.clip)),
     reloadTime: d.reloadTime * (1 - m.reload) * (1 - 0.08 * lv('quickhands')),
@@ -177,7 +185,7 @@ export function newGunState(id: GunId): GunState {
 
 // --- level-up choices ---------------------------------------------------------------------------
 
-export type ChoiceKind = 'newGun' | 'gunLevel' | 'evolve' | 'newPassive' | 'passiveLevel' | 'newMedic' | 'medicLevel' | 'heal' | 'armor';
+export type ChoiceKind = 'newGun' | 'gunLevel' | 'evolve' | 'newPassive' | 'passiveLevel' | 'newMedic' | 'medicLevel' | 'heal' | 'armor' | 'bonusMedals' | 'bonusDamage' | 'bonusHealth';
 
 export interface Choice {
   kind: ChoiceKind;
@@ -291,12 +299,34 @@ function armorCard(h: Human): Choice {
 /** Fallback cards once everything is maxed out. */
 const fillers = (h: Human): Choice[] => [healCard(h), armorCard(h)];
 
+/** medals per Spoils card, damage per Overdrive card, max health per Conditioning card */
+export const BONUS_MEDALS = 2;
+export const BONUS_DAMAGE = 0.04;
+export const BONUS_HEALTH = 10;
+const bonusOf = (h: Human) => h.prog?.bonus ?? { medals: 0, damage: 0, health: 0 };
+
+/** Everything's maxed: cards that still mean something, and stack as often as you take them. */
+function bonusCards(h: Human): Choice[] {
+  const b = bonusOf(h);
+  return [
+    { kind: 'bonusMedals', name: 'Spoils of War', desc: `+${BONUS_MEDALS} medals, banked when the run ends${b.medals ? ` (${b.medals * BONUS_MEDALS} so far)` : ''}`, level: b.medals + 1, maxLevel: 0 },
+    { kind: 'bonusDamage', name: 'Overdrive', desc: `+${Math.round(BONUS_DAMAGE * 100)}% damage for your whole squad${b.damage ? ` (now +${Math.round(b.damage * BONUS_DAMAGE * 100)}%)` : ''}`, level: b.damage + 1, maxLevel: 0 },
+    { kind: 'bonusHealth', name: 'Conditioning', desc: `+${BONUS_HEALTH} max health, and heal ${BONUS_HEALTH}${b.health ? ` (now +${b.health * BONUS_HEALTH})` : ''}`, level: b.health + 1, maxLevel: 0 },
+  ];
+}
+
 /** 3 weighted-random distinct cards (sometimes 4 with Luck). */
 export function rollChoices(h: Human, rand: () => number, exclude: Choice[] = []): Choice[] {
   const skip = new Set(exclude.map(choiceKey));
   const pool = choicePool(h).filter((x) => !skip.has(choiceKey(x.c)));
   const count = 3 + (rand() < 0.1 * passiveLevel(h, 'luck') ? 1 : 0);
   const out: Choice[] = [];
+  // fully upgraded: the stacking bonuses (plus a heal if you're hurt)
+  if (!choicePool(h).length) {
+    out.push(...bonusCards(h));
+    if (h.hp < h.maxHp * 0.6) out.push(healCard(h));
+    return out;
+  }
   while (out.length < count && pool.length) {
     let roll = rand() * pool.reduce((s, p) => s + p.weight, 0);
     let i = 0;
@@ -354,12 +384,30 @@ export function applyChoice(h: Human, c: Choice) {
     case 'armor':
       h.armor = Math.min(h.maxArmor, h.armor + h.maxArmor * ARMOR_SHARE);
       break;
+    case 'bonusMedals':
+    case 'bonusDamage':
+    case 'bonusHealth': {
+      const b = (p.bonus ??= { medals: 0, damage: 0, health: 0 });
+      if (c.kind === 'bonusMedals') b.medals++;
+      else if (c.kind === 'bonusDamage') b.damage++;
+      else {
+        b.health++;
+        h.maxHp += BONUS_HEALTH;
+        h.hp = Math.min(h.maxHp, h.hp + BONUS_HEALTH);
+      }
+      break;
+    }
   }
   // a magazine resize shouldn't leave you with more rounds than fit, or none at all
   for (const g of h.guns) g.ammo = Math.min(Math.max(g.ammo, 1), gunStats(g, p.passives).clip);
 }
 
-// --- level-up flow (pauses the run while the player picks) -------------------------------------
+// --- level-up flow -------------------------------------------------------------------------------
+// Solo, the run pauses while you pick. In co-op it never pauses: whoever's picking stands still and
+// can't be hurt (see markPickers in world.ts) while everyone else plays on.
+
+/** more than one player in the run */
+const coop = (w: World) => w.humans.filter((h) => h.team === 'player' && h.prog).length > 1;
 
 /** The evolution cards you could take right now (a chest shows all of them). */
 export const evolveChoices = (h: Human): Choice[] => rawChoicePool(h).filter((x) => x.c.kind === 'evolve').map((x) => x.c);
@@ -390,7 +438,7 @@ function showNext(w: World, h: Human): boolean {
 
 export function openLevelUp(w: World, h: Human) {
   if (!showNext(w, h)) return;
-  w.phase = 'levelup';
+  if (!coop(w)) w.phase = 'levelup';
   w.events.push({ type: 'levelup', id: h.id, level: h.prog!.level });
 }
 
@@ -398,13 +446,12 @@ function closeOrNext(w: World, h: Human) {
   const p = h.prog!;
   if (p.chest) p.chests--;
   else p.pending--;
-  // co-op: the world stays paused until everyone has picked
-  if (!showNext(w, h) && !w.humans.some((o) => o.prog?.choices)) w.phase = 'playing';
+  if (!showNext(w, h) && w.phase === 'levelup' && !w.humans.some((o) => o.prog?.choices)) w.phase = 'playing';
 }
 
 export function chooseUpgrade(w: World, h: Human, index: number): boolean {
   const c = h.prog?.choices?.[index];
-  if (w.phase !== 'levelup' || !c) return false;
+  if (w.phase === 'gameover' || !c) return false;
   applyChoice(h, c);
   if (c.kind === 'evolve') w.queued.push(c.medic ? { type: 'evolve', id: h.id, name: MEDIC_EVOLUTION.name } : { type: 'evolve', id: h.id, gun: c.gun!, name: EVOLUTIONS[c.gun!].name });
   closeOrNext(w, h);
@@ -413,7 +460,7 @@ export function chooseUpgrade(w: World, h: Human, index: number): boolean {
 
 export function rerollChoices(w: World, h: Human): boolean {
   const p = h.prog;
-  if (w.phase !== 'levelup' || !p || p.chest || p.rerolls <= 0) return false;
+  if (w.phase === 'gameover' || !p?.choices || p.chest || p.rerolls <= 0) return false;
   p.rerolls--;
   p.choices = rollChoices(h, () => nextRandom(w.rng));
   return true;
@@ -452,7 +499,7 @@ export function skipRefund(h: Human): number {
 
 /** Skip: no card, but part of the level's XP comes back (it can carry you straight into another level-up). */
 export function skipLevelUp(w: World, h: Human): boolean {
-  if (w.phase !== 'levelup' || !h.prog?.choices || h.prog.chest) return false;
+  if (w.phase === 'gameover' || !h.prog?.choices || h.prog.chest) return false;
   // co-op: the refund goes to the whole party (everyone's XP stays the same)
   const refund = skipRefund(h);
   for (const m of w.humans) {
@@ -477,7 +524,7 @@ export function skipLevelUp(w: World, h: Human): boolean {
 export function banishChoice(w: World, h: Human, index: number): boolean {
   const p = h.prog;
   const c = p?.choices?.[index];
-  if (w.phase !== 'levelup' || !p || p.chest || !c || p.banishes <= 0 || !canBanish(c)) return false;
+  if (w.phase === 'gameover' || !p || p.chest || !c || p.banishes <= 0 || !canBanish(c)) return false;
   p.banishes--;
   p.banished.push(choiceKey(c));
   const others = p.choices!.filter((_, i) => i !== index);

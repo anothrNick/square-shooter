@@ -141,6 +141,8 @@ export interface Progression {
   squadCap?: number;
   /** co-op: seconds left to pick a card before one is picked for you */
   pickTimer?: number;
+  /** cards taken once everything's maxed: medals banked at the end, stacking damage and health */
+  bonus?: { medals: number; damage: number; health: number };
 }
 
 export interface Human {

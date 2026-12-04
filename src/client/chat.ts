@@ -134,9 +134,14 @@ export class Chat {
     this.lines = [];
   }
 
+  private lastUpdate = performance.now();
   /** every frame: old lines fade out of the feed while the box is closed */
   update() {
     const now = performance.now();
+    // a line's time only counts while the chat is on screen (no missing what came in during a menu)
+    if (this.root.hidden) for (const l of this.lines) l.at += now - this.lastUpdate;
+    this.lastUpdate = now;
     for (const l of this.lines) l.el.classList.toggle('old', now - l.at > LINE_LIFE * 1000);
+    if (!this.isOpen && !this.lobby) this.feed.scrollTop = this.feed.scrollHeight;
   }
 }

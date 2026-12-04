@@ -10,7 +10,7 @@ import { GUNS, type GunId } from './guns';
 import { generateLevel, OBSTACLE_PROPS, type Level, type Obstacle, type ObstacleKind } from './level';
 import { clamp, nextRandom, normalize, rectsOverlap, segmentRectHit, SpatialGrid, type Rect, type Vec } from './math';
 import { buildFlowField, buildNav, cellCenter, reachableFrom, updateNavRegion } from './nav';
-import { addXp, xpMultiplier, ADRENALINE_AT, chooseUpgrade, PICK_SECONDS, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
+import { addXp, coopXpShare, xpMultiplier, ADRENALINE_AT, chooseUpgrade, PICK_SECONDS, gunStats, medicStats, swiftRecovery, swiftSpeed, newGunState, newProgression, openChest, openLevelUp, passiveLevel } from './progression';
 import type { Bullet, DeathCause, PlayerStats, GunState, Operator, Human, InputState, Pickup, PickupKind, Team, World } from './types';
 import { emptyInput } from './types';
 
@@ -123,7 +123,7 @@ export function muzzle(h: Human): Vec {
 }
 
 /** Effective stats of a gun held by `h` (player passives applied). */
-export const statsFor = (h: Human, g: GunState) => gunStats(g, h.prog?.passives, !!h.prog && h.hp < h.maxHp * ADRENALINE_AT);
+export const statsFor = (h: Human, g: GunState) => gunStats(g, h.prog?.passives, !!h.prog && h.hp < h.maxHp * ADRENALINE_AT, h.prog?.bonus?.damage ?? 0);
 
 /** Fortify: standing still this long digs you in. */
 export const FORTIFY_AFTER = 0.6;
@@ -336,7 +336,8 @@ export function nearestPlayer(w: World, at: Vec): Human | null {
   let bd = Infinity;
   for (const p of players(w)) {
     const f = foot(p);
-    const d = Math.hypot(f.x - at.x, f.y - at.y);
+    // (someone picking cards can't be hurt: go for anyone else first)
+    const d = Math.hypot(f.x - at.x, f.y - at.y) + (p.invulnerable ? 1e6 : 0);
     if (d < bd) [best, bd] = [p, d];
   }
   return best;
@@ -344,14 +345,27 @@ export function nearestPlayer(w: World, at: Vec): Human | null {
 
 // --- simulation ---------------------------------------------------------------------------------
 
+/** how far (px) the aim has to cross the body's line before you turn: no flip-flopping (and jittery legs) when aiming straight up or down */
+const TURN_MARGIN = 8;
+/** Which way someone faces to look at (ax, ay), keeping their current side near the dividing lines. */
+export function faceToward(h: Human, ax: number, ay: number): Human['facing'] {
+  const p = pivot(h);
+  const dx = ax - p.x;
+  const dy = ay - (p.y - 40);
+  const lr = dx < -TURN_MARGIN ? 'l' : dx > TURN_MARGIN ? 'r' : h.facing[0];
+  const fb = dy < -TURN_MARGIN ? 'b' : dy > TURN_MARGIN ? 'f' : h.facing[1];
+  return `${lr}${fb}` as Human['facing'];
+}
+
 /** Advance the world by exactly one fixed tick. Inputs must already be written to `human.input`. */
 export function step(w: World): void {
   w.events = w.queued;
   w.queued = [];
   w.tick++;
   w.time += DT;
-  if (w.phase === 'levelup') pickClock(w);
+  if (w.phase === 'levelup' || w.phase === 'playing') pickClock(w);
   if (w.phase !== 'playing') return;
+  markPickers(w);
   w.runTime += DT;
 
   const living = players(w);
@@ -401,6 +415,20 @@ export function step(w: World): void {
   }
   // level-ups (and chests) for everyone at once: downed players pick too
   for (const p of party(w)) if (p.prog && (p.prog.pending > 0 || p.prog.chests > 0) && !p.prog.choices) openLevelUp(w, p);
+  markPickers(w);
+}
+
+/**
+ * Co-op: picking cards doesn't pause the run. A player with cards up stands still (their squad
+ * still fights), can't be hurt, and enemies look for someone else to shoot.
+ */
+function markPickers(w: World) {
+  const co = partySize(w) > 1;
+  for (const p of party(w)) {
+    const picking = co && !!p.prog?.choices;
+    p.invulnerable = picking;
+    if (picking) p.input = { ...emptyInput(), aimX: p.input.aimX, aimY: p.input.aimY };
+  }
 }
 
 /** Co-op: a downed player comes back once a teammate has stood by them for REVIVE_TIME. */
@@ -539,8 +567,7 @@ function stepHuman(w: World, h: Human, inp: InputState) {
   // facing follows the aim, so the body, gun and bullets always agree
   h.aimX = inp.aimX;
   h.aimY = inp.aimY;
-  const p = pivot(h);
-  h.facing = `${h.aimX < p.x ? 'l' : 'r'}${h.aimY < p.y - 40 ? 'b' : 'f'}`;
+  h.facing = faceToward(h, h.aimX, h.aimY);
 
   // in smoke, or looking through it, enemies can't see to shoot
   const blind = h.team === 'enemy' && inp.fire && smokeBlinds(w, h);
@@ -1083,7 +1110,8 @@ function collect(w: World, p: Human, pk: Pickup) {
       // the best XP bonus in the party (Growth, Training) counts for everyone, so XP stays identical
       {
         const team = party(w);
-        const mult = Math.max(...team.map(xpMultiplier));
+        // (scaled down for bigger parties, which kill much faster)
+        const mult = Math.max(...team.map(xpMultiplier)) * coopXpShare(team.length);
         for (const m of team) addXp(m, pk.value, mult);
       }
       break;

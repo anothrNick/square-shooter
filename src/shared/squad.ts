@@ -4,7 +4,7 @@ import { flowTarget, isWalkable, lineWalkable } from './nav';
 import { OPERATORS, type OperatorRole } from './operators';
 import { gunStats, swiftSpeed } from './progression';
 import type { Human, Operator, World } from './types';
-import { DODGE_SPEED, DODGE_TIME, DT, foot, makeHuman, moveAxis, MOVE_SPEED, pivot, placeAtFoot, players, SPRINT_SPEED } from './world';
+import { DODGE_SPEED, DODGE_TIME, DT, faceToward, foot, makeHuman, moveAxis, MOVE_SPEED, pivot, placeAtFoot, players, SPRINT_SPEED } from './world';
 
 /**
  * Formation slots behind the leader, in the leader's frame: x = forward along the direction of
@@ -197,7 +197,6 @@ export function stepSquad(w: World) {
       op.aimX = owner.aimX + Math.sin(t * 1.3 + op.seed) * 8;
       op.aimY = owner.aimY + Math.cos(t * 1.1 + op.seed) * 8;
     }
-    const p = pivot(op);
-    op.facing = `${op.aimX < p.x ? 'l' : 'r'}${op.aimY < p.y - 40 ? 'b' : 'f'}`;
+    op.facing = faceToward(op, op.aimX, op.aimY);
   }
 }

@@ -14,7 +14,7 @@ import { loadWorld, saveWorld } from '../shared/save';
 import { pack, unpack } from './pack';
 import { Broadcaster, SNAPSHOT_EVERY } from '../net/broadcast';
 import { Mirror } from '../net/mirror';
-import { cleanChat, decodeInput, encodeInput, toInputState, type ChatLine, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
+import { cleanChat, cleanName, decodeInput, encodeInput, toInputState, type ChatLine, type GuestMsg, type HostMsg, type LobbyPlayer, type NetInput } from '../net/protocol';
 import { GuestSession, HostSession, ROOMS_URL, type Guest } from './net';
 import { Chat } from './chat';
 import { MAX_PLAYERS, party, players, REVIVE_RADIUS, REVIVE_TIME } from '../shared/world';
@@ -100,7 +100,7 @@ let banked = false;
 function bankRun() {
   if (!world || banked || world.runTime < 1) return;
   banked = true;
-  lastRun = recordRun(meta, world);
+  lastRun = recordRun(meta, world, me?.prog?.bonus?.medals ?? 0);
   saveMeta();
 }
 
@@ -162,6 +162,11 @@ const overlay = new Overlay({
     audio.unlock();
     audio.click();
     newGame(area);
+  },
+  name: () => playerName,
+  setName: (n) => {
+    playerName = cleanName(n);
+    store.set('name', playerName);
   },
   coop: () => coopInfo(),
   hostCoop: () => hostCoop(),
@@ -297,16 +302,25 @@ function autoTarget(w: World) {
   if (!input.touchMode && aimMode !== 'auto') return null;
   if (--autoTargetCheck <= 0) {
     autoTargetCheck = 6;
+    const prev = autoTargetId;
     autoTargetId = -1;
     autoTargetCrate = -1;
     let enemyD = 650;
+    let prevD = Infinity;
     for (const e of w.humans) {
       if (e.team !== 'enemy' || !e.alive) continue;
       const d = Math.hypot(e.x - me.x, e.y - me.y);
-      if (d < enemyD && hasLineOfSight(w, me, e)) {
+      if (d > 650 || !hasLineOfSight(w, me, e)) continue;
+      if (e.id === prev) prevD = d;
+      if (d < enemyD) {
         enemyD = d;
         autoTargetId = e.id;
       }
+    }
+    // stick with the current target unless another is clearly closer (no swinging between two)
+    if (prevD < Infinity && prevD < enemyD * 1.3) {
+      autoTargetId = prev;
+      enemyD = prevD;
     }
     if (!(autoTargetId >= 0 && enemyD < THREAT_RANGE)) {
       const o0 = shotOrigin(me);
@@ -411,7 +425,8 @@ function buzzOnHit(events: World['events']) {
 function overlayMode(): OverlayMode {
   if (onTitle || !world) return 'title';
   if (world.phase === 'gameover') return 'gameover';
-  if (world.phase === 'levelup') return 'levelup';
+  // (co-op: your cards come up while the run goes on)
+  if (world.phase === 'levelup' || (world.phase === 'playing' && me?.prog?.choices)) return 'levelup';
   if (paused) return 'pause';
   return 'none';
 }
@@ -431,7 +446,8 @@ function frame(now: number, manual = false) {
   // co-op chat: in the lobby it's always open; in a run, Enter opens it
   // (in a run it steps aside while a menu is up: pause, cards, game over)
   const lobby = onTitle || !world;
-  chat.show(!!net && (lobby || !overlay.isOpen), lobby);
+  // (the feed stays up under menus: teammates chat while you pick cards)
+  chat.show(!!net, lobby);
   chat.update();
   if (net && world && !onTitle && !overlay.isOpen && !chat.isOpen && input.consumePress('Enter')) chat.open();
   if (input.consumePress('KeyM')) audio.setMusic(!audio.musicOn);
@@ -448,7 +464,8 @@ function frame(now: number, manual = false) {
     // online, pausing only opens your menu: the game goes on
     else simulate(world, elapsed, false);
     const live = (!paused || !!net) && world.phase === 'playing';
-    if (!live) input.takeDodge(); // a Space press in a menu shouldn't roll you on resume
+    // a Space press in a menu shouldn't roll you on resume (co-op cards are a menu too)
+    if (!live || me?.prog?.choices) input.takeDodge();
     if (live) {
       for (const h of world.humans) if (h.kind === 'tank' && h.alive && h.hp < h.maxHp * 0.5 && Math.random() < elapsed * 8) effects.smoke(h.x + 8, h.y + 20);
       // a charging Juggernaut kicks up a trail of dust
@@ -469,7 +486,7 @@ function frame(now: number, manual = false) {
   // music: the stage's theme (the assault theme once the final assault starts), quieter under menus, silent on the title / after death
   if (world && !onTitle && world.phase !== 'gameover') {
     const theme = world.director.assault ? 'assault' : world.level.biome;
-    audio.music(theme, world.runTime / 60, paused ? 0.35 : world.phase === 'levelup' ? 0.55 : 1);
+    audio.music(theme, world.runTime / 60, paused ? 0.35 : world.phase === 'levelup' || me?.prog?.choices ? 0.55 : 1);
   } else audio.music(null, 0, 1);
   if (net?.role === 'guest' && onTitle && net.mirror?.ready) {
     // the host started: in we go as soon as our player shows up
@@ -730,7 +747,9 @@ let net: NetState | null = null;
 /** why the last co-op session ended (shown on the title screen) */
 let netNotice = '';
 
-const myName = () => OPERATORS[lead].callsign;
+/** the name you set on the title screen (blank: your operator's callsign) */
+let playerName = cleanName(store.get('name') ?? '');
+const myName = () => playerName || OPERATORS[lead].callsign;
 
 /** Host: the run's over for everyone, but the room stays open (back to the lobby). */
 function endRun() {
@@ -948,6 +967,9 @@ function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMs
     return;
   }
   if (m.t === 'hello') {
+    // (whatever a guest sends, their name is one short line; blank: their operator's callsign)
+    m.name = cleanName(m.name) || OPERATORS[m.lead]?.callsign || 'Player';
+    if (g.hello) g.hello.name = m.name;
     const running = !!world && !onTitle && !!n.bc && world.phase !== 'gameover';
     // back after a dropped connection (their rejoin key), or after a hand-off (their room peer): their own player
     const kid = m.key ? n.keys.get(m.key) : undefined;
@@ -1141,7 +1163,7 @@ function guestFrame(now: number, elapsed: number) {
   if (net?.role !== 'guest' || !net.mirror || !world) return;
   net.mirror.frame(now, elapsed);
   let inp = emptyInput();
-  if (me.alive && !paused && world.phase === 'playing') inp = input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
+  if (me.alive && !paused && world.phase === 'playing' && !me.prog?.choices) inp = input.sample(camera, zoom, autoFire, pivot(me), autoTarget(world));
   else input.endFrame();
   if (inp.dodge) net.dodges++;
   net.s.sendInput(encodeInput({ seq: ++net.seq, moveX: inp.moveX, moveY: inp.moveY, aimX: inp.aimX || me.aimX, aimY: inp.aimY || me.aimY, fire: inp.fire, reload: inp.reload, sprint: inp.sprint, dodges: net.dodges }));
@@ -1187,7 +1209,8 @@ function drawNameTags(w: World) {
     if (!h.alive && !h.downed) continue;
     const f = foot(h);
     const y = h.downed ? f.y - 34 : h.y - 26;
-    const label = h.downed ? `${h.id === me.id ? 'You' : h.name} · REVIVE` : h.id === me.id ? 'You' : h.name;
+    const who = h.id === me.id ? 'You' : h.name;
+    const label = h.downed ? `${who} · REVIVE` : h.invulnerable ? `${who} · picking` : who;
     text(label, f.x, y, 11, 'center', h.downed ? (Math.sin(w.time * 6) > 0 ? '#ff6b6b' : '#fff') : mateColor(h));
   }
 }

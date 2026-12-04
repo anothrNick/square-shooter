@@ -2,6 +2,7 @@ import { RUN_LENGTH } from '../shared/director';
 import { EVOLUTIONS, GUNS, MAX_GUN_LEVEL, type GunId } from '../shared/guns';
 import { areaInfo, BIOME_BLURBS, BIOME_ORDER } from '../shared/level';
 import { carrierName, LEADS, OPERATORS } from '../shared/operators';
+import { NAME_MAX } from '../net/protocol';
 import { canBanish, MAX_PASSIVES, squadCap, MEDIC_EVOLUTION, MEDIC_MAX_LEVEL, PASSIVE_ORDER, PASSIVES, skipRefund, type Choice, type PassiveId } from '../shared/progression';
 import { LEAD_COST, leadUnlocked, rank, UPGRADE_ORDER, UPGRADES, upgradeCost, type MetaState, type recordRun, type UpgradeId } from '../shared/meta';
 import type { Human, World } from '../shared/types';
@@ -40,6 +41,9 @@ export interface OverlayActions {
   banish(i: number): void;
   resume(): void;
   toTitle(): void;
+  /** the name you go by in co-op (blank: your operator's callsign) */
+  name(): string;
+  setName(name: string): void;
   /** co-op host: end the run for everyone (instead of handing it over and leaving) */
   endRun(): void;
   audio(): { music: boolean; sfx: boolean };
@@ -65,6 +69,9 @@ const TAGS: Record<Choice['kind'], [string, string]> = {
   passiveLevel: ['Passive', 'passive'],
   heal: ['Supplies', 'misc'],
   armor: ['Supplies', 'misc'],
+  bonusMedals: ['Fully upgraded', 'misc'],
+  bonusDamage: ['Fully upgraded', 'misc'],
+  bonusHealth: ['Fully upgraded', 'misc'],
 };
 
 interface Member {
@@ -236,6 +243,11 @@ export class Overlay {
     this.root.addEventListener('scroll', () => this.hideTip(), true);
     window.addEventListener('resize', () => this.hideTip());
     this.root.addEventListener('pointerdown', (e) => (this.lastPointer = e.pointerType));
+    // your name saves as you type (no re-render, so the box keeps focus)
+    this.root.addEventListener('input', (e) => {
+      const el = e.target as HTMLInputElement;
+      if (el.id === 'player-name') this.actions.setName(el.value);
+    });
     this.root.addEventListener('click', (e) => {
       // tapping a slot (touch) toggles its tooltip; tapping anywhere else closes it
       const slot = (e.target as HTMLElement).closest<HTMLElement>('.slot[data-tip]');
@@ -255,11 +267,15 @@ export class Overlay {
     });
     window.addEventListener('keydown', (e) => {
       if (this.mode === 'none') return;
-      // typing a room code: only Enter (join) means anything
+      // typing a room code or your name: only Enter means anything
       if (e.target instanceof HTMLInputElement) {
         if (e.code === 'Enter' && e.target.id === 'join-code') {
           e.preventDefault();
           this.run('join');
+        }
+        if ((e.code === 'Enter' || e.code === 'Escape') && e.target.id === 'player-name') {
+          e.preventDefault();
+          e.target.blur();
         }
         return;
       }
@@ -454,7 +470,7 @@ export class Overlay {
       <h3 class="section">Choose your operator <small class="lead-pick">${esc(leadLine(lead))}</small></h3>
       <div class="leads">${leads}</div>
       <div class="start">${startButton(this.actions.coop())}</div>
-      ${coopHtml(this.actions.coop())}
+      ${coopHtml(this.actions.coop(), this.actions.name(), OPERATORS[lead].callsign)}
       <h3 class="section">Field upgrades <small class="medals"><i class="medal">★</i> ${meta.medals} medals${last?.earned ? ` <span class="gain">+${last.earned} last run</span>` : ''}</small></h3>
       <p class="hint">Earn medals every run. Spend them here on permanent upgrades, or above on new starting operators.</p>
       <div class="upgrades">${upgrades}</div>
@@ -522,13 +538,15 @@ export class Overlay {
         </button>`;
       })
       .join('');
+    // fully upgraded: the same stacking cards every time (nothing to reroll or banish)
+    const maxed = choices.some((c) => c.kind.startsWith('bonus'));
     const waiting = p.pending + p.chests - 1;
     const more = waiting > 0 ? ` <small>(${waiting} more)</small>` : '';
     if (p.chest) {
       // a chest with an evolution ready: read it, then take it (no reroll / banish / skip here)
       this.root.innerHTML = `<div class="panel levelup chest">
         <h1>Chest!${more}${timer}</h1>
-        <p class="tag">${choices.length > 1 ? 'Evolutions ready. Pick one.' : 'Evolution ready.'}</p>
+        <p class="tag">${choices.length > 1 ? 'Evolutions ready. Pick one.' : 'Evolution ready.'}${coop ? " You can't be hurt while you pick." : ''}</p>
         <div class="cards">${cards}</div>
         ${choices.length === 1 ? '<div class="actions"><button class="btn primary" data-act="choose:0">Evolve <kbd>Enter</kbd></button></div>' : ''}
         ${buildHtml(me)}
@@ -539,18 +557,20 @@ export class Overlay {
     }
     this.root.innerHTML = `<div class="panel levelup">
       <h1>Level ${p.level - p.pending + 1}!${more}${timer}</h1>
-      ${this.banishMode ? '<p class="tag banish-hint">Pick a card to banish for the rest of the run. It will be replaced.</p>' : ''}
+      ${this.banishMode ? '<p class="tag banish-hint">Pick a card to banish for the rest of the run. It will be replaced.</p>' : coop ? `<p class="tag">The fight goes on without you: you can't be hurt while you pick.</p>` : ''}
       <div class="cards">${cards}</div>
       <div class="actions three">
-        <button class="btn" data-act="reroll" ${p.rerolls && !this.banishMode ? '' : 'disabled'}>Reroll · ${p.rerolls} <kbd>R</kbd></button>
-        <button class="btn ${this.banishMode ? 'on' : ''}" data-act="banishMode" ${p.banishes || this.banishMode ? '' : 'disabled'}>${this.banishMode ? 'Cancel' : `Banish · ${p.banishes}`} <kbd>B</kbd></button>
+        <button class="btn" data-act="reroll" ${p.rerolls && !this.banishMode && !maxed ? '' : 'disabled'}>Reroll · ${p.rerolls} <kbd>R</kbd></button>
+        <button class="btn ${this.banishMode ? 'on' : ''}" data-act="banishMode" ${(p.banishes && !maxed) || this.banishMode ? '' : 'disabled'}>${this.banishMode ? 'Cancel' : `Banish · ${p.banishes}`} <kbd>B</kbd></button>
         <button class="btn" data-act="skip" ${this.banishMode ? 'disabled' : ''}>Skip · +${skipRefund(me)} XP <kbd>X</kbd></button>
       </div>
       ${buildHtml(me)}
     </div>`;
     this.keys = this.banishMode
       ? { KeyB: () => this.run('banishMode'), Escape: () => this.run('banishMode') }
-      : { KeyR: () => this.run('reroll'), KeyX: () => this.run('skip'), KeyB: () => p.banishes > 0 && this.run('banishMode') };
+      : maxed
+        ? { KeyX: () => this.run('skip') }
+        : { KeyR: () => this.run('reroll'), KeyX: () => this.run('skip'), KeyB: () => p.banishes > 0 && this.run('banishMode') };
     choices.forEach((_, i) => (this.keys[`Digit${i + 1}`] = () => this.run('choose', i)));
   }
 
@@ -688,8 +708,12 @@ function startButton(c: CoopInfo): string {
 }
 
 /** Online co-op on the title screen: host a room, or join one with its code. */
-function coopHtml(c: CoopInfo): string {
+function coopHtml(c: CoopInfo, name: string, callsign: string): string {
   if (!c.available) return '';
+  const nameRow =
+    c.role === 'none'
+      ? `<div class="coop-row coop-name"><label for="player-name">Your name</label><input id="player-name" maxlength="${NAME_MAX}" placeholder="${esc(callsign)}" value="${esc(name)}" autocomplete="off" spellcheck="false" enterkeyhint="done"></div>`
+      : `<p class="hint">Playing as <b>${esc(name || callsign)}</b></p>`;
   const notice = c.notice ? `<p class="coop-notice">${esc(c.notice)}</p>` : '';
   const list = c.players.map((p) => `<span class="coop-player">${esc(p.name)}${p.host ? ' <small>host</small>' : ''}</span>`).join('');
   let body: string;
@@ -708,5 +732,5 @@ function coopHtml(c: CoopInfo): string {
     body = `<div class="coop-row"><span>Room <b class="coop-code">${esc(c.code)}</b> · ${c.connected ? 'connected' : c.reconnecting ? 'reconnecting…' : 'connecting…'}</span><button class="btn" data-act="leave">Leave</button></div>
       <div class="coop-players">${list}</div>`;
   }
-  return `<h3 class="section">Online co-op <small class="lead-pick">up to 4 players</small></h3>${notice}${body}`;
+  return `<h3 class="section">Online co-op <small class="lead-pick">up to 4 players</small></h3>${notice}${nameRow}${body}`;
 }

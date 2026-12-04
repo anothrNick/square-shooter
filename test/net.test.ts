@@ -4,7 +4,7 @@ import { ENEMIES, spawnEnemy } from '../src/shared/director';
 import { spawnBoss } from '../src/shared/bosses';
 import { applyChoice, catchUp } from '../src/shared/progression';
 import { emptyInput } from '../src/shared/types';
-import { createWorld, damageObstacle, foot, placeAtFoot, spawnHuman, step } from '../src/shared/world';
+import { createWorld, damageObstacle, foot, pivot, placeAtFoot, spawnHuman, step } from '../src/shared/world';
 import { Broadcaster } from '../src/net/broadcast';
 import { Mirror } from '../src/net/mirror';
 import { decodeInput, encodeInput, toInputState } from '../src/net/protocol';
@@ -116,6 +116,45 @@ describe('co-op netcode', () => {
     expect(owned).toBeGreaterThan(1 + 4); // most of the 8 missed levels went into upgrades
   });
 
+  it("a guest's copy keeps walk cycles running between snapshots (no stuttering legs)", () => {
+    const { w, host, guest } = game();
+    const b = new Broadcaster(w);
+    const gw = createWorld(55, undefined, 1);
+    const mirror = new Mirror(gw, guest.id);
+    host.input = { ...emptyInput(), moveX: 1 };
+    let now = 0;
+    for (let t = 0; t < 30; t++) {
+      step(w);
+      b.collect(w.events);
+      if (t % 3 === 0) {
+        const { snapshot, msgs } = b.build(w, [guest.id]);
+        mirror.onTick(msgs.get(guest.id)!);
+        mirror.onSnapshot(snapshot, (now += 50));
+      }
+    }
+    const h = gw.humans.find((x) => x.id === host.id)!;
+    expect(h.moving).toBe(true);
+    const a0 = h.animTime;
+    mirror.frame(now + 16, 1 / 60);
+    mirror.frame(now + 33, 1 / 60);
+    expect(h.animTime).toBeCloseTo(a0 + 2 / 60, 5);
+  });
+
+  it('facing has a little give: aiming almost straight up doesn\'t flip you left and right', () => {
+    const { w, host } = game();
+    const p = pivot(host);
+    host.facing = 'rf';
+    host.input = { ...emptyInput(), aimX: p.x - 3, aimY: p.y - 300 };
+    step(w);
+    expect(host.facing).toBe('rb'); // a hair left of straight up: still facing right
+    host.input = { ...emptyInput(), aimX: p.x - 40, aimY: p.y - 300 };
+    step(w);
+    expect(host.facing).toBe('lb');
+    host.input = { ...emptyInput(), aimX: p.x + 3, aimY: p.y - 300 };
+    step(w);
+    expect(host.facing).toBe('lb');
+  });
+
   it('snapshots stay a sensible size in a busy fight', () => {
     const { w, host } = game();
     for (let i = 0; i < 100; i++) spawnEnemy(w, ENEMIES[i % 6], { x: 300 + (i % 20) * 120, y: 300 + Math.floor(i / 20) * 200 }, 10);
@@ -168,5 +207,17 @@ describe('host hand-off', () => {
     expect(r.kills).toBeGreaterThan(k0);
     // (a few hundred KB of JSON at most)
     expect(json.length).toBeLessThan(800_000);
+  });
+});
+
+describe('player names', () => {
+  it('are one short, clean line', async () => {
+    const { cleanName, NAME_MAX } = await import('../src/net/protocol');
+    expect(cleanName('  Nick  ')).toBe('Nick');
+    expect(cleanName('a\nb\tc')).toBe('abc');
+    expect(cleanName('two   spaces')).toBe('two spaces');
+    expect(cleanName('x'.repeat(40)).length).toBe(NAME_MAX);
+    expect(cleanName('evil‮txt')).toBe('eviltxt'); // no right-to-left tricks
+    expect(cleanName(42)).toBe('');
   });
 });

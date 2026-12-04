@@ -192,6 +192,8 @@ export class Mirror {
     };
     for (const h of this.w.humans) place(h);
     for (const h of this.w.squad) place(h);
+    // the walk cycle runs every frame, like on the host (snapshots only come 20 times a second)
+    for (const h of [...this.w.humans, ...this.w.squad]) if (h.moving) h.animTime += dt * (h.sprinting ? 1.45 : 1);
     for (const a of this.w.allies) place(a);
     for (const b of this.w.bullets) {
       b.x += b.vx * dt;
@@ -211,7 +213,8 @@ function setState(h: Human, s: HumanState) {
   h.alive = s.alive;
   h.downed = s.downed;
   h.invulnerable = s.invulnerable;
-  h.animTime = s.animTime;
+  // keep the locally running walk cycle unless it's drifted from the host's (no stutter at each snapshot)
+  if (!s.moving || Math.abs(h.animTime - s.animTime) > 0.25) h.animTime = s.animTime;
   h.speed = s.speed;
   h.dodgeTime = s.dodgeTime;
   h.dodgeX = s.dodgeX;

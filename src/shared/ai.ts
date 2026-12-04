@@ -102,12 +102,12 @@ function think(w: World, h: Human, dt: number) {
   inp.sprint = false;
   inp.dodge = false;
 
-  // nearest living player
+  // nearest living player (someone picking cards can't be hurt: anyone else first)
   let target: Human | null = null;
   let bestD = Infinity;
   for (const o of w.humans) {
     if (!o.alive || o.team === h.team) continue;
-    const d = Math.hypot(o.x - h.x, o.y - h.y);
+    const d = Math.hypot(o.x - h.x, o.y - h.y) + (o.invulnerable ? 1e6 : 0);
     if (d < bestD) {
       bestD = d;
       target = o;

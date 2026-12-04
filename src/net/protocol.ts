@@ -36,6 +36,17 @@ export const cleanChat = (s: unknown) =>
         .trim()
         .slice(0, CHAT_MAX)
     : '';
+export const NAME_MAX = 16;
+/** A player name: one line, no control characters, spaces squeezed, at most NAME_MAX characters. */
+export const cleanName = (s: unknown) =>
+  typeof s === 'string'
+    ? s
+        .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, NAME_MAX)
+        .trim()
+    : '';
 /** quick phrases (number keys while the chat box is open; buttons on touch) */
 export const QUICK_CHAT = ['Revive me!', 'On my way', 'Boss here!', 'Need help!', 'Nice!'];
 
