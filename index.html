@@ -618,6 +618,8 @@
         font: 13px system-ui, sans-serif;
         color: #fff;
       }
+      /* golf: up clear of the club panel */
+      body.golf-mode #chat { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 200px); }
       #chat[hidden] {
         display: none;
       }
@@ -1264,6 +1266,13 @@
       #golf-hud .g-bigmap canvas { position: static; inset: auto; cursor: pointer; display: block; width: min(1000px, calc(100vw - 64px), calc((100vh - 120px) * 1.25)); height: auto; border-radius: 10px; }
       #golf-hud .g-bigmap h2 small { font-size: 12px; font-weight: 600; opacity: 0.6; margin-left: 8px; }
       #golf-hud .g-map canvas { cursor: pointer; }
+      #golf-hud .g-room { border: 1px solid #d9d2bd; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 4px; }
+      #golf-hud .g-room h3 { margin: 0; font-size: 15px; }
+      #golf-hud .g-room h3 small { font-weight: 600; opacity: 0.6; margin-left: 6px; }
+      #golf-hud .g-code { letter-spacing: 3px; background: #2f6b2a; color: #fff; padding: 1px 8px; border-radius: 6px; }
+      #golf-hud .g-people { margin: 0; font-weight: 700; text-shadow: 0 0 1px #0006; }
+      #golf-hud .g-join { display: flex; gap: 8px; }
+      #golf-hud .g-join input { flex: 1; min-width: 0; padding: 9px 10px; border-radius: 10px; border: 2px solid #c9c2ad; font: inherit; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; text-align: center; }
       #golf-hud .g-help { font-size: 12.5px; line-height: 1.6; opacity: 0.75; margin: 6px 0 0; max-width: 420px; }
       #golf-hud .g-sub { margin: 4px 0; font-weight: 700; text-align: center; }
       #golf-hud table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }

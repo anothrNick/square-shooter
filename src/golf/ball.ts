@@ -15,8 +15,12 @@ const KD = 0.0046;
 const KL = 0.0024;
 const KS = 0.0012;
 const GREEN_MU = SURF[GREEN].roll;
-/** a ball rolling slower than this drops in the cup; faster, it can lip out */
-export const CUP_SPEED = 1.45;
+/** a ball rolling slower than this drops in the cup; faster, it can lip out (a little kinder than real life) */
+export const CUP_SPEED = 1.8;
+/** how close (m) the ball's centre must pass to catch the cup: the cup plus a bit of forgiveness */
+export const CUP_CATCH = 0.072;
+/** a slow ball within this distance (m) is drawn toward the hole, like a green sloping into it */
+const CUP_PULL = 0.3;
 
 export const M2YD = 1.09361;
 export const YD2M = 0.9144;
@@ -342,7 +346,7 @@ export function stepBall(c: Course, s: Ball, dt: number, o: StepOpts) {
     const dyp = s.y - o.pin.y;
     const dp = Math.hypot(dxp, dyp);
     if (s.lipCD > 0) s.lipCD -= dt;
-    if (dp < CUP_R) {
+    if (dp < CUP_CATCH) {
       if (sp < CUP_SPEED) {
         s.mode = 'holed';
         return;
@@ -359,10 +363,11 @@ export function stepBall(c: Course, s: Ball, dt: number, o: StepOpts) {
         s.lipCD = 0.3;
         s.lipped = true;
       }
-    } else if (dp < 0.11 && sp < 0.7) {
-      // a dying putt that's right at the edge gets drawn in
-      s.vx -= (dxp / dp) * 1.2 * dt;
-      s.vy -= (dyp / dp) * 1.2 * dt;
+    } else if (dp < CUP_PULL && sp < 1.2) {
+      // a dying putt near the hole gets drawn in (stronger the closer it is)
+      const pull = 2.6 * (1 - dp / CUP_PULL);
+      s.vx -= (dxp / dp) * pull * dt;
+      s.vy -= (dyp / dp) * pull * dt;
     }
     s.x += s.vx * dt;
     s.y += s.vy * dt;

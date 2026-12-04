@@ -13,11 +13,13 @@ import type { Meta } from './snapshot';
 /** guest → host, reliable */
 export type GuestMsg =
   /** `key`: private to this guest for the session, so a reconnect gets the same player back */
-  | { t: 'hello'; name: string; lead: GunId; upgrades: Partial<Record<UpgradeId, number>>; key?: string }
+  | { t: 'hello'; name: string; lead: GunId; upgrades: Partial<Record<UpgradeId, number>>; key?: string; game?: 'shooter' | 'golf' }
   | { t: 'act'; a: 'choose' | 'reroll' | 'skip' | 'banish'; i?: number }
   | { t: 'chat'; text: string }
   /** the successor has the game and is ready to take over */
-  | { t: 'taken' };
+  | { t: 'taken' }
+  /** golf (its own messages: see src/golf/client/net.ts) */
+  | { t: 'golf'; m: unknown };
 
 /** A chat line as everyone sees it (the host relays every message, so all see the same order). */
 export interface ChatLine {
@@ -84,6 +86,7 @@ export interface ObstacleDiff {
 
 /** host → guest, reliable */
 export type HostMsg =
+  | { t: 'golf'; m: unknown }
   | { t: 'lobby'; players: LobbyPlayer[] }
   | { t: 'start'; seed: number; area: number; you: number }
   | {

@@ -446,7 +446,8 @@ function frame(now: number, manual = false) {
   if (app !== 'shooter') {
     // another game (or the picker) has the screen
     overlay.sync('none', null, null);
-    chat.show(false, false);
+    // (golf runs the chat box itself)
+    if (app !== 'golf') chat.show(false, false);
     audio.music(null, 0, 1);
     if (app === 'golf' && golf) golf.frame(now, viewW, viewH);
     else {
@@ -776,13 +777,17 @@ function endRun() {
 }
 
 const chat = new Chat();
-chat.onOpen = () => input.release(); // typing shouldn't leave you running in circles
-chat.onSend = (text) => {
-  const t = cleanChat(text);
-  if (!t || !net) return;
-  if (net.role === 'host') relayChat({ from: myName(), text: t, color: me?.playerNo ?? 0 });
-  else net.s.send({ t: 'chat', text: t });
-};
+/** (the chat box is shared by the games: each wires it up while it's on screen) */
+function shooterChat() {
+  chat.onOpen = () => input.release(); // typing shouldn't leave you running in circles
+  chat.onSend = (text) => {
+    const t = cleanChat(text);
+    if (!t || !net) return;
+    if (net.role === 'host') relayChat({ from: myName(), text: t, color: me?.playerNo ?? 0 });
+    else net.s.send({ t: 'chat', text: t });
+  };
+}
+shooterChat();
 /** host: show a line and pass it to every guest */
 function relayChat(line: ChatLine) {
   chat.add(line);
@@ -983,6 +988,8 @@ function hostHandle(n: Extract<NetState, { role: 'host' }>, g: Guest, m: GuestMs
     return;
   }
   if (m.t === 'hello') {
+    // a golfer typed this room's code: wrong game
+    if (m.game === 'golf') return n.s.send(g, { t: 'end', reason: 'That room is playing Square Shooter, not golf' });
     // (whatever a guest sends, their name is one short line; blank: their operator's callsign)
     m.name = cleanName(m.name) || OPERATORS[m.lead]?.callsign || 'Player';
     if (g.hello) g.hello.name = m.name;
@@ -1869,9 +1876,15 @@ function go(next: App) {
   }
   app = next;
   if (app === 'golf') {
-    golf = new GolfClient(canvas, ctx, { exit: () => go('landing'), lead: () => lead });
+    chat.clear();
+    golf = new GolfClient(canvas, ctx, { exit: () => go('landing'), lead: () => lead, name: () => myName(), chat });
     golf.start();
   }
+  if (app === 'shooter') {
+    chat.clear();
+    shooterChat();
+  }
+  document.body.classList.toggle('golf-mode', app === 'golf');
   canvas.style.cursor = app === 'golf' ? 'crosshair' : '';
   landing.show(app === 'landing');
   const hash = app === 'landing' ? '' : `#${app}`;

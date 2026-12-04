@@ -188,6 +188,18 @@ describe('golf: ball', () => {
     expect(fast.mode).not.toBe('holed');
   });
 
+  it('the cup is a little forgiving: a putt just off line, or dying at the edge, still drops', () => {
+    const pin = course.holes[0].pinPos;
+    const roll = (offset: number, speed: number) => {
+      const b = newBall(pin.x - 2, pin.y + offset, heightAt(course, pin.x - 2, pin.y + offset));
+      b.vx = speed;
+      b.mode = 'roll';
+      for (let i = 0; i < 240 * 20 && moving(b); i++) stepBall(course, b, BALL_DT, { pin, wind: { x: 0, y: 0 }, rng: () => 0.5 });
+      return b.mode;
+    };
+    expect(roll(0.03, 2.0)).toBe('holed'); // the break carries it 0.068 m from the centre: outside the real cup's edge (0.054 m)
+  });
+
   it('wind pushes the ball and sidespin curves it', () => {
     const h = course.holes[0];
     const shoot = (wind: { x: number; y: number }, ss: number) => {
@@ -270,6 +282,25 @@ describe('golf: a round', () => {
     expect(g.scores.reduce<number>((a, s) => a + (s ?? 0), 0)).toBeLessThan(36 + 30);
   });
 
+  it('skipping a shot lands it exactly where watching it would', () => {
+    const play = (skip: boolean) => {
+      const g = new GolfGame(course, 31);
+      g.wind = { x: 1, y: 0 };
+      g.goToBall();
+      g.enterAddress();
+      g.swing({ peak: 0.9, tempo: 0.3, err: 0.1 });
+      if (skip) g.skipShot();
+      else for (let i = 0; i < 60 * 60 && g.mode === 'follow'; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+      return { x: g.ball.x, y: g.ball.y, mode: g.mode, strokes: g.strokes };
+    };
+    const watched = play(false);
+    const skipped = play(true);
+    expect(skipped.mode).not.toBe('follow');
+    expect(skipped.x).toBeCloseTo(watched.x, 6);
+    expect(skipped.y).toBeCloseTo(watched.y, 6);
+    expect(skipped.strokes).toBe(watched.strokes);
+  });
+
   it('water costs a stroke and drops the ball on dry land', () => {
     const g = new GolfGame(course, 7);
     g.setupHole(6); // the par 3 over the water
@@ -308,6 +339,46 @@ describe('golf: a round', () => {
     g.player.y = p.y;
     for (let i = 0; i < 300; i++) g.step(1 / 60, { moveX: 1, moveY: 0, run: true });
     expect(surfAt(course, g.player.x, g.player.y)).not.toBe(WATER);
+  });
+});
+
+describe('golf: playing with friends', () => {
+  it('holing out waits for the others (you can roam); the host moves everyone on; going solo carries on', () => {
+    const g = new GolfGame(course, 21);
+    g.multi = true;
+    g.wind = { x: 0, y: 0 };
+    const pin = g.pin;
+    g.placeBall(pin.x - 1, pin.y, false);
+    g.player.x = g.ball.x;
+    g.player.y = g.ball.y + 1;
+    g.enterAddress();
+    g.aim = Math.atan2(pin.y - g.ball.y, pin.x - g.ball.x);
+    g.swing({ peak: 0.32, tempo: 0.3, err: 0 });
+    for (let i = 0; i < 60 * 8; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+    // still on hole 1, free to walk about, can't play on
+    expect(g.hole).toBe(0);
+    expect(g.holeDone).toBe(true);
+    expect(g.mode).toBe('free');
+    expect(g.canAddress()).toBe(false);
+    const x0 = g.player.x;
+    for (let i = 0; i < 30; i++) g.step(1 / 60, { moveX: 1, moveY: 0, run: false });
+    expect(g.player.x).toBeGreaterThan(x0);
+    // the host says next hole, with its wind
+    g.setupHole(1);
+    g.setWind({ x: 2, y: -1 });
+    expect(g.hole).toBe(1);
+    expect(g.holeDone).toBe(false);
+    expect(g.wind).toEqual({ x: 2, y: -1 });
+    // the end of the round
+    g.finish();
+    expect(g.mode).toBe('final');
+    // left alone mid-wait: you carry on to the next hole yourself
+    const h = new GolfGame(course, 22);
+    h.multi = true;
+    h.holeDone = true;
+    h.endMulti();
+    expect(h.multi).toBe(false);
+    expect(h.hole).toBe(1);
   });
 });
 

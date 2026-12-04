@@ -3,6 +3,9 @@ import { buildCourse, BUNKER, heightAt, mulberry32, ROUGH, SURF, surfAt, vnoise,
 import { ADDRESS_RANGE, fmtPar, GET_UP, GolfGame, type Controls, type GolfEvent } from '../game';
 import { SwingTracker } from '../swing';
 import { Terrain } from './terrain';
+import { GolfNet, type PlayerState } from './net';
+import type { Chat } from '../../client/chat';
+import { ROOMS_URL } from '../../client/net';
 import { GolfSound } from './sound';
 import { drawHuman } from '../../client/render/human';
 import { emptyInput, type Human } from '../../shared/types';
@@ -27,7 +30,14 @@ export interface GolfHost {
   exit(): void;
   /** the operator whose face you wear */
   lead(): GunId;
+  /** your name (for playing with friends) */
+  name(): string;
+  /** the chat box (shared with the shooter) */
+  chat: Chat;
 }
+
+/** name colours by player number (the same as the shooter's) */
+const PLAYER_COLORS = ['#4dabf7', '#69db7c', '#ffa94d', '#f783ac'];
 
 type Listener = [EventTarget, string, EventListener, AddEventListenerOptions?];
 
@@ -47,6 +57,8 @@ export class GolfClient {
   private aimDrag: number | null = null;
   private stick: { id: number; x0: number; y0: number; x: number; y: number } | null = null;
   private swingTouch: number | null = null;
+  /** fast-forward held (mouse or the on-screen button) while the ball's moving */
+  private ffHeld = false;
   /** free roam: the swing being made is a practice swing (no ball) */
   private practice = false;
   /** seconds since a practice swing's impact, and how hard it was */
@@ -58,7 +70,7 @@ export class GolfClient {
   private reacts = new Map<number, { mood: 'cheer' | 'clap' | 'aww' | 'boo'; t: number; dur: number }>();
   /** things the crowd throws at you after a bad hole, and the throws still to come */
   private junk: Junk[] = [];
-  private throws: { fan: number; at: number; level: number }[] = [];
+  private throws: { fan: number; at: number; level: number; tx?: number; ty?: number }[] = [];
   /** a speech bubble over you ("Ow!") */
   private myBubble: { text: string; t: number } | null = null;
   /** grass and flowers, by 8 m cell (worked out the first time a cell is on screen) */
@@ -69,6 +81,11 @@ export class GolfClient {
   private bumped = new Map<number, number>();
   /** the full-course map is open */
   private mapOpen = false;
+  /** playing with friends (null: solo), why the last room ended, other golfers' art, when everyone holed out */
+  private net: GolfNet | null = null;
+  private netNotice = '';
+  private otherArt = new Map<number, Human>();
+  private doneSince = 0;
   /** the cart's front wheels (radians, for drawing) and how far its tyres have rolled */
   private cartSteer = 0;
   /** the zoom is on the move (more than a hair from where it's heading) */
@@ -117,6 +134,10 @@ export class GolfClient {
 
   start() {
     this.buildHud();
+    // the chat box: what you type goes to the room; typing doesn't walk you about
+    const chat = this.host.chat;
+    chat.onSend = (text) => this.net?.say(text, this.host.name());
+    chat.onOpen = () => this.keys.clear();
     const on = (t: EventTarget, type: string, fn: EventListener, o?: AddEventListenerOptions) => {
       t.addEventListener(type, fn, o);
       this.listeners.push([t, type, fn, o]);
@@ -141,6 +162,10 @@ export class GolfClient {
   }
 
   stop() {
+    this.net?.close();
+    this.net = null;
+    this.host.chat.show(false, false);
+    this.host.chat.clear();
     for (const [t, type, fn, o] of this.listeners) t.removeEventListener(type, fn, o);
     this.listeners = [];
     this.hud?.remove();
@@ -173,7 +198,8 @@ export class GolfClient {
     this.sound.unlock();
     if (this.paused) return;
     const g = this.game;
-    if (e.button === 0 && g.mode === 'address') {
+    if (e.button === 0 && g.mode === 'follow') this.ffHeld = true;
+    else if (e.button === 0 && g.mode === 'address') {
       this.practice = false;
       this.swing.start(e.clientX, e.clientY);
     } else if (e.button === 0 && g.mode === 'free' && !g.player.inCart && !this.practicing()) {
@@ -191,6 +217,7 @@ export class GolfClient {
     this.swingMove(e.clientX, e.clientY);
   }
   private onMouseUp(e: MouseEvent) {
+    if (e.button === 0) this.ffHeld = false;
     if (e.button === 0 && this.swing.state !== 'idle') {
       this.swing.cancel();
       this.practice = false;
@@ -280,6 +307,8 @@ export class GolfClient {
   /** Key presses that do things (once per press). */
   private actions(dt: number) {
     const g = this.game;
+    // in a room, Enter opens the chat (except while the ball's moving: then it skips the shot)
+    if (this.net && !this.paused && g.mode !== 'follow' && !this.host.chat.isOpen && this.take('Enter')) this.host.chat.open();
     if (this.take('Escape')) {
       if (this.mapOpen) this.mapOpen = false;
       else if (g.mode === 'address' && !this.paused) g.exitAddress();
@@ -312,6 +341,9 @@ export class GolfClient {
         const turn = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
         if (turn) g.aimBy(turn * 0.7 * fine * dt);
       }
+    } else if (g.mode === 'follow') {
+      // skip to where it ends up
+      if (this.take('Enter') || this.take('KeyK')) g.skipShot();
     } else if (g.mode === 'final') {
       if (this.take('Enter')) this.restart();
     }
@@ -330,7 +362,9 @@ export class GolfClient {
     this.actions(dt);
     const g = this.game;
     if (!this.paused) {
-      this.acc += dt;
+      // hold Space (or the mouse, or ⏩) while the ball's moving to speed it up
+      const ff = g.mode === 'follow' && (this.keys.has('Space') || this.ffHeld) ? 5 : 1;
+      this.acc += dt * ff;
       const ctl = this.controls();
       while (this.acc >= 1 / 60) {
         this.acc -= 1 / 60;
@@ -366,6 +400,10 @@ export class GolfClient {
         if (g.mode === 'free') this.sound.bird();
       }
     }
+    this.netFrame(now);
+    // the chat feed while you're in a room
+    this.host.chat.show(!!this.net, false);
+    this.host.chat.update();
     this.updateCamera(dt);
     this.render();
     this.updateHud(dt);
@@ -374,6 +412,11 @@ export class GolfClient {
   private handleEvents() {
     const g = this.game;
     for (const e of g.events) {
+      // things everyone in the room should see
+      if (this.net) {
+        if (e.type === 'bonk' && !e.remote) this.net.fx({ t: 'knock', i: e.i, vx: e.vx, vy: e.vy, how: e.how });
+        else if (e.type === 'crowd') this.net.fx({ t: 'crowd', mood: e.mood, hole: e.hole, group: e.group, x: e.x, y: e.y, radius: e.radius, dur: e.dur, level: e.level });
+      }
       if (e.type === 'hit') this.sound.hit(e.club, e.power);
       else if (e.type === 'cup') this.sound.cup();
       else if (e.type === 'splash') this.sound.splash();
@@ -542,7 +585,8 @@ export class GolfClient {
         items.push({ y: at.y, draw: () => this.fan(f, i) });
       });
     if (!p.inCart) items.push({ y: p.y, draw: () => this.golfer() });
-    if (inView(g.cart.x, g.cart.y)) items.push({ y: g.cart.y, draw: () => this.cart() });
+    if (inView(g.cart.x, g.cart.y)) items.push({ y: g.cart.y, draw: () => this.cart(g.cart, g.player.inCart ? this.man.colors : null, this.cartSteer, this.cartRoll) });
+    this.otherItems(items, inView);
     if (inView(g.pin.x, g.pin.y)) items.push({ y: g.pin.y + 0.01, draw: () => this.flag() });
     const ch = c.clubhouse;
     if (inView(ch.x, ch.y)) items.push({ y: ch.y + ch.h / 2, draw: () => this.clubhouse() });
@@ -718,54 +762,260 @@ export class GolfClient {
     ctx.globalAlpha = 1;
   }
 
-  private golfer() {
+  /** Your swing right now (club, the ball it's at, aim, how far round), or null when not swinging. */
+  private mySwing(): [number, number, number, number, number] | null {
     const g = this.game;
     const p = g.player;
-    const ctx = this.ctx;
-    const k = this.S / ART_PPM;
-    const h = this.man;
-    const fx = Math.cos(p.face);
-    const fy = Math.sin(p.face);
-    h.facing = `${fx >= 0 ? 'r' : 'l'}${fy >= -0.2 ? 'f' : 'b'}` as Human['facing'];
-    h.moving = p.moving;
-    h.sprinting = p.running;
-    h.animTime = p.anim;
-    h.speed = 1;
-    h.input.moveX = p.moving ? fx : 0;
-    h.input.moveY = p.moving ? fy : 0;
-    h.x = -8;
-    h.y = -53;
-    ctx.save();
-    ctx.translate(this.sx(p.x), this.sy(p.y));
-    ctx.scale(k, k);
-    const back = h.facing[1] === 'b';
-    // the swing (or none): where the hands are and where the club points
-    let pose: SwingPose | null = null;
     if (g.mode === 'address' || g.mode === 'follow' || g.mode === 'result') {
       // a real shot: the club sits behind the ball (where it was struck: it doesn't chase the ball)
       const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
       const th = g.mode === 'address' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, g.mode === 'result' ? 1 : this.follow, g.shot?.power ?? 1);
       const at = g.mode === 'address' ? g.ball : g.from;
-      pose = swingPose(c, (at.x - p.x) * ART_PPM, (at.y - p.y) * ART_PPM, g.aim, th);
-    } else if (this.practicing()) {
+      return [CLUBS.indexOf(c), at.x, at.y, g.aim, th];
+    }
+    if (this.practicing()) {
       // a practice swing at an imaginary ball in front of you
       const c = CLUBS[g.lastClub];
       const far = c.putter ? 0.55 : 0.75;
       const th = this.swing.state !== 'idle' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, this.practiceT, this.practicePower);
-      pose = swingPose(c, fx * far * ART_PPM, fy * far * ART_PPM, p.face - Math.PI / 2, th);
+      return [g.lastClub, p.x + Math.cos(p.face) * far, p.y + Math.sin(p.face) * far, p.face - Math.PI / 2, th];
     }
-    const carrying = !pose && (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final');
+    return null;
+  }
+
+  private golfer() {
+    const g = this.game;
+    const p = g.player;
+    const sw = this.mySwing();
+    const pose = sw ? swingPose(CLUBS[sw[0]], (sw[1] - p.x) * ART_PPM, (sw[2] - p.y) * ART_PPM, sw[3], sw[4]) : null;
+    const carry = !pose && (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') ? CLUBS[g.lastClub] : null;
+    this.figure(this.man, p.x, p.y, p.face, p.moving, p.running, p.anim, pose, carry);
+  }
+
+  // --- playing with friends --------------------------------------------------------------------
+
+  /** What the others need to draw you. */
+  private myState(): PlayerState {
+    const g = this.game;
+    const p = g.player;
+    const b = g.ball;
+    return {
+      n: this.host.name(),
+      lead: this.host.lead(),
+      hole: g.hole,
+      st: g.strokes,
+      sc: g.scores,
+      x: p.x,
+      y: p.y,
+      f: p.face,
+      mv: p.moving,
+      run: p.running,
+      an: p.anim,
+      ic: p.inCart,
+      cx: g.cart.x,
+      cy: g.cart.y,
+      ca: g.cart.a,
+      cv: g.cart.v,
+      bx: b.x,
+      by: b.y,
+      bz: b.z,
+      bm: g.mode === 'holed' || g.holeDone ? 'holed' : b.mode,
+      lc: g.lastClub,
+      sw: this.mySwing(),
+    };
+  }
+
+  private wireNet(n: GolfNet) {
+    const g = this.game;
+    n.onFx = (fx, from) => {
+      if (this.net !== n) return;
+      if (fx.t === 'knock') g.knock(fx.i, fx.vx, fx.vy, fx.how, true);
+      else if (fx.t === 'crowd') {
+        // a boo aimed at whoever earned it
+        const r = n.others.get(from);
+        this.crowdReacts({ type: 'crowd', ...fx }, r ? { x: r.s.x, y: r.s.y } : undefined);
+      }
+    };
+    n.onRound = (hole, wind, final) => {
+      if (this.net !== n) return;
+      if (final) {
+        if (g.mode !== 'final') g.finish();
+        return;
+      }
+      if (g.hole !== hole || g.mode === 'final') g.setupHole(hole);
+      g.setWind(wind);
+    };
+    n.onChat = (line) => this.net === n && this.host.chat.add(line);
+    n.onEnd = (why) => {
+      if (this.net !== n) return;
+      this.net = null;
+      this.netNotice = why;
+      this.otherArt.clear();
+      g.endMulti();
+      this.host.chat.clear();
+      if (why) this.say(`${why}. Playing on alone.`);
+    };
+  }
+
+  private say(text: string) {
+    this.el.fb.textContent = text;
+    this.el.fb.style.opacity = '1';
+    this.fbT = 3;
+  }
+
+  /** Open a room for friends to join (you're on whatever hole you're on). */
+  private hostRoom() {
+    if (this.net) return;
+    const g = this.game;
+    const n = GolfNet.hostRoom(() => ({ hole: g.hole, wind: g.wind, final: g.mode === 'final' }));
+    this.net = n;
+    this.netNotice = '';
+    g.multi = true;
+    this.wireNet(n);
+  }
+
+  /** Join a friend's room: a fresh card, starting from the hole they're on. */
+  private joinRoom(code: string) {
+    if (this.net || !code.trim()) return;
+    const g = this.game;
+    const n = GolfNet.joinRoom(code, this.host.name(), this.host.lead());
+    this.net = n;
+    this.netNotice = '';
+    g.multi = true;
+    g.scores = g.scores.map(() => null);
+    this.wireNet(n);
+  }
+
+  private leaveRoom() {
+    const n = this.net;
+    if (!n) return;
+    this.net = null;
+    n.close();
+    this.otherArt.clear();
+    this.host.chat.clear();
+    this.game.endMulti();
+  }
+
+  /** Every frame with friends: send your state; the host moves everyone on once all have holed out. */
+  private netFrame(now: number) {
+    const n = this.net;
+    if (!n) return;
+    const g = this.game;
+    n.update(this.myState(), now);
+    if (n.role !== 'host' || g.mode === 'final') return;
+    const allIn = g.holeDone && [...n.others.values()].every((r) => r.s.hole !== g.hole || r.s.sc[g.hole] != null);
+    if (!allIn) {
+      this.doneSince = 0;
+      return;
+    }
+    if (!this.doneSince) this.doneSince = now;
+    else if (now - this.doneSince > 2000) this.nextHoleForAll();
+  }
+
+  /** (host) Everyone to the next tee (or, after the 9th, the scorecard). */
+  private nextHoleForAll() {
+    const n = this.net;
+    const g = this.game;
+    if (!n || n.role !== 'host') return;
+    this.doneSince = 0;
+    if (g.hole >= this.course.holes.length - 1) {
+      g.finish();
+      n.round(g.hole, g.wind, true);
+    } else {
+      g.setupHole(g.hole + 1);
+      n.round(g.hole, g.wind, false);
+    }
+  }
+
+  /** The others: golfers, carts and balls, smoothed between updates. */
+  private otherItems(items: { y: number; draw: () => void }[], inView: (x: number, y: number) => boolean) {
+    const n = this.net;
+    if (!n) return;
+    const now = performance.now();
+    for (const r of n.others.values()) {
+      const s = r.s;
+      const p = r.prev;
+      const t = Math.min(1, (now - r.at) / 110);
+      const L = (a: number, b: number) => a + (b - a) * t;
+      const x = L(p.x, s.x);
+      const y = L(p.y, s.y);
+      const cx = L(p.cx, s.cx);
+      const cy = L(p.cy, s.cy);
+      const ca = p.ca + Math.atan2(Math.sin(s.ca - p.ca), Math.cos(s.ca - p.ca)) * t;
+      const bx = L(p.bx, s.bx);
+      const by = L(p.by, s.by);
+      const bz = L(p.bz, s.bz);
+      let h = this.otherArt.get(r.id);
+      if (!h) {
+        h = golferFor(s.lead);
+        h.id = 100 + r.id;
+        this.otherArt.set(r.id, h);
+      }
+      const art = h;
+      const color = PLAYER_COLORS[r.no % PLAYER_COLORS.length];
+      if (s.hole === this.game.hole && s.bm !== 'holed' && inView(bx, by)) {
+        const lift = Math.max(0, bz - heightAt(this.course, bx, by));
+        items.push({ y: by + (lift > 0.4 ? 1000 : 0), draw: () => this.ball(bx, by, lift, color) });
+      }
+      if (inView(cx, cy)) items.push({ y: cy, draw: () => this.cart({ x: cx, y: cy, a: ca, v: s.cv }, s.ic ? art.colors : null, 0, (now / 1000) * s.cv) });
+      if (!s.ic && inView(x, y))
+        items.push({
+          y,
+          draw: () => {
+            const pose = s.sw ? swingPose(CLUBS[s.sw[0]] ?? CLUBS[0], (s.sw[1] - x) * ART_PPM, (s.sw[2] - y) * ART_PPM, s.sw[3], s.sw[4]) : null;
+            this.figure(art, x, y, s.f, s.mv, s.run, s.an, pose, pose ? null : CLUBS[s.lc] ?? CLUBS[0]);
+            this.nameTag(s.n, x, y, color);
+          },
+        });
+    }
+  }
+
+  private nameTag(name: string, x: number, y: number, color: string) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    const X = this.sx(x);
+    const Y = this.sy(y, 2.25);
+    ctx.strokeText(name, X, Y);
+    ctx.fillStyle = color;
+    ctx.fillText(name, X, Y);
+    ctx.restore();
+  }
+
+  /** A golfer (you, or someone you're playing with): walking about with a club, or mid-swing. */
+  private figure(h: Human, x: number, y: number, face: number, moving: boolean, running: boolean, anim: number, pose: SwingPose | null, carry: Club | null) {
+    const ctx = this.ctx;
+    const k = this.S / ART_PPM;
+    const fx = Math.cos(face);
+    const fy = Math.sin(face);
+    h.facing = `${fx >= 0 ? 'r' : 'l'}${fy >= -0.2 ? 'f' : 'b'}` as Human['facing'];
+    h.moving = moving;
+    h.sprinting = running;
+    h.animTime = anim;
+    h.speed = 1;
+    h.input.moveX = moving ? fx : 0;
+    h.input.moveY = moving ? fy : 0;
+    h.x = -8;
+    h.y = -53;
+    ctx.save();
+    ctx.translate(this.sx(x), this.sy(y));
+    ctx.scale(k, k);
+    const back = h.facing[1] === 'b';
+    const carrying = !pose && !!carry;
     const drawClub = () => {
       if (pose) this.drawPose(pose);
-      else if (carrying) this.carried(CLUBS[g.lastClub], fx);
+      else if (carry) this.carried(carry, fx, moving, anim);
     };
     // (a club held at your side is beside you, so it's never hidden behind your back)
     if (back && !carrying) drawClub();
     // the arms follow the hands: round the swing, or down at your side carrying the club
-    const bob = p.moving ? Math.sin(p.anim * 13) * 1.2 : 0;
+    const bob = moving ? Math.sin(anim * 13) * 1.2 : 0;
     // (carrying: one hand on the club at your side, the other arm hanging)
     const arms = pose ? { x: pose.hx, y: pose.hy } : carrying ? { x: (fx >= 0 ? 1 : -1) * 9, y: -26 + bob, oneHand: true } : 'hang';
-    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time, arms });
+    drawHuman(ctx, h, { flash: 0, recoil: 0, time: this.game.time, arms });
     if (!back || carrying) drawClub();
     ctx.restore();
   }
@@ -783,10 +1033,10 @@ export class GolfClient {
   }
 
   /** Walking about: the last club you hit, held at your side with the head down by your feet. */
-  private carried(c: Club, fx: number) {
+  private carried(c: Club, fx: number, moving: boolean, anim: number) {
     const ctx = this.ctx;
     const side = fx >= 0 ? 1 : -1;
-    const bob = this.game.player.moving ? Math.sin(this.game.player.anim * 13) * 1.2 : 0;
+    const bob = moving ? Math.sin(anim * 13) * 1.2 : 0;
     const hx = side * 9;
     const hy = -26 + bob;
     const ex = side * 16;
@@ -848,7 +1098,8 @@ export class GolfClient {
     return lean * 0.5 * gust + Math.sin(t * (1.6 + w * 1.6) + x * 0.35 + y * 0.21) * (0.12 + 0.4 * w) * gust;
   }
 
-  private crowdReacts(e: Extract<GolfEvent, { type: 'crowd' }>) {
+  /** `target`: who a boo is aimed at, if it's someone else */
+  private crowdReacts(e: Extract<GolfEvent, { type: 'crowd' }>, target?: { x: number; y: number }) {
     const c = this.course;
     let near = Infinity;
     c.fanGroups.forEach((grp, i) => {
@@ -864,14 +1115,16 @@ export class GolfClient {
     const level = Math.min(5, e.level ?? 1);
     this.sound.boo(level, vol);
     const g = this.game;
+    const who = target ?? g.player;
     const fans = c.fans.filter((f) => {
       if (g.knocked.has(f.i)) return false;
       const r = this.reacts.get(f.group);
-      return (r?.mood === 'boo' && r.t === 0) || Math.hypot(f.x - g.player.x, f.y - g.player.y) < 45;
+      return (r?.mood === 'boo' && r.t === 0) || Math.hypot(f.x - who.x, f.y - who.y) < 45;
     });
     if (!fans.length) return;
     const n = Math.min(60, level === 1 ? 4 : level === 2 ? 12 : 8 * level + 6);
-    for (let k = 0; k < n; k++) this.throws.push({ fan: fans[Math.floor(Math.random() * fans.length)].i, at: g.time + 0.4 + Math.random() * (1 + level * 0.8), level });
+    for (let k = 0; k < n; k++)
+      this.throws.push({ fan: fans[Math.floor(Math.random() * fans.length)].i, at: g.time + 0.4 + Math.random() * (1 + level * 0.8), level, tx: target?.x, ty: target?.y });
     const lines = ['Boo!', 'Booo!', 'You stink!', 'Ugh!', 'Get off the course!', 'My grandma putts better!'];
     for (let k = 0; k < Math.min(6, 1 + level * 2); k++) {
       const f = fans[Math.floor(Math.random() * fans.length)];
@@ -889,8 +1142,9 @@ export class GolfClient {
       this.throws.splice(k, 1);
       const from = g.fanPos(th.fan);
       const spread = Math.max(0.5, 3.2 - th.level * 0.55);
-      const tx = p.x + (Math.random() - 0.5) * 2 * spread;
-      const ty = p.y + (Math.random() - 0.5) * 2 * spread;
+      // (at you, or at whoever else earned it)
+      const tx = (th.tx ?? p.x) + (Math.random() - 0.5) * 2 * spread;
+      const ty = (th.ty ?? p.y) + (Math.random() - 0.5) * 2 * spread;
       const d = Math.hypot(tx - from.x, ty - from.y);
       const T = 0.5 + d / 14;
       const z0 = 1.6;
@@ -1246,9 +1500,8 @@ export class GolfClient {
   // --- the golf cart -------------------------------------------------------------------------
 
   /** The cart, in the same 3/4 view: chassis and wheels (the front ones steer), seats, the bag on the back, the driver, the canopy on its posts. */
-  private cart() {
+  private cart(k: { x: number; y: number; a: number; v: number }, driver: Human['colors'] | null, steer: number, rollDist: number) {
     const g = this.game;
-    const k = g.cart;
     const ctx = this.ctx;
     const S = this.S;
     const X = this.sx(k.x);
@@ -1256,7 +1509,6 @@ export class GolfClient {
     const rough = surfAt(this.course, k.x, k.y) === ROUGH;
     const bounce = Math.abs(k.v) > 0.5 ? Math.sin(g.time * 22) * (rough ? 0.035 : 0.012) * Math.min(1, Math.abs(k.v) / 8) : 0;
     const Y = this.sy(k.y, bounce);
-    const steer = this.cartSteer;
     const ca = Math.cos(k.a);
     const sa = Math.sin(k.a);
     /** a point on the cart (metres: forward, right) to the screen, `up` metres off the ground */
@@ -1281,7 +1533,7 @@ export class GolfClient {
       ctx.fillStyle = '#1b1b1b';
       ctx.fillRect(-0.25, -0.13, 0.5, 0.26);
       ctx.fillStyle = '#3a3a3a';
-      const roll = ((this.cartRoll % 0.25) + 0.25) % 0.25;
+      const roll = ((rollDist % 0.25) + 0.25) % 0.25;
       ctx.fillRect(-0.25 + roll, -0.13, 0.04, 0.26);
       ctx.fillStyle = '#9aa0a6';
       ctx.fillRect(-0.06, -0.13, 0.12, 0.05);
@@ -1329,9 +1581,9 @@ export class GolfClient {
     for (const [hx, hy] of [[-1.05, -0.18], [-0.92, 0.02], [-1.02, 0.16], [-0.86, -0.12]]) ctx.fillRect(hx, hy, 0.09, 0.09);
     ctx.restore();
     // the driver, sitting on the left of the bench
-    if (g.player.inCart) {
+    if (driver) {
       const [hx, hy] = P(-0.22, -0.26, 0.55);
-      const m = this.man;
+      const m = { colors: driver };
       ctx.fillStyle = m.colors.shirt;
       ctx.fillRect(hx - 0.24 * S, hy - 0.5 * S, 0.48 * S, 0.55 * S);
       ctx.fillStyle = m.colors.skin;
@@ -1490,12 +1742,13 @@ export class GolfClient {
     }
   }
 
-  private ball(x: number, y: number, lift: number) {
+  /** (`ring`: someone else's ball, outlined in their colour) */
+  private ball(x: number, y: number, lift: number, ring?: string) {
     const ctx = this.ctx;
     const r = Math.max(2.2, 0.06 * this.S) * (1 + Math.min(lift, 30) * 0.02);
     ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = ring ?? 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = ring ? 2 : 1;
     ctx.beginPath();
     ctx.arc(this.sx(x), this.sy(y, lift), r, 0, Math.PI * 2);
     ctx.fill();
@@ -1536,6 +1789,18 @@ export class GolfClient {
     this.mini.addEventListener('click', () => (this.mapOpen = true));
     this.el.clist.innerHTML = CLUBS.map((c) => `<span>${c.id}</span>`).join('');
     this.el.menubtn.addEventListener('click', () => (this.paused = !this.paused));
+    // ⏩ is held, not clicked
+    d.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement).closest('[data-act="ff"]')) this.ffHeld = true;
+    });
+    const release = () => (this.ffHeld = false);
+    d.addEventListener('pointerup', release);
+    d.addEventListener('pointercancel', release);
+    d.addEventListener('pointerleave', release);
+    d.addEventListener('keydown', (e) => {
+      const el = e.target as HTMLElement;
+      if (el.id === 'golf-code' && e.key === 'Enter') this.joinRoom((el as HTMLInputElement).value.toUpperCase());
+    });
     d.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
       if (!b) return;
@@ -1556,6 +1821,11 @@ export class GolfClient {
     else if (a === 'cart') g.player.inCart ? g.leaveCart() : g.enterCart();
     else if (a === 'ball') g.goToBall();
     else if (a === 'bump') g.greet();
+    else if (a === 'skip') g.skipShot();
+    else if (a === 'hostroom') this.hostRoom();
+    else if (a === 'joinroom') this.joinRoom((this.hud.querySelector<HTMLInputElement>('#golf-code')?.value ?? '').toUpperCase());
+    else if (a === 'leaveroom') this.leaveRoom();
+    else if (a === 'nexthole') this.nextHoleForAll();
     else if (a === 'map') this.mapOpen = !this.mapOpen;
     else if (a === 'club+') g.changeClub(1);
     else if (a === 'club-') g.changeClub(-1);
@@ -1633,9 +1903,28 @@ export class GolfClient {
     if (this.paused)
       this.set(
         'pause',
-        `<div class="g-sheet"><h2>Paused</h2><button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
+        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
         <p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p></div>`,
       );
+  }
+
+  /** The "play with friends" part of the menu. */
+  private roomHtml(): string {
+    if (!ROOMS_URL) return '';
+    const n = this.net;
+    const notice = this.netNotice ? `<p class="g-help">${esc(this.netNotice)}</p>` : '';
+    if (!n)
+      return `<div class="g-room"><h3>Play with friends</h3><button data-act="hostroom">Host a room</button>
+        <div class="g-join"><input id="golf-code" maxlength="6" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false"><button data-act="joinroom">Join</button></div>${notice}</div>`;
+    const people = n
+      .everyone()
+      .map((e) => `<span style="color:${PLAYER_COLORS[e.no % PLAYER_COLORS.length]}">${esc(e.s.n)}</span>`)
+      .join(' · ');
+    const status = n.role === 'host' ? `${n.everyone().length} playing` : n.connected ? 'connected' : n.reconnecting ? 'reconnecting…' : 'connecting…';
+    return `<div class="g-room"><h3>Room <b class="g-code">${esc(n.code || '…')}</b> <small>${status}</small></h3><p class="g-people">${people}</p>
+      ${n.role === 'host' && this.game.holeDone ? '<button data-act="nexthole">Next hole now</button>' : ''}
+      <button data-act="leaveroom">${n.role === 'host' ? 'Close room' : 'Leave room'}</button>
+      ${n.role === 'host' ? '<p class="g-help">Friends join with this code from the golf menu. Everyone plays the same hole at once; the next hole starts when all have holed out.</p>' : ''}</div>`;
   }
 
   private prompt(): string {
@@ -1648,7 +1937,12 @@ export class GolfClient {
         ? 'Drag DOWN to take it back, then UP to strike · ◀ ▶ aim'
         : `Drag DOWN to take it back, push UP to strike · <b>A/D</b> aim · <b>Q/E</b> club${g.currentClub.putter ? ' · <b>W/S</b> putt length' : ''} · hold <b>V</b> to look · <b>F</b> step away`;
     }
+    if (g.mode === 'follow') return touch ? 'Hold ⏩ to speed up · <b>Skip</b> to jump ahead' : 'Hold <b>Space</b> (or click) to fast-forward · <b>Enter</b> to skip';
     if (g.mode !== 'free') return '';
+    if (g.holeDone && this.net) {
+      const waiting = [...this.net.others.values()].filter((r) => r.s.hole === g.hole && r.s.sc[g.hole] == null).map((r) => esc(r.s.n));
+      return waiting.length ? `Holed out · waiting for ${waiting.join(', ')}` : 'Everyone\'s in · next hole coming up';
+    }
     if (g.player.inCart) return touch ? 'Drag to drive' : '<b>WASD</b> drive · <b>E</b> get out';
     if (g.canAddress()) return touch ? 'Tap <b>Address</b>' : '<b>F</b> address the ball';
     if (g.nearCart()) return touch ? 'Tap <b>Cart</b> to drive' : '<b>E</b> get in the cart';
@@ -1660,7 +1954,8 @@ export class GolfClient {
     if (!isTouch()) return;
     const g = this.game;
     let html = '';
-    if (g.mode === 'address') {
+    if (g.mode === 'follow') html = `<button data-act="ff" class="wide">⏩</button><button data-act="skip" class="wide">Skip</button>`;
+    else if (g.mode === 'address') {
       html = `<button data-act="left">◀</button><button data-act="right">▶</button><button data-act="club-">−</button><button data-act="club+">+</button>`;
       if (g.currentClub.putter) html += `<button data-act="putt-">ft−</button><button data-act="putt+">ft+</button>`;
       html += `<button data-act="away" class="wide">Step away</button>`;
@@ -1735,6 +2030,7 @@ export class GolfClient {
     x.arc(bx, by, 3, 0, Math.PI * 2);
     x.fill();
     x.stroke();
+    this.othersOnMap(x, P, 1);
     const [ux, uy] = P(g.player.x, g.player.y);
     x.save();
     x.translate(ux, uy);
@@ -1893,6 +2189,7 @@ export class GolfClient {
     x.arc(bx, by, 5, 0, Math.PI * 2);
     x.fill();
     x.stroke();
+    this.othersOnMap(x, P, 2);
     const [ux, uy] = P(g.player.x, g.player.y);
     x.save();
     x.translate(ux, uy);
@@ -1909,6 +2206,32 @@ export class GolfClient {
     x.restore();
   }
 
+  /** Friends on a map: a dot in their colour for them, a smaller one for their ball. */
+  private othersOnMap(x: CanvasRenderingContext2D, P: (wx: number, wy: number) => [number, number], k: number) {
+    if (!this.net) return;
+    for (const r of this.net.others.values()) {
+      const color = PLAYER_COLORS[r.no % PLAYER_COLORS.length];
+      x.strokeStyle = '#000';
+      x.lineWidth = 1;
+      if (r.s.bm !== 'holed') {
+        const [bx, by] = P(r.s.bx, r.s.by);
+        x.fillStyle = '#fff';
+        x.beginPath();
+        x.arc(bx, by, 2.5 * k, 0, Math.PI * 2);
+        x.fill();
+        x.strokeStyle = color;
+        x.stroke();
+      }
+      const [px, py] = P(r.s.x, r.s.y);
+      x.fillStyle = color;
+      x.strokeStyle = '#000';
+      x.beginPath();
+      x.arc(px, py, 4.5 * k, 0, Math.PI * 2);
+      x.fill();
+      x.stroke();
+    }
+  }
+
   private scorecard(): string {
     const g = this.game;
     const holes = this.course.holes;
@@ -1916,19 +2239,31 @@ export class GolfClient {
     let t = '<table><tr><th>Hole</th>' + holes.map((h) => `<th>${h.num}</th>`).join('') + '<th>Tot</th></tr>';
     t += '<tr><td><b>Yards</b></td>' + holes.map((h) => `<td class="dim">${Math.round(h.length * M2YD)}</td>`).join('') + `<td class="dim">${Math.round(holes.reduce((s, h) => s + h.length, 0) * M2YD)}</td></tr>`;
     t += '<tr><td><b>Par</b></td>' + holes.map((h) => `<td>${h.par}</td>`).join('') + `<td>${holes.reduce((s, h) => s + h.par, 0)}</td></tr>`;
-    t +=
-      '<tr><td><b>Score</b></td>' +
-      holes
-        .map((h, i) => {
-          const s = g.scores[i];
-          if (s === null) return `<td>${i === g.hole && g.mode !== 'final' ? `<i>${g.strokes}</i>` : '–'}</td>`;
-          const d = s - h.par;
-          return `<td class="${d < 0 ? 'under' : d > 0 ? 'over' : ''}">${s}</td>`;
-        })
-        .join('') +
-      `<td><b>${total(g.scores)}</b></td></tr></table>`;
+    // a row for each player (just you, solo)
+    const rows = this.net
+      ? this.net.everyone().map((e) => ({ name: e.s.n, color: PLAYER_COLORS[e.no % PLAYER_COLORS.length], sc: e.s.sc, st: e.s.st, hole: e.s.hole }))
+      : [{ name: 'Score', color: '', sc: g.scores, st: g.strokes, hole: g.hole }];
+    for (const r of rows)
+      t +=
+        `<tr><td><b${r.color ? ` style="color:${r.color};text-shadow:0 0 1px #000"` : ''}>${esc(r.name)}</b></td>` +
+        holes
+          .map((h, i) => {
+            const s = r.sc[i] ?? null;
+            if (s === null) return `<td>${i === r.hole && g.mode !== 'final' ? `<i>${r.st}</i>` : '–'}</td>`;
+            const d = s - h.par;
+            return `<td class="${d < 0 ? 'under' : d > 0 ? 'over' : ''}">${s}</td>`;
+          })
+          .join('') +
+        `<td><b>${total(r.sc)}</b></td></tr>`;
+    t += '</table>';
     const done = g.mode === 'final';
-    return `<div class="g-sheet wide"><h2>${done ? 'Round complete' : this.course.name}</h2>${t}<p class="g-sub">${fmtPar(g.toPar())} to par</p>
+    // with friends: who won (lowest total over the holes everyone played)
+    let verdict = `${fmtPar(g.toPar())} to par`;
+    if (this.net && rows.length > 1) {
+      const best = rows.reduce((a, b) => (total(b.sc) < total(a.sc) ? b : a));
+      verdict = done ? `${esc(best.name)} wins with ${total(best.sc)}` : `${esc(best.name)} leads`;
+    }
+    return `<div class="g-sheet wide"><h2>${done ? 'Round complete' : this.course.name}</h2>${t}<p class="g-sub">${verdict}</p>
       ${done ? '<button data-act="restart">Play again</button><button data-act="exit">← All games</button>' : '<p class="g-help">Tab to close</p>'}</div>`;
   }
 }

@@ -22,7 +22,7 @@ export type GolfEvent =
   | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww' | 'boo'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number; level?: number }
   | { type: 'fore'; x: number; y: number }
   /** a spectator got knocked flat (by the cart, a club, the ball), or got a fist bump */
-  | { type: 'bonk'; i: number; how: 'cart' | 'club' | 'ball' }
+  | { type: 'bonk'; i: number; how: 'cart' | 'club' | 'ball'; vx: number; vy: number; remote?: boolean }
   | { type: 'bump'; i: number };
 
 export interface Controls {
@@ -128,6 +128,13 @@ export class GolfGame {
   events: GolfEvent[] = [];
   /** spectators knocked over, by index */
   knocked = new Map<number, Knocked>();
+  /**
+   * Playing with others: holing out doesn't move you on by itself (the host moves everyone to the
+   * next tee once all have holed out); you're free to roam meanwhile.
+   */
+  multi = false;
+  /** (multiplayer) you've holed out and are waiting for the others */
+  holeDone = false;
   /** spectators who've stepped back to give your ball room: where they are and where they're going, from their spot */
   aside = new Map<number, { dx: number; dy: number; tx: number; ty: number }>();
   private timer = 0;
@@ -164,6 +171,7 @@ export class GolfGame {
   setupHole(i: number) {
     this.hole = i;
     this.strokes = 0;
+    this.holeDone = false;
     const h = this.current;
     this.placeBall(h.tee.x + h.tdx * 1.5, h.tee.y + h.tdy * 1.5, true);
     const a = this.rng() * Math.PI * 2;
@@ -250,7 +258,7 @@ export class GolfGame {
     return Math.hypot(this.player.x - this.cart.x, this.player.y - this.cart.y) <= CART_RANGE;
   }
   canAddress() {
-    return this.mode === 'free' && this.ball.mode === 'rest' && !this.player.inCart && this.nearBall();
+    return this.mode === 'free' && this.ball.mode === 'rest' && !this.holeDone && !this.player.inCart && this.nearBall();
   }
 
   enterAddress() {
@@ -482,6 +490,30 @@ export class GolfGame {
     }
   }
 
+  /** Skip to where the shot ends up (the ball's flight and roll, all at once). */
+  skipShot() {
+    const still = { moveX: 0, moveY: 0, run: false };
+    for (let i = 0; i < 60 * 90 && this.mode === 'follow'; i++) this.step(1 / 60, still);
+  }
+
+  /** (multiplayer) the host's wind for this hole */
+  setWind(w: { x: number; y: number }) {
+    this.wind = { x: w.x, y: w.y };
+  }
+
+  /** (multiplayer) the round's over: everyone to the scorecard */
+  finish() {
+    this.holeDone = false;
+    this.mode = 'final';
+    this.emit({ type: 'big', text: 'Round complete', sub: `${this.scores.reduce<number>((a, b) => a + (b ?? 0), 0)} strokes · ${fmtPar(this.toPar())}`, dur: 5 });
+  }
+
+  /** Back to playing alone (the host left): carry on from where you are. */
+  endMulti() {
+    this.multi = false;
+    if (this.holeDone) this.nextHole();
+  }
+
   private nextHole() {
     if (this.hole < this.course.holes.length - 1) this.setupHole(this.hole + 1);
     else {
@@ -492,7 +524,7 @@ export class GolfGame {
 
   /** Walk over to your ball (fast travel). */
   goToBall() {
-    if (this.mode !== 'free' || this.ball.mode !== 'rest') return;
+    if (this.mode !== 'free' || this.ball.mode !== 'rest' || this.holeDone) return;
     const p = this.player;
     if (p.inCart) this.leaveCart();
     const a = Math.atan2(this.pin.y - this.ball.y, this.pin.x - this.ball.x);
@@ -562,12 +594,14 @@ export class GolfGame {
   }
 
   /** Knock a spectator off their feet, sliding off at (vx, vy). */
-  knock(i: number, vx: number, vy: number, how: 'cart' | 'club' | 'ball') {
+  /** (`remote`: it happened on someone else's screen and is being shown here too) */
+  knock(i: number, vx: number, vy: number, how: 'cart' | 'club' | 'ball', remote = false) {
     if (this.knocked.has(i)) return;
     this.knocked.set(i, { t: 0, dur: 3.5 + this.rng() * 2, dx: 0, dy: 0, vx, vy, dir: vx >= 0 ? 1 : -1 });
-    this.emit({ type: 'bonk', i, how });
+    this.emit({ type: 'bonk', i, how, vx, vy, remote });
+    // (the gasp is shared by whoever did it)
     const f = this.course.fans[i];
-    this.emit({ type: 'crowd', mood: 'aww', x: f.x, y: f.y, radius: 25, dur: 1.5 });
+    if (!remote) this.emit({ type: 'crowd', mood: 'aww', x: f.x, y: f.y, radius: 25, dur: 1.5 });
   }
 
   /** Where a spectator is right now (they may have been sent flying, or stepped aside for your ball). */
@@ -696,7 +730,13 @@ export class GolfGame {
       if (this.timer > 1.2) this.mode = 'free';
     } else if (this.mode === 'holed') {
       this.timer += dt;
-      if (this.timer > 3) this.nextHole();
+      if (this.timer > 3) {
+        // (with others: wander about until everyone's in and the host moves us on)
+        if (this.multi) {
+          this.holeDone = true;
+          this.mode = 'free';
+        } else this.nextHole();
+      }
     }
   }
 
