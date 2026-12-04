@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BALL_DT, carryAt, CLUBS, M2YD, moving, newBall, PUTTER, stepBall, YD2M } from '../src/golf/ball';
-import { buildCourse, FAIRWAY, GREEN, heightAt, outOfBounds, surfAt, TEE, WATER } from '../src/golf/course';
+import { buildCourse, FAIRWAY, GREEN, heightAt, outOfBounds, ROUGH, surfAt, TEE, WATER } from '../src/golf/course';
 import { GolfGame } from '../src/golf/game';
 import { SwingTracker } from '../src/golf/swing';
 
@@ -37,6 +37,46 @@ describe('golf: course', () => {
         expect(Math.hypot(t.x - h.tee.x, t.y - h.tee.y)).toBeGreaterThan(6);
       }
     }
+  });
+});
+
+describe('golf: spectators', () => {
+  it('crowds stand in the rough behind ropes at greens, tees and landing zones', () => {
+    expect(course.fans.length).toBeGreaterThan(200);
+    expect(course.ropes.length).toBeGreaterThan(9);
+    const kinds = new Set(course.fanGroups.map((g) => g.kind));
+    expect([...kinds].sort()).toEqual(['fairway', 'green', 'tee']);
+    for (const f of course.fans) {
+      expect(surfAt(course, f.x, f.y)).toBe(ROUGH);
+      expect(outOfBounds(course, f.x, f.y)).toBe(false);
+    }
+  });
+
+  it('a ball can hit one (FORE!), and you can\'t walk through them', () => {
+    const f = course.fans[0];
+    const b = newBall(f.x - 3, f.y, heightAt(course, f.x - 3, f.y) + 1);
+    b.vx = 20;
+    b.mode = 'flight';
+    for (let i = 0; i < 240 && b.mode === 'flight' && !b.hitFan; i++) stepBall(course, b, BALL_DT, { pin: course.holes[0].pinPos, wind: { x: 0, y: 0 }, trees: true, rng: () => 0.5 });
+    expect(b.hitFan).toBe(true);
+    const g = new GolfGame(course, 1);
+    expect(g.blocked(f.x, f.y, 0.3)).toBe(true);
+  });
+
+  it('the gallery cheers a holed shot and claps a good one', () => {
+    const g = new GolfGame(course, 2);
+    g.wind = { x: 0, y: 0 };
+    const pin = g.pin;
+    g.placeBall(pin.x - 2, pin.y, false);
+    g.player.x = g.ball.x;
+    g.player.y = g.ball.y + 1;
+    g.enterAddress();
+    g.aim = Math.atan2(pin.y - g.ball.y, pin.x - g.ball.x);
+    g.events = [];
+    g.swing({ peak: 0.5, tempo: 0.3, err: 0 });
+    for (let i = 0; i < 600 && g.mode === 'follow'; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+    const crowd = g.events.filter((e) => e.type === 'crowd');
+    expect(crowd.length).toBeGreaterThan(0);
   });
 });
 

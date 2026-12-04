@@ -1,5 +1,5 @@
 import { BALL_DT, BALL_R, CLUBS, M2FT, M2YD, moving, newBall, PUTT_RANGES, PUTTER, puttSpeed, stepBall, YD2M, type Ball, type Club } from './ball';
-import { BUNKER, clamp, FRINGE, GREEN, heightAt, mulberry32, nearTrees, normalAt, ROUGH, SURF, surfAt, TEE, WATER, type Course, type Hole, type Surface } from './course';
+import { BUNKER, clamp, FAIRWAY, FAN_R, FRINGE, GREEN, heightAt, mulberry32, nearFans, nearTrees, normalAt, ROUGH, SURF, surfAt, TEE, WATER, type Course, type Hole, type Surface } from './course';
 
 /**
  * A round of golf for one player: the hole you're on, your ball, your strokes, walking and
@@ -17,7 +17,10 @@ export type GolfEvent =
   | { type: 'land'; surf: Surface }
   | { type: 'big'; text: string; sub: string; dur: number }
   | { type: 'feedback'; text: string; dur: number }
-  | { type: 'hole' };
+  | { type: 'hole' }
+  /** the crowd reacts: everyone in a group of this hole (`kind` of group), or anyone near (x, y) */
+  | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number }
+  | { type: 'fore'; x: number; y: number };
 
 export interface Controls {
   /** -1..1 */
@@ -33,7 +36,7 @@ export const RUN = 7;
 export const CART_MAX = 17;
 /** how close you need to be to address the ball / get in the cart */
 export const ADDRESS_RANGE = 2.5;
-export const CART_RANGE = 4.5;
+export const CART_RANGE = 6;
 export const MAX_STROKES = 10;
 
 export interface Golfer {
@@ -93,6 +96,8 @@ export class GolfGame {
   /** aim direction (radians, 0 = east) */
   aim = 0;
   club = 0;
+  /** the club you last hit (you carry it around) */
+  lastClub = 0;
   puttIdx = 1;
   shot: ShotInfo | null = null;
   /** where the last shot was played from (for out of bounds: replay from there) */
@@ -349,6 +354,7 @@ export class GolfGame {
     b.carryX = b.carryY = null;
     b.bounces = 0;
     b.hitTree = false;
+    b.hitFan = false;
     b.lipped = false;
     b.apex = 0;
     b.dryX = b.x;
@@ -357,6 +363,7 @@ export class GolfGame {
     this.strokes++;
     this.mode = 'follow';
     this.shot = { club: c, power, err, tempo: sw.tempo };
+    this.lastClub = this.club;
     const shape = Math.abs(err) < 0.18 ? 'Straight' : err > 0 ? (err > 0.6 ? 'Big slice' : 'Fade') : err < -0.6 ? 'Big hook' : 'Draw';
     msg.unshift(`${Math.round(power * 100)}% power · ${tempoTag} (${sw.tempo.toFixed(2)}s)`);
     if (!c.putter) msg.push(shape + (curve < 0 ? ' (pulled)' : ''));
@@ -370,7 +377,14 @@ export class GolfGame {
     const m = b.mode;
     const c = this.shot?.club ?? this.currentClub;
     const h = this.current;
+    const crowd = (mood: 'cheer' | 'clap' | 'aww', dur: number, at: { x: number; y: number }, group?: 'green' | 'tee' | 'fairway', radius?: number) =>
+      this.emit({ type: 'crowd', mood, hole: group ? this.hole : undefined, group, x: at.x, y: at.y, radius, dur });
+    if (b.hitFan) {
+      this.emit({ type: 'fore', x: b.x, y: b.y });
+      this.emit({ type: 'feedback', text: "FORE! You hit a spectator. They'll live.", dur: 3.5 });
+    }
     if (m === 'holed') {
+      crowd('cheer', 4.5, this.pin, 'green');
       this.emit({ type: 'cup' });
       this.mode = 'holed';
       this.timer = 0;
@@ -385,6 +399,7 @@ export class GolfGame {
     if (m === 'water') {
       this.strokes++;
       this.emit({ type: 'splash' });
+      crowd('aww', 2.6, { x: b.dryX, y: b.dryY }, undefined, 90);
       // drop it a few metres back from where it went in, on the line it came from
       let bx = this.from.x - b.dryX;
       let by = this.from.y - b.dryY;
@@ -413,6 +428,16 @@ export class GolfGame {
       if (b.hitTree) parts.push('clipped a tree');
       if (b.lipped) parts.push('lipped out!');
       parts.push(`${this.fmtDist(this.pinDist())} ${c.putter ? 'left' : 'to pin'}`);
+      if (b.hitFan) parts.push('hit a spectator');
+      // the gallery has opinions
+      const pd = this.pinDist();
+      if (s === GREEN || s === FRINGE) {
+        if (c.putter) {
+          if (pd < 0.9 && dist > 2) crowd('aww', 2.4, this.pin, 'green');
+        } else if (pd < 1.2) crowd('cheer', 3.2, this.pin, 'green');
+        else if (pd < 5) crowd('clap', 3, this.pin, 'green');
+        else if (pd < 12) crowd('clap', 1.8, this.pin, 'green');
+      } else if (this.from.tee && !c.putter && s === FAIRWAY && dist > 178) crowd('clap', 2.6, this.from, 'tee');
       this.emit({ type: 'big', text: SURF[s].name, sub: parts.join(' · '), dur: 2.2 });
     }
     this.mode = 'result';
@@ -443,7 +468,7 @@ export class GolfGame {
     p.y = this.ball.y - Math.sin(a) * 1.6 - Math.cos(a) * 0.8;
     p.face = a;
     // the cart comes too, parked a few steps back (somewhere it fits)
-    for (const [back, side] of [[4, 3], [4, -3], [6, 0], [6, 4], [6, -4], [9, 0], [12, 0]]) {
+    for (const [back, side] of [[5, 4.5], [5, -4.5], [7, 3], [7, -3], [9, 0], [12, 0]]) {
       const x = this.ball.x - Math.cos(a) * back + Math.sin(a) * side;
       const y = this.ball.y - Math.sin(a) * back - Math.cos(a) * side;
       if (!this.blocked(x, y, 1.2) && surfAt(this.course, x, y) !== GREEN) {
@@ -481,6 +506,11 @@ export class GolfGame {
     const c = this.course;
     if (x < 2 || y < 2 || x > c.w - 2 || y > c.h - 2) return true;
     if (surfAt(c, x, y) === WATER) return true;
+    let fan = false;
+    nearFans(c, x, y, (f) => {
+      if (Math.hypot(f.x - x, f.y - y) < FAN_R + r) fan = true;
+    });
+    if (fan) return true;
     const ch = c.clubhouse;
     if (Math.abs(x - ch.x) < ch.w / 2 + r && Math.abs(y - ch.y) < ch.h / 2 + r) return true;
     let hit = false;

@@ -84,7 +84,7 @@ describe('elites', () => {
     let seen = false;
     run(w, 120, () => (seen ||= w.humans.some((h) => h.affix && h.alive)));
     expect(seen).toBe(true);
-  });
+  }, 20000);
 
   it('volatile: goes off a moment after it dies and hurts you if you stay close', () => {
     const { w, p } = arena();

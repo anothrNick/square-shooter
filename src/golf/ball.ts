@@ -1,4 +1,4 @@
-import { BUNKER, clamp, FAIRWAY, FRINGE, GREEN, heightAt, nearTrees, normalAt, outOfBounds, SURF, surfAt, WATER, type Course } from './course';
+import { BUNKER, clamp, FAIRWAY, FAN_H, FAN_R, FRINGE, GREEN, heightAt, nearFans, nearTrees, normalAt, outOfBounds, SURF, surfAt, WATER, type Course } from './course';
 
 /**
  * Golf ball physics: flight with drag, backspin lift, sidespin curve and wind; bounces and roll
@@ -134,13 +134,15 @@ export interface Ball {
   lipCD: number;
   bounces: number;
   hitTree: boolean;
+  /** hit a spectator (FORE!) */
+  hitFan: boolean;
   lipped: boolean;
   /** highest point of this flight, above where it started */
   apex: number;
 }
 
 export function newBall(x = 0, y = 0, z = 0): Ball {
-  return { x, y, z, vx: 0, vy: 0, vz: 0, sb: 0, ss: 0, bite: 0, mode: 'rest', t: 0, dryX: x, dryY: y, carryX: null, carryY: null, treeCD: 0, lipCD: 0, bounces: 0, hitTree: false, lipped: false, apex: 0 };
+  return { x, y, z, vx: 0, vy: 0, vz: 0, sb: 0, ss: 0, bite: 0, mode: 'rest', t: 0, dryX: x, dryY: y, carryX: null, carryY: null, treeCD: 0, lipCD: 0, bounces: 0, hitTree: false, hitFan: false, lipped: false, apex: 0 };
 }
 
 export interface StepOpts {
@@ -199,6 +201,28 @@ function treeCollide(c: Course, s: Ball, dt: number, rng: () => number) {
       s.treeCD = 0.25;
       s.hitTree = true;
     }
+  });
+  // spectators: a person-sized post the ball bounces off
+  if (s.treeCD > 0) return;
+  nearFans(c, s.x, s.y, (f) => {
+    if (s.treeCD > 0) return;
+    const dx = s.x - f.x;
+    const dy = s.y - f.y;
+    const d = Math.hypot(dx, dy);
+    if (d > FAN_R * f.s || s.z - heightAt(c, f.x, f.y) > FAN_H * f.s) return;
+    const nx = dx / (d || 1);
+    const ny = dy / (d || 1);
+    const vn = s.vx * nx + s.vy * ny;
+    if (vn < 0) {
+      s.vx -= 1.5 * vn * nx;
+      s.vy -= 1.5 * vn * ny;
+    }
+    s.vx *= 0.35;
+    s.vy *= 0.35;
+    s.vz = Math.min(s.vz * 0.3, 0.5);
+    s.sb = s.ss = 0;
+    s.treeCD = 0.2;
+    s.hitFan = true;
   });
 }
 

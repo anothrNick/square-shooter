@@ -144,7 +144,22 @@ export class Terrain {
           dirs[sIdx * 2 + 1] = hd.dy;
         }
       }
+    // light and texture change slowly (the height map is on a 2 m grid): work them out per 2×2
+    // pixel block (hill shading, broad patches, out of bounds), then per pixel only the colour
+    const B = 2;
+    const nb = px / B;
+    const shade = new Float32Array(nb * nb);
+    const patch = new Float32Array(nb * nb);
     const nrm = { x: 0, y: 0, z: 1 };
+    for (let by = 0; by < nb; by++)
+      for (let bx = 0; bx < nb; bx++) {
+        const wx = ox + (bx + 0.5) * B * m;
+        const wy = oy + (by + 0.5) * B * m;
+        normalAt(c, wx, wy, nrm);
+        const lit = nrm.x * LX + nrm.y * LY + nrm.z * LZ;
+        shade[by * nb + bx] = (1 + (lit - LZ) * SHADE) * (outOfBounds(c, wx, wy) ? 0.82 : 1);
+        patch[by * nb + bx] = vnoise(wx * 0.3, wy * 0.3) * 0.035 + vnoise(wx * 0.07 + 9, wy * 0.07) * 0.03;
+      }
     for (let py = 0; py < px; py++) {
       const wy = oy + (py + 0.5) * m;
       for (let pxi = 0; pxi < px; pxi++) {
@@ -165,9 +180,10 @@ export class Terrain {
           const across = -wx * dy + wy * dx;
           if (Math.floor(across / lane) % 2 === 0) [r, gg, b] = ALT[sf]!;
         }
-        // gentle variation: broad patches, a little fine grain
-        let k = 1 + vnoise(wx * 0.3, wy * 0.3) * 0.035 + vnoise(wx * 1.6, wy * 1.6) * (sf === ROUGH ? 0.035 : 0.012);
-        if (sf === ROUGH) k += vnoise(wx * 0.07 + 9, wy * 0.07) * 0.05;
+        const bi = Math.floor(py / B) * nb + Math.floor(pxi / B);
+        // gentle variation: broad patches, a little fine grain (a cheap hash, not noise)
+        const grain = ((((pxi * 73856093) ^ (py * 19349663) ^ (ox * 83492791)) >>> 0) % 1000) / 1000 - 0.5;
+        let k = 1 + patch[bi] + grain * (sf === ROUGH ? 0.05 : 0.018);
         if (edge) {
           if (sf === BUNKER) k *= 0.84;
           else if (sf === WATER) {
@@ -176,14 +192,9 @@ export class Terrain {
             b = 200;
           } else if (sf === GREEN) k *= 0.96;
         }
-        if (sf === WATER) k = 1 + vnoise(wx * 0.6 + 3, wy * 0.15) * 0.06;
-        // hill shading (water stays flat)
-        if (sf !== WATER) {
-          normalAt(c, wx, wy, nrm);
-          const lit = nrm.x * LX + nrm.y * LY + nrm.z * LZ;
-          k *= 1 + (lit - LZ) * SHADE;
-        }
-        if (outOfBounds(c, wx, wy)) k *= 0.82;
+        // (water stays flat: no hill shading)
+        if (sf === WATER) k = 1 + patch[bi] * 1.6;
+        else k *= shade[bi];
         const i = (py * px + pxi) * 4;
         d[i] = r * k;
         d[i + 1] = gg * k;

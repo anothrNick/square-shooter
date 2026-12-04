@@ -98,6 +98,33 @@ export interface Tree {
   tint: number;
 }
 
+/** Someone watching: stands behind the ropes near a green, a tee or a landing zone. */
+export interface Fan {
+  x: number;
+  y: number;
+  /** body size (0.9..1.12) */
+  s: number;
+  /** where they look by default (their group's focus) */
+  fx: number;
+  fy: number;
+  group: number;
+  shirt: string;
+  pants: string;
+  skin: string;
+  cap: boolean;
+  /** 0..1, so they don't all move in step */
+  phase: number;
+}
+export interface FanGroup {
+  hole: number;
+  kind: 'green' | 'tee' | 'fairway';
+  x: number;
+  y: number;
+}
+/** how tall and wide a spectator is, for the ball and for walking */
+export const FAN_H = 1.75;
+export const FAN_R = 0.28;
+
 export interface CourseDef {
   name: string;
   w: number;
@@ -125,6 +152,11 @@ export interface Course {
   clubhouse: { x: number; y: number; w: number; h: number };
   /** out of bounds: further than this from the edge of the map */
   margin: number;
+  fans: Fan[];
+  fanGroups: FanGroup[];
+  fanGrid: Map<number, Fan[]>;
+  /** rope lines in front of the crowds (each run is a polyline of stakes) */
+  ropes: { x: number; y: number }[][];
 }
 
 // --- noise ------------------------------------------------------------------------------------
@@ -336,46 +368,65 @@ export function surfAt(c: Course, x: number, y: number): Surface {
   let fair = false;
   for (const hl of c.holes) {
     if (!inBox(hl, x, y)) continue;
+    // (the wobbly edges only need noise near an edge: cheap distance checks first)
     for (const p of hl.pondPos) {
       const d = Math.hypot(x - p.x, y - p.y);
-      if (d < p.r + 1.5 * vnoise(x * 0.09, y * 0.09)) return WATER;
+      if (d < p.r + 1.5 && d < p.r + 1.5 * vnoise(x * 0.09, y * 0.09)) return WATER;
     }
     for (const b of hl.bunkerPos) {
       const d = Math.hypot(x - b.x, y - b.y);
-      if (d < b.r + 0.8 * vnoise(x * 0.25 + b.r, y * 0.25)) return BUNKER;
+      if (d < b.r + 0.8 && d < b.r + 0.8 * vnoise(x * 0.25 + b.r, y * 0.25)) return BUNKER;
     }
     const dg = Math.hypot(x - hl.green.x, y - hl.green.y);
-    const re = hl.gr + 1.2 * vnoise(x * 0.12 + hl.par * 7, y * 0.12);
-    if (dg < re) return GREEN;
-    if (dg < re + 1.8) return FRINGE;
+    if (dg < hl.gr + 3) {
+      const re = hl.gr + 1.2 * vnoise(x * 0.12 + hl.par * 7, y * 0.12);
+      if (dg < re) return GREEN;
+      if (dg < re + 1.8) return FRINGE;
+    }
     if (teeDist(hl, x, y) < 0.01) return TEE;
     if (!fair) {
       const k = corridor(hl, x, y);
       const df = k.d + Math.max(0, hl.fairStart - k.along) * 1.5;
-      if (k.along <= hl.length && df < hl.hw + 1.6 * vnoise(x * 0.05 + hl.num, y * 0.05)) fair = true;
+      if (k.along <= hl.length && df < hl.hw + 1.6 && df < hl.hw + 1.6 * vnoise(x * 0.05 + hl.num, y * 0.05)) fair = true;
     }
   }
   if (onPath(c, x, y)) return PATH;
   return fair ? FAIRWAY : ROUGH;
 }
 
+/** cart path segments by 16 m cell (so a lookup checks a handful, not all of them) */
+const pathIndex = new WeakMap<Course, Map<number, [{ x: number; y: number }, { x: number; y: number }][]>>();
+function pathSegs(c: Course, x: number, y: number) {
+  let idx = pathIndex.get(c);
+  if (!idx) {
+    idx = new Map();
+    for (const p of c.paths)
+      for (let i = 0; i < p.length - 1; i++) {
+        const a = p[i];
+        const b = p[i + 1];
+        // every cell the segment's box (plus a margin) touches
+        for (let gy = Math.floor((Math.min(a.y, b.y) - 5) / TG); gy <= Math.floor((Math.max(a.y, b.y) + 5) / TG); gy++)
+          for (let gx = Math.floor((Math.min(a.x, b.x) - 5) / TG); gx <= Math.floor((Math.max(a.x, b.x) + 5) / TG); gx++) {
+            const k = tkey(gx, gy);
+            let l = idx.get(k);
+            if (!l) idx.set(k, (l = []));
+            l.push([a, b]);
+          }
+      }
+    pathIndex.set(c, idx);
+  }
+  return idx.get(tkey(Math.floor(x / TG), Math.floor(y / TG))) ?? [];
+}
+
 export function onPath(c: Course, x: number, y: number, width = 1.3): boolean {
-  for (const p of c.paths) {
-    for (let i = 0; i < p.length - 1; i++) {
-      const a = p[i];
-      const b = p[i + 1];
-      const minx = Math.min(a.x, b.x) - width;
-      const maxx = Math.max(a.x, b.x) + width;
-      if (x < minx || x > maxx) continue;
-      const miny = Math.min(a.y, b.y) - width;
-      const maxy = Math.max(a.y, b.y) + width;
-      if (y < miny || y > maxy) continue;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const L2 = dx * dx + dy * dy || 1;
-      const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / L2, 0, 1);
-      if (Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t)) < width) return true;
-    }
+  for (const [a, b] of pathSegs(c, x, y)) {
+    if (x < Math.min(a.x, b.x) - width || x > Math.max(a.x, b.x) + width) continue;
+    if (y < Math.min(a.y, b.y) - width || y > Math.max(a.y, b.y) + width) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const L2 = dx * dx + dy * dy || 1;
+    const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / L2, 0, 1);
+    if (Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t)) < width) return true;
   }
   return false;
 }
@@ -444,10 +495,15 @@ export function buildCourse(def: CourseDef = HOLLOW_PINES): Course {
     paths: [],
     clubhouse: def.clubhouse,
     margin: 30,
+    fans: [],
+    fanGroups: [],
+    fanGrid: new Map(),
+    ropes: [],
   };
   for (let iy = 0; iy < rows; iy++) for (let ix = 0; ix < cols; ix++) c.height[iy * cols + ix] = shapeHeight(c, ix * cell, iy * cell);
   c.paths = cartPaths(c);
   plantTrees(c, mulberry32(def.seed));
+  placeFans(c, mulberry32(def.seed ^ 0x5eed));
   return c;
 }
 
@@ -534,4 +590,129 @@ export function holeDirAt(c: Course, x: number, y: number): { dx: number; dy: nu
     }
   }
   return out;
+}
+
+/** Spectators within reach of (x, y). */
+export function nearFans(c: Course, x: number, y: number, fn: (f: Fan) => void) {
+  const ix = Math.floor(x / TG);
+  const iy = Math.floor(y / TG);
+  for (let gy = iy - 1; gy <= iy + 1; gy++)
+    for (let gx = ix - 1; gx <= ix + 1; gx++) {
+      const list = c.fanGrid.get(tkey(gx, gy));
+      if (list) for (const f of list) fn(f);
+    }
+}
+
+const FAN_SHIRTS = ['#e63946', '#f1faee', '#a8dadc', '#457b9d', '#1d3557', '#ffb703', '#fb8500', '#2a9d8f', '#e9c46a', '#ffffff', '#264653', '#d62828', '#8ecae6', '#f4a261', '#6a4c93', '#90be6d', '#ff8fab'];
+const FAN_PANTS = ['#2b2d42', '#4a4e69', '#d6ccc2', '#1f2937', '#6b705c', '#bfb5a3', '#22333b', '#3d5a80'];
+const FAN_SKIN = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac', '#a0522d', '#7a4a2a', '#d9a27c'];
+
+/** Crowds behind ropes: round the back and sides of each green, behind each tee, and along the landing zone of the longer holes. */
+function placeFans(c: Course, rng: () => number) {
+  const pick = <T>(a: T[]) => a[Math.floor(rng() * a.length)];
+  const canStand = (x: number, y: number) => {
+    if (outOfBounds(c, x, y) || surfAt(c, x, y) !== ROUGH) return false;
+    for (const h of c.holes) {
+      for (const b of h.bunkerPos) if (Math.hypot(x - b.x, y - b.y) < b.r + 2.5) return false;
+      for (const p of h.pondPos) if (Math.hypot(x - p.x, y - p.y) < p.r + 10) return false;
+      if (Math.hypot(x - h.tee.x, y - h.tee.y) < 7.5) return false;
+    }
+    if (onPath(c, x, y, 2)) return false;
+    let ok = true;
+    nearTrees(c, x, y, (t) => {
+      if (Math.hypot(x - t.x, y - t.y) < t.trunk + 1.6) ok = false;
+    });
+    nearFans(c, x, y, (f) => {
+      if (Math.hypot(x - f.x, y - f.y) < 0.55) ok = false;
+    });
+    return ok;
+  };
+  const group = (hole: number, kind: FanGroup['kind'], x: number, y: number) => c.fanGroups.push({ hole, kind, x, y }) - 1;
+  const add = (g: number, x: number, y: number, fx: number, fy: number) => {
+    if (!canStand(x, y)) return;
+    const f: Fan = { x, y, s: 0.9 + rng() * 0.22, fx, fy, group: g, shirt: pick(FAN_SHIRTS), pants: pick(FAN_PANTS), skin: pick(FAN_SKIN), cap: rng() < 0.45, phase: rng() };
+    c.fans.push(f);
+    const k = tkey(Math.floor(x / TG), Math.floor(y / TG));
+    let list = c.fanGrid.get(k);
+    if (!list) c.fanGrid.set(k, (list = []));
+    list.push(f);
+  };
+  /** a rope along the stakes that have somewhere to stand (gaps where they don't) */
+  const rope = (pts: { x: number; y: number }[]) => {
+    let run: { x: number; y: number }[] = [];
+    for (const q of pts) {
+      if (canStand(q.x, q.y)) run.push(q);
+      else {
+        if (run.length > 1) c.ropes.push(run);
+        run = [];
+      }
+    }
+    if (run.length > 1) c.ropes.push(run);
+  };
+  c.holes.forEach((h, hi) => {
+    // round the green: back and sides (the approach stays open)
+    const last = h.segs[h.segs.length - 1];
+    const g = group(hi, 'green', h.green.x, h.green.y);
+    const span = 2;
+    const at = (r: number, a: number) => ({
+      x: h.green.x + (last.dx * Math.cos(a) - last.dy * Math.sin(a)) * r,
+      y: h.green.y + (last.dx * Math.sin(a) + last.dy * Math.cos(a)) * r,
+    });
+    const rr = h.gr + 7.5;
+    const ropePts: { x: number; y: number }[] = [];
+    for (let a = -span; a <= span + 1e-6; a += 3.5 / rr) ropePts.push(at(rr, a));
+    rope(ropePts);
+    for (let row = 0; row < 3; row++) {
+      const r = h.gr + 9 + row * 1.15;
+      for (let a = -span; a <= span; a += 1 / r) {
+        if (rng() > (row === 0 ? 0.78 : row === 1 ? 0.55 : 0.3)) continue;
+        const q = at(r + (rng() - 0.5) * 0.4, a + ((rng() - 0.5) * 0.3) / r);
+        add(g, q.x, q.y, h.green.x, h.green.y);
+      }
+    }
+    // behind the tee
+    const px = -h.tdy;
+    const py = h.tdx;
+    const tg = group(hi, 'tee', h.tee.x, h.tee.y);
+    const tr: { x: number; y: number }[] = [];
+    for (let k = -7; k <= 7; k += 3.5) tr.push({ x: h.tee.x - h.tdx * 10 + px * k, y: h.tee.y - h.tdy * 10 + py * k });
+    rope(tr);
+    for (let row = 0; row < 2; row++)
+      for (let k = -7; k <= 7; k += 1.05) {
+        if (rng() > (row ? 0.45 : 0.8)) continue;
+        const d = 11.5 + row * 1.15 + (rng() - 0.5) * 0.3;
+        add(tg, h.tee.x - h.tdx * d + px * k, h.tee.y - h.tdy * d + py * k, h.tee.x + h.tdx * 4, h.tee.y + h.tdy * 4);
+      }
+    // the landing zone of the longer holes, on whichever side has room
+    if (h.par >= 4) {
+      const along = Math.min(h.length - 60, 228);
+      let side = 1;
+      let best = -1;
+      for (const sd of [1, -1]) {
+        let n = 0;
+        for (let k = -24; k <= 24; k += 6) {
+          const q = alongHole(h, along + k);
+          const d = h.hw + 8.5;
+          if (canStand(q.x - q.dy * sd * d, q.y + q.dx * sd * d)) n++;
+        }
+        if (n > best) [best, side] = [n, sd];
+      }
+      const q0 = alongHole(h, along);
+      const fg = group(hi, 'fairway', q0.x - q0.dy * side * (h.hw + 9), q0.y + q0.dx * side * (h.hw + 9));
+      const fr: { x: number; y: number }[] = [];
+      for (let k = -26; k <= 26; k += 4) {
+        const q = alongHole(h, along + k);
+        const d = h.hw + 6.5;
+        fr.push({ x: q.x - q.dy * side * d, y: q.y + q.dx * side * d });
+      }
+      rope(fr);
+      for (let row = 0; row < 2; row++)
+        for (let k = -25; k <= 25; k += 1.1) {
+          if (rng() > (row ? 0.4 : 0.7)) continue;
+          const q = alongHole(h, along + k);
+          const d = h.hw + 8 + row * 1.15 + (rng() - 0.5) * 0.3;
+          add(fg, q.x - q.dy * side * d, q.y + q.dx * side * d, q.x, q.y);
+        }
+    }
+  });
 }

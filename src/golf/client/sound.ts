@@ -104,6 +104,102 @@ export class GolfSound {
     o.stop(t + 0.12);
   }
 
+  /** a practice swing cutting the air */
+  whoosh(power: number) {
+    const a = this.ctx;
+    if (!a || !this.on) return;
+    const t = a.currentTime;
+    const src = a.createBufferSource();
+    src.buffer = this.noise(0.35, 1);
+    const f = a.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 1.4;
+    f.frequency.setValueAtTime(500, t);
+    f.frequency.exponentialRampToValueAtTime(1800 + power * 900, t + 0.12);
+    f.frequency.exponentialRampToValueAtTime(400, t + 0.33);
+    const g = a.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.25 + power * 0.2, t + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t);
+  }
+
+  private clapBuf: AudioBuffer | null = null;
+  private crowdBuf: AudioBuffer | null = null;
+  /** The gallery: a cheer (with applause), applause, or a groan. `vol` 0..1 by distance. */
+  crowd(kind: 'cheer' | 'clap' | 'aww', vol: number) {
+    const a = this.ctx;
+    if (!a || !this.on || vol <= 0) return;
+    const t = a.currentTime;
+    if (kind === 'clap') {
+      this.clapBuf ??= this.noise(0.035);
+      for (let i = 0; i < 170; i++) {
+        const st = t + Math.pow(Math.random(), 1.5) * 2.6;
+        const src = a.createBufferSource();
+        src.buffer = this.clapBuf;
+        const f = a.createBiquadFilter();
+        f.type = 'bandpass';
+        f.frequency.value = 1100 + Math.random() * 1900;
+        f.Q.value = 0.9;
+        const g = a.createGain();
+        g.gain.value = vol * (0.18 + Math.random() * 0.16);
+        src.connect(f).connect(g).connect(a.destination);
+        src.start(st);
+      }
+      return;
+    }
+    if (!this.crowdBuf) {
+      const b = a.createBuffer(1, a.sampleRate * 4.5, a.sampleRate);
+      const d = b.getChannelData(0);
+      let l = 0;
+      for (let i = 0; i < d.length; i++) {
+        l = l * 0.6 + (Math.random() * 2 - 1) * 0.4;
+        d[i] = l;
+      }
+      this.crowdBuf = b;
+    }
+    const dur = kind === 'cheer' ? 3.6 : 2.3;
+    const src = a.createBufferSource();
+    src.buffer = this.crowdBuf;
+    const f = a.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 0.6;
+    f.frequency.setValueAtTime(kind === 'cheer' ? 750 : 520, t);
+    if (kind === 'aww') f.frequency.exponentialRampToValueAtTime(230, t + dur);
+    const g = a.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol * (kind === 'cheer' ? 1.1 : 0.7), t + 0.22);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t);
+    src.stop(t + dur + 0.1);
+    // a few voices on top
+    const voices = kind === 'cheer' ? 7 : 4;
+    for (let i = 0; i < voices; i++) {
+      const o = a.createOscillator();
+      o.type = 'sawtooth';
+      const st = t + Math.random() * (kind === 'cheer' ? 0.9 : 0.2);
+      const f0 = (kind === 'cheer' ? 320 : 260) + Math.random() * 260;
+      o.frequency.setValueAtTime(f0, st);
+      if (kind === 'cheer') {
+        o.frequency.linearRampToValueAtTime(f0 * 1.45, st + 0.35);
+        o.frequency.linearRampToValueAtTime(f0 * 1.1, st + 1);
+      } else o.frequency.exponentialRampToValueAtTime(f0 * 0.55, st + 1.4);
+      const lp = a.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1300;
+      const og = a.createGain();
+      og.gain.setValueAtTime(0.0001, st);
+      og.gain.exponentialRampToValueAtTime(vol * 0.045, st + 0.12);
+      og.gain.exponentialRampToValueAtTime(0.0001, st + 1.4);
+      o.connect(lp).connect(og).connect(a.destination);
+      o.start(st);
+      o.stop(st + 1.45);
+    }
+    if (kind === 'cheer') this.crowd('clap', vol * 0.8);
+  }
+
   /** a chirp now and then while you walk the course */
   bird() {
     const a = this.ctx;

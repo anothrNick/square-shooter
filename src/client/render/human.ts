@@ -111,6 +111,9 @@ interface Gear {
 const HEADBAND = { color: '#c62828', rects: [[0, 2, 10, 2], [-3, 3, 3, 2], [-5, 4, 3, 2]] as Rect4[] };
 
 const GEAR: Record<string, Gear> = {
+  // golf spectators: plain clothes, some in a cap
+  fan: {},
+  fan_cap: { head: [{ color: '#f4f4f0', rects: [[-1, -1, 12, 4]] }, { color: '#f4f4f0', rects: [[1, 2, 10, 2]], frontOnly: true }] },
   // golf: a cap, a polo collar, one white glove
   golfer: {
     head: [{ color: '#f4f4f0', rects: [[-1, -1, 12, 4]] }, { color: '#f4f4f0', rects: [[1, 2, 10, 2]], frontOnly: true }, { color: '#1d5fa8', rects: [[4, 0, 2, 2]], frontOnly: true }],

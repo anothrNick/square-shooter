@@ -1,6 +1,6 @@
-import { CLUBS, M2YD, PUTT_RANGES, carryAt } from '../ball';
-import { buildCourse, BUNKER, heightAt, ROUGH, SURF, type Course, type Tree } from '../course';
-import { ADDRESS_RANGE, fmtPar, GolfGame, type Controls } from '../game';
+import { CLUBS, M2YD, PUTT_RANGES, carryAt, type Club } from '../ball';
+import { buildCourse, BUNKER, heightAt, mulberry32, ROUGH, SURF, surfAt, vnoise, type Course, type Fan, type Tree } from '../course';
+import { ADDRESS_RANGE, fmtPar, GolfGame, type Controls, type GolfEvent } from '../game';
 import { SwingTracker } from '../swing';
 import { Terrain } from './terrain';
 import { GolfSound } from './sound';
@@ -47,6 +47,22 @@ export class GolfClient {
   private aimDrag: number | null = null;
   private stick: { id: number; x0: number; y0: number; x: number; y: number } | null = null;
   private swingTouch: number | null = null;
+  /** free roam: the swing being made is a practice swing (no ball) */
+  private practice = false;
+  /** seconds since a practice swing's impact, and how hard it was */
+  private practiceT = 1;
+  private practicePower = 1;
+  /** spectators drawn with the shooter's character art (made on first sight) */
+  private fanArt: (Human | undefined)[] = [];
+  /** what each crowd is doing: mood and how long */
+  private reacts = new Map<number, { mood: 'cheer' | 'clap' | 'aww'; t: number; dur: number }>();
+  /** grass and flowers, by 8 m cell (worked out the first time a cell is on screen) */
+  private decor = new Map<number, Decor[]>();
+  /** a gusty wind for the grass and trees: strength (0..1) and lean (-1..1, which way it pushes) */
+  /** the cart's front wheels (radians, for drawing) and how far its tyres have rolled */
+  private cartSteer = 0;
+  private cartRoll = 0;
+  private lastCartA = 0;
   private listeners: Listener[] = [];
   private sound = new GolfSound();
   private man: Human;
@@ -141,7 +157,14 @@ export class GolfClient {
     this.sound.unlock();
     if (this.paused) return;
     const g = this.game;
-    if (e.button === 0 && g.mode === 'address') this.swing.start(e.clientX, e.clientY);
+    if (e.button === 0 && g.mode === 'address') {
+      this.practice = false;
+      this.swing.start(e.clientX, e.clientY);
+    } else if (e.button === 0 && g.mode === 'free' && !g.player.inCart && !this.practicing()) {
+      // free roam: a practice swing with the club you're carrying
+      this.practice = true;
+      this.swing.start(e.clientX, e.clientY);
+    }
     if (e.button === 2 && g.mode === 'address') this.aimDrag = e.clientX;
   }
   private onMouseMove(e: MouseEvent) {
@@ -152,12 +175,26 @@ export class GolfClient {
     this.swingMove(e.clientX, e.clientY);
   }
   private onMouseUp(e: MouseEvent) {
-    if (e.button === 0 && this.swing.state !== 'idle') this.swing.cancel();
+    if (e.button === 0 && this.swing.state !== 'idle') {
+      this.swing.cancel();
+      this.practice = false;
+    }
     if (e.button === 2) this.aimDrag = null;
   }
   private swingMove(x: number, y: number) {
     const r = this.swing.move(x, y, performance.now());
-    if (r) this.game.swing(r);
+    if (!r) return;
+    if (!this.practice) return this.game.swing(r);
+    // a practice swing: just the swing, and how it felt
+    const c = CLUBS[this.game.lastClub];
+    this.practiceT = 0;
+    this.practicePower = Math.min(r.peak, 1.15);
+    this.sound.whoosh(this.practicePower);
+    const tempo = r.tempo < 0.12 ? 'Rushed' : r.tempo > 0.6 ? 'Too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'Perfect tempo' : 'Good tempo';
+    const shape = c.putter ? '' : Math.abs(r.err) < 0.18 ? ' · Straight' : r.err > 0 ? (r.err > 0.6 ? ' · Big slice' : ' · Fade') : r.err < -0.6 ? ' · Big hook' : ' · Draw';
+    this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}`;
+    this.el.fb.style.opacity = '1';
+    this.fbT = 2.5;
   }
   private onWheel(e: WheelEvent) {
     e.preventDefault();
@@ -202,6 +239,8 @@ export class GolfClient {
   }
 
   private controls(): Controls {
+    // (stand still for a practice swing)
+    if (this.practicing()) return { moveX: 0, moveY: 0, run: false };
     const k = this.keys;
     let mx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
     let my = (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0);
@@ -288,6 +327,14 @@ export class GolfClient {
         this.follow = 0;
         if (g.mode !== 'result') this.trail = [];
       }
+      this.practiceT = Math.min(2, this.practiceT + dt);
+      // the cart's wheels: turn toward how fast it's turning, roll with its speed
+      const turn = dt > 0 ? Math.atan2(Math.sin(g.cart.a - this.lastCartA), Math.cos(g.cart.a - this.lastCartA)) / dt : 0;
+      this.lastCartA = g.cart.a;
+      this.cartSteer += (Math.max(-0.5, Math.min(0.5, turn * 0.35)) - this.cartSteer) * Math.min(1, dt * 10);
+      this.cartRoll += g.cart.v * dt;
+      if (!this.practicing()) this.practice = this.swing.state !== 'idle' && this.practice;
+      for (const [k, r] of this.reacts) if ((r.t += dt) > r.dur + 0.6) this.reacts.delete(k);
       this.birdT -= dt;
       if (this.birdT < 0) {
         this.birdT = 7 + Math.random() * 14;
@@ -316,6 +363,8 @@ export class GolfClient {
         this.el.fb.style.opacity = '1';
         this.fbT = e.dur;
       } else if (e.type === 'hole') this.preview = null;
+      else if (e.type === 'crowd') this.crowdReacts(e);
+      else if (e.type === 'fore') this.sound.thud();
     }
     g.events = [];
   }
@@ -412,6 +461,8 @@ export class GolfClient {
     }
     this.cup(g.pin.x, g.pin.y);
     this.stakes(inView);
+    this.grass(x0, y0, x1, y1);
+    this.ropes(inView);
     if (g.mode === 'address') this.aimLine();
 
     // shadows
@@ -445,6 +496,7 @@ export class GolfClient {
       return false;
     };
     for (const t of trees) items.push({ y: t.y, draw: () => this.tree(t, fadeNear(t)) });
+    if (S > 3) c.fans.forEach((f, i) => inView(f.x, f.y) && items.push({ y: f.y, draw: () => this.fan(f, i) }));
     if (!p.inCart) items.push({ y: p.y, draw: () => this.golfer() });
     if (inView(g.cart.x, g.cart.y)) items.push({ y: g.cart.y, draw: () => this.cart() });
     if (inView(g.pin.x, g.pin.y)) items.push({ y: g.pin.y + 0.01, draw: () => this.flag() });
@@ -469,6 +521,7 @@ export class GolfClient {
       ctx.stroke();
     }
     if (ballUp) this.ball(b.x, b.y, lift);
+    this.pointer();
     ctx.restore();
   }
 
@@ -586,26 +639,33 @@ export class GolfClient {
     ctx.fillStyle = '#6b4a2b';
     ctx.fillRect(-5, -th - 4, 10, 5);
     const base = -th;
+    // the wind: the canopy leans and rocks, the top more than the bottom
+    const sw = this.sway(t.x, t.y) * 2.2;
     if (t.pine) {
       const c = [col(47, 122, 58), col(35, 95, 44)];
       for (let i = 0; i < 4; i++) {
         const w = 54 - i * 12;
         const y = base - 6 - i * 14;
+        ctx.save();
+        ctx.translate(Math.round(sw * (0.3 + i * 0.35)), 0);
         ctx.fillStyle = c[i % 2];
         ctx.fillRect(-w / 2, y - 12, w, 14);
         // light catches the left edge
         ctx.fillStyle = 'rgba(255,255,255,0.08)';
         ctx.fillRect(-w / 2, y - 12, 4, 14);
+        ctx.restore();
       }
     } else {
+      const lo = Math.round(sw * 0.5);
+      const hi = Math.round(sw);
       ctx.fillStyle = col(47, 115, 38);
-      ctx.fillRect(-30, base - 44, 60, 36);
-      ctx.fillRect(-22, base - 58, 44, 56);
+      ctx.fillRect(-30 + lo, base - 44, 60, 36);
+      ctx.fillRect(-22 + hi, base - 58, 44, 56);
       ctx.fillStyle = col(63, 143, 51);
-      ctx.fillRect(-24, base - 52, 40, 32);
-      ctx.fillRect(-14, base - 60, 26, 14);
+      ctx.fillRect(-24 + lo, base - 52, 40, 32);
+      ctx.fillRect(-14 + hi, base - 60, 26, 14);
       ctx.fillStyle = 'rgba(255,255,255,0.1)';
-      ctx.fillRect(-20, base - 50, 12, 8);
+      ctx.fillRect(-20 + hi, base - 50, 12, 8);
     }
     ctx.restore();
     ctx.globalAlpha = 1;
@@ -631,139 +691,452 @@ export class GolfClient {
     ctx.save();
     ctx.translate(this.sx(p.x), this.sy(p.y));
     ctx.scale(k, k);
-    const club = g.mode === 'address' || g.mode === 'follow' || g.mode === 'result';
     const back = h.facing[1] === 'b';
-    if (club && back) this.club(p);
+    const drawClub = () => {
+      if (g.mode === 'address' || g.mode === 'follow' || g.mode === 'result') {
+        // a real shot: the club sits behind the ball
+        const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
+        const th = g.mode === 'address' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, g.mode === 'result' ? 1 : this.follow, g.shot?.power ?? 1);
+        this.club(c, (g.ball.x - p.x) * ART_PPM, (g.ball.y - p.y) * ART_PPM, g.aim, th);
+      } else if (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') {
+        const c = CLUBS[g.lastClub];
+        if (this.practicing()) {
+          // a practice swing at an imaginary ball in front of you
+          const aim = p.face - Math.PI / 2;
+          const far = c.putter ? 0.55 : 0.75;
+          const th = this.swing.state !== 'idle' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, this.practiceT, this.practicePower);
+          this.club(c, fx * far * ART_PPM, fy * far * ART_PPM, aim, th);
+        } else this.carried(c, fx);
+      }
+    };
+    // (a club held at your side is beside you, so it's never hidden behind your back)
+    const carrying = (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') && !this.practicing();
+    if (back && !carrying) drawClub();
     drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time });
-    if (club && !back) this.club(p);
+    if (!back || carrying) drawClub();
     ctx.restore();
   }
 
-  /** The club, in the golfer's art space (31 units a metre, feet at 0,0). */
-  private club(p: { x: number; y: number }) {
-    const g = this.game;
-    const ctx = this.ctx;
-    const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
-    const hx = 0;
-    const hy = -27;
-    // at address the club head sits behind the ball
-    const bx = (g.ball.x - p.x) * ART_PPM;
-    const by = (g.ball.y - p.y) * ART_PPM;
-    const vx = bx - hx;
-    const vy = by - hy;
-    const len = Math.hypot(vx, vy) * (c.putter ? 0.96 : 1);
-    const a0 = Math.atan2(vy, vx);
-    const tx = Math.cos(g.aim);
-    const ty = Math.sin(g.aim);
-    // which way round takes the head away from the target
-    const s = vy * tx - vx * ty > 0 ? 1 : -1;
-    const top = c.putter ? 0.5 : 2.4;
+  /** where the club is `t` seconds after impact (the follow-through) */
+  private followTheta(c: Club, t: number, power: number) {
     const fin = c.putter ? 0.55 : 2.75;
-    let th = 0;
-    if (g.mode === 'address') th = this.swing.b * top;
-    else {
-      const t = Math.min(1, this.follow / 0.3);
-      const e = 1 - Math.pow(1 - t, 3);
-      th = -fin * e * Math.min(1, (g.shot?.power ?? 1) + 0.3);
-      if (g.mode === 'result') th = -fin * 0.9;
-    }
-    const a = a0 + s * th;
+    const e = 1 - Math.pow(1 - Math.min(1, t / 0.3), 3);
+    return -fin * e * Math.min(1, power + 0.3);
+  }
+
+  /** a practice swing is under way (or just finished) */
+  private practicing() {
+    return this.practice && (this.swing.state !== 'idle' || this.practiceT < 1);
+  }
+
+  /** Walking about: the last club you hit, held at your side with the head down by your feet. */
+  private carried(c: Club, fx: number) {
+    const ctx = this.ctx;
+    const side = fx >= 0 ? 1 : -1;
+    const bob = this.game.player.moving ? Math.sin(this.game.player.anim * 13) * 1.2 : 0;
+    const hx = side * 7;
+    const hy = -26 + bob;
+    const ex = side * 15;
+    const ey = -1 + bob * 0.5;
     ctx.strokeStyle = '#7d838c';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(hx, hy);
-    const ex = hx + Math.cos(a) * len;
-    const ey = hy + Math.sin(a) * len;
     ctx.lineTo(ex, ey);
     ctx.stroke();
-    // grip and head
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(hx + side * 1.8, hy + 5);
+    ctx.stroke();
+    this.clubHead(c, ex, ey, Math.atan2(ey - hy, ex - hx));
+  }
+
+  /** The club in the golfer's art space (31 units a metre, feet at 0,0), from the hands toward a ball at (bx, by), turned back by `th`. */
+  private club(c: Club, bx: number, by: number, aim: number, th: number) {
+    const ctx = this.ctx;
+    const hx = 0;
+    const hy = -27;
+    const vx = bx - hx;
+    const vy = by - hy;
+    const len = Math.hypot(vx, vy) * (c.putter ? 0.96 : 1);
+    const a0 = Math.atan2(vy, vx);
+    // which way round takes the head away from the target
+    const s = vy * Math.cos(aim) - vx * Math.sin(aim) > 0 ? 1 : -1;
+    const a = a0 + s * th;
+    const ex = hx + Math.cos(a) * len;
+    const ey = hy + Math.sin(a) * len;
+    ctx.strokeStyle = '#7d838c';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    // grip
     ctx.strokeStyle = '#222';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(hx, hy);
     ctx.lineTo(hx + Math.cos(a) * 6, hy + Math.sin(a) * 6);
     ctx.stroke();
+    this.clubHead(c, ex, ey, a);
+  }
+
+  private clubHead(c: Club, x: number, y: number, a: number) {
+    const ctx = this.ctx;
     ctx.fillStyle = c.head === 'wood' ? '#2a2a2e' : '#d8dadf';
     ctx.beginPath();
-    ctx.ellipse(ex, ey, c.head === 'wood' ? 3.4 : c.putter ? 3 : 2.4, c.head === 'wood' ? 2.6 : 1.6, a + Math.PI / 2, 0, Math.PI * 2);
+    ctx.ellipse(x, y, c.head === 'wood' ? 3.4 : c.putter ? 3 : 2.4, c.head === 'wood' ? 2.6 : 1.6, a + Math.PI / 2, 0, Math.PI * 2);
     ctx.fill();
   }
 
+  // --- spectators, ropes, ground cover, wind ---------------------------------------------------
+
+  /** How far something sways in the wind right now (about -1..1): leaning downwind, rocking in gusts. */
+  private sway(x: number, y: number) {
+    const g = this.game;
+    const w = Math.min(1, Math.hypot(g.wind.x, g.wind.y) / 6.5);
+    const lean = Math.max(-1, Math.min(1, g.wind.x / 6.5));
+    const t = g.time;
+    const gust = 0.55 + 0.45 * Math.sin(t * 0.6 + x * 0.004) * Math.sin(t * 0.37 + y * 0.003);
+    return lean * 0.5 * gust + Math.sin(t * (1.6 + w * 1.6) + x * 0.35 + y * 0.21) * (0.12 + 0.4 * w) * gust;
+  }
+
+  private crowdReacts(e: Extract<GolfEvent, { type: 'crowd' }>) {
+    const c = this.course;
+    let near = Infinity;
+    c.fanGroups.forEach((grp, i) => {
+      const hit = e.group ? grp.hole === e.hole && grp.kind === e.group : Math.hypot(grp.x - e.x, grp.y - e.y) < (e.radius ?? 60);
+      if (!hit) return;
+      this.reacts.set(i, { mood: e.mood, t: 0, dur: e.dur });
+      near = Math.min(near, Math.hypot(grp.x - this.cam.x, grp.y - this.cam.y));
+    });
+    if (near < Infinity) this.sound.crowd(e.mood, Math.min(1, Math.max(0.12, 1.1 - near / 260)));
+  }
+
+  /** A spectator: the shooter's character art in everyday clothes, watching the ball (or you). */
+  private fan(f: Fan, i: number) {
+    const ctx = this.ctx;
+    const g = this.game;
+    const h = (this.fanArt[i] ??= artHuman(1000 + i, f.cap ? 'fan_cap' : 'fan', { shirt: f.shirt, pants: f.pants, skin: f.skin }));
+    let tx = f.fx;
+    let ty = f.fy;
+    if (g.mode === 'follow') [tx, ty] = [g.ball.x, g.ball.y];
+    else if (Math.hypot(g.player.x - f.x, g.player.y - f.y) < 35) [tx, ty] = [g.player.x, g.player.y];
+    const dx = tx - f.x;
+    const dy = ty - f.y;
+    h.facing = `${dx >= 0 ? 'r' : 'l'}${dy >= -0.5 ? 'f' : 'b'}` as Human['facing'];
+    // cheering: jumping up and down; applause: a little bounce
+    const r = this.reacts.get(f.group);
+    let hop = 0;
+    if (r && r.t < r.dur && r.t > f.phase * 0.4) {
+      if (r.mood === 'cheer') hop = Math.abs(Math.sin(r.t * 9 + f.phase * 6)) * 6;
+      else if (r.mood === 'clap') hop = Math.abs(Math.sin(r.t * 16 + f.phase * 6)) * 1.2;
+    }
+    h.x = -8;
+    h.y = -53 - hop;
+    const k = (this.S / ART_PPM) * f.s;
+    ctx.save();
+    ctx.translate(this.sx(f.x), this.sy(f.y));
+    ctx.scale(k, k);
+    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time + f.phase * 5 });
+    ctx.restore();
+  }
+
+  /** White stakes with a yellow rope slung between them, in front of the crowds. */
+  private ropes(inView: (x: number, y: number) => boolean) {
+    const S = this.S;
+    if (S < 3) return;
+    const ctx = this.ctx;
+    for (const run of this.course.ropes) {
+      if (!run.some((q) => inView(q.x, q.y))) continue;
+      ctx.strokeStyle = '#f3df6b';
+      ctx.lineWidth = Math.max(1, 0.05 * S);
+      ctx.beginPath();
+      for (let i = 0; i < run.length - 1; i++) {
+        const a = run[i];
+        const b = run[i + 1];
+        ctx.moveTo(this.sx(a.x), this.sy(a.y, 0.86));
+        ctx.quadraticCurveTo(this.sx((a.x + b.x) / 2), this.sy((a.y + b.y) / 2, 0.62), this.sx(b.x), this.sy(b.y, 0.86));
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#f5f5f5';
+      const w = Math.max(1.5, 0.08 * S);
+      for (const q of run) ctx.fillRect(this.sx(q.x) - w / 2, this.sy(q.y, 0.95), w, 0.95 * S * ZF);
+    }
+  }
+
+  /** Grass tufts, clumps of long grass and wildflowers in the rough, all leaning and rocking in the wind. */
+  private grass(x0: number, y0: number, x1: number, y1: number) {
+    const S = this.S;
+    if (S < 7) return;
+    const ctx = this.ctx;
+    const k = S / ART_PPM;
+    const CELL = 8;
+    const FLOWERS = ['#ffffff', '#ffd54a', '#e57373', '#ba68c8'];
+    for (let cy = Math.floor(y0 / CELL); cy <= Math.floor(y1 / CELL); cy++)
+      for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) {
+        const key = cy * 1000 + cx;
+        let list = this.decor.get(key);
+        if (!list) this.decor.set(key, (list = this.plant(cx, cy, CELL)));
+        for (const d of list) {
+          const X = this.sx(d.x);
+          const Y = this.sy(d.y);
+          const sw = this.sway(d.x, d.y);
+          if (d.kind === 2) {
+            // a flower on a stem
+            const h = (5 + d.v * 3) * k;
+            const tip = sw * 2 * k;
+            ctx.fillStyle = '#3e7a2c';
+            ctx.fillRect(X, Y - h, Math.max(1, k), h);
+            ctx.fillStyle = FLOWERS[Math.floor(d.v * 97) % 4];
+            ctx.fillRect(X - k + tip, Y - h - 2 * k, 3 * k, 3 * k);
+            continue;
+          }
+          const long = d.kind === 1;
+          const blades = long ? 5 : 3;
+          for (let b = 0; b < blades; b++) {
+            const h = (long ? 9 + ((d.v * 7 + b * 3) % 6) : 4 + ((d.v * 5 + b) % 3)) * k;
+            const bx = X + (b - (blades - 1) / 2) * 2 * k;
+            const lean = sw * (long ? 4 : 1.5) * k * (0.7 + 0.3 * ((b * 0.37 + d.v) % 1));
+            ctx.fillStyle = b % 2 ? (long ? '#4f8f33' : '#5a9a3e') : long ? '#69a845' : '#4b8a34';
+            // a blade: the bottom half stands, the top half bends with the wind
+            ctx.fillRect(bx, Y - h / 2, Math.max(1, 2 * k), h / 2);
+            ctx.fillRect(bx + lean, Y - h, Math.max(1, 2 * k), h / 2 + 1);
+          }
+        }
+      }
+    if (this.decor.size > 4000) this.decor.clear();
+  }
+
+  /** What grows in one 8 m cell (the same every time: seeded by the cell). */
+  private plant(cx: number, cy: number, cell: number): Decor[] {
+    const c = this.course;
+    const rng = mulberry32((cx * 73856093) ^ (cy * 19349663) ^ c.def.seed);
+    const out: Decor[] = [];
+    // long grass grows in patches; flowers in drifts
+    const mx = (cx + 0.5) * cell;
+    const my = (cy + 0.5) * cell;
+    const longPatch = vnoise(mx * 0.03 + 5, my * 0.03) > 0.15;
+    const flowerPatch = vnoise(mx * 0.05 - 3, my * 0.05 + 8) > 0.35;
+    const n = longPatch ? 16 : 7;
+    for (let i = 0; i < n; i++) {
+      const x = (cx + rng()) * cell;
+      const y = (cy + rng()) * cell;
+      const v = rng();
+      const roll = rng();
+      if (surfAt(c, x, y) !== ROUGH) continue;
+      const kind: Decor['kind'] = flowerPatch && roll < 0.35 ? 2 : longPatch && roll < 0.8 ? 1 : 0;
+      out.push({ x, y, kind, v });
+    }
+    return out.sort((a, b) => a.y - b.y);
+  }
+
+  /** Off-screen, where you're headed: your ball (or, once you've holed out, the next tee). */
+  private pointer() {
+    const g = this.game;
+    if (g.mode !== 'free' || g.ball.mode !== 'rest') return;
+    const ctx = this.ctx;
+    const tx = this.sx(g.ball.x);
+    const ty = this.sy(g.ball.y);
+    const d = Math.hypot(g.player.x - g.ball.x, g.player.y - g.ball.y);
+    if (d < ADDRESS_RANGE * 2) return;
+    const label = `${g.onTee ? `Hole ${g.hole + 1} tee` : 'Your ball'} · ${Math.round(d * M2YD)} yd`;
+    // (kept clear of the HUD panels at the top)
+    const L = 60;
+    const T = 150;
+    const R = this.vw - 60;
+    const B = this.vh - 80;
+    ctx.save();
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    if (tx > L && tx < R && ty > T && ty < B) {
+      // on screen: a bobbing marker over it
+      const bob = Math.sin(g.time * 4) * 3;
+      const y = ty - 22 + bob;
+      ctx.fillStyle = '#f4d03f';
+      ctx.strokeStyle = '#1b2a12';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tx, y + 10);
+      ctx.lineTo(tx - 8, y);
+      ctx.lineTo(tx + 8, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      if (g.onTee) this.tag(label, tx, y - 8);
+      ctx.restore();
+      return;
+    }
+    // off screen: an arrow on the edge, pointing the way
+    const cx = this.vw / 2;
+    const cy = this.vh / 2;
+    const a = Math.atan2(ty - cy, tx - cx);
+    const t = Math.min(Math.abs((Math.cos(a) > 0 ? R - cx : L - cx) / (Math.cos(a) || 1e-6)), Math.abs((Math.sin(a) > 0 ? B - cy : T - cy) / (Math.sin(a) || 1e-6)));
+    const ax = cx + Math.cos(a) * t;
+    const ay = cy + Math.sin(a) * t;
+    ctx.translate(ax, ay);
+    ctx.save();
+    ctx.rotate(a);
+    ctx.fillStyle = '#f4d03f';
+    ctx.strokeStyle = '#1b2a12';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(18, 0);
+    ctx.lineTo(-8, -13);
+    ctx.lineTo(-3, 0);
+    ctx.lineTo(-8, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    // the label sits on the inside of the arrow
+    this.tag(label, -Math.cos(a) * 34, -Math.sin(a) * 26 + 4);
+    ctx.restore();
+  }
+
+  private tag(text: string, x: number, y: number) {
+    const ctx = this.ctx;
+    const w = ctx.measureText(text).width + 14;
+    ctx.fillStyle = 'rgba(8,22,14,0.75)';
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - 14, w, 20, 8);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(text, x, y + 1);
+  }
+
+  // --- the golf cart -------------------------------------------------------------------------
+
+  /** The cart, in the same 3/4 view: chassis and wheels (the front ones steer), seats, the bag on the back, the driver, the canopy on its posts. */
   private cart() {
     const g = this.game;
     const k = g.cart;
     const ctx = this.ctx;
     const S = this.S;
     const X = this.sx(k.x);
-    const Y = this.sy(k.y);
+    // a little bounce over the rough
+    const rough = surfAt(this.course, k.x, k.y) === ROUGH;
+    const bounce = Math.abs(k.v) > 0.5 ? Math.sin(g.time * 22) * (rough ? 0.035 : 0.012) * Math.min(1, Math.abs(k.v) / 8) : 0;
+    const Y = this.sy(k.y, bounce);
+    const steer = this.cartSteer;
+    const ca = Math.cos(k.a);
+    const sa = Math.sin(k.a);
+    /** a point on the cart (metres: forward, right) to the screen, `up` metres off the ground */
+    const P = (f: number, r: number, up = 0): [number, number] => [this.sx(k.x + ca * f - sa * r), this.sy(k.y + sa * f + ca * r, up + bounce)];
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.save();
+    ctx.translate(this.sx(k.x) + 0.35 * S, this.sy(k.y) + 0.3 * S);
+    ctx.rotate(k.a);
+    roundRect(ctx, -1.35 * S, -0.72 * S, 2.7 * S, 1.44 * S, 0.3 * S);
+    ctx.fill();
+    ctx.restore();
     ctx.save();
     ctx.translate(X, Y);
-    // shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    ctx.save();
-    ctx.translate(0.3 * S, 0.25 * S);
-    ctx.rotate(k.a);
-    ctx.fillRect(-1.3 * S, -0.7 * S, 2.6 * S, 1.4 * S);
-    ctx.restore();
     ctx.rotate(k.a);
     ctx.scale(S, S);
-    // wheels
-    ctx.fillStyle = '#1e1e1e';
-    for (const [wx, wy] of [[0.8, -0.66], [0.8, 0.66], [-0.8, -0.66], [-0.8, 0.66]]) ctx.fillRect(wx - 0.24, wy - 0.12, 0.48, 0.24);
-    // body
-    ctx.fillStyle = '#efece2';
-    roundRect(ctx, -1.2, -0.62, 2.4, 1.24, 0.25);
-    ctx.fill();
-    ctx.fillStyle = '#d9d5c6';
-    roundRect(ctx, 0.55, -0.56, 0.6, 1.12, 0.2);
-    ctx.fill();
-    // seat and the bag on the back
-    ctx.fillStyle = '#2b2b2b';
-    ctx.fillRect(-0.45, -0.55, 0.62, 1.1);
-    ctx.fillStyle = '#1d5fa8';
-    ctx.fillRect(-1.15, -0.32, 0.42, 0.64);
-    ctx.fillStyle = '#c9ccd1';
-    ctx.fillRect(-1.1, -0.22, 0.12, 0.12);
-    ctx.fillRect(-1.0, 0.04, 0.12, 0.12);
-    ctx.restore();
-    // the driver
-    if (g.player.inCart) {
-      const hx = k.x + Math.cos(k.a) * -0.1 + Math.cos(k.a - Math.PI / 2) * 0.28;
-      const hy = k.y + Math.sin(k.a) * -0.1 + Math.sin(k.a - Math.PI / 2) * 0.28;
-      ctx.fillStyle = this.man.colors.shirt;
-      ctx.beginPath();
-      ctx.arc(this.sx(hx), this.sy(hy, 0.9), 0.26 * S, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = this.man.colors.skin;
-      ctx.beginPath();
-      ctx.arc(this.sx(hx), this.sy(hy, 1.35), 0.17 * S, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#f4f4f0';
-      ctx.beginPath();
-      ctx.arc(this.sx(hx), this.sy(hy, 1.45), 0.17 * S, Math.PI, 0);
-      ctx.fill();
+    // wheels (front ones turned with the steering), with a tread line that rolls
+    for (const [wx, wy, front] of [[0.8, -0.66, 1], [0.8, 0.66, 1], [-0.8, -0.66, 0], [-0.8, 0.66, 0]] as [number, number, number][]) {
+      ctx.save();
+      ctx.translate(wx, wy);
+      if (front) ctx.rotate(steer);
+      ctx.fillStyle = '#1b1b1b';
+      ctx.fillRect(-0.25, -0.13, 0.5, 0.26);
+      ctx.fillStyle = '#3a3a3a';
+      const roll = ((this.cartRoll % 0.25) + 0.25) % 0.25;
+      ctx.fillRect(-0.25 + roll, -0.13, 0.04, 0.26);
+      ctx.fillStyle = '#9aa0a6';
+      ctx.fillRect(-0.06, -0.13, 0.12, 0.05);
+      ctx.restore();
     }
-    // the roof, up on its posts
-    ctx.save();
-    ctx.translate(X, this.sy(k.y, 1.75));
-    ctx.rotate(k.a);
-    ctx.scale(S, S);
-    ctx.fillStyle = 'rgba(38,98,58,0.92)';
-    roundRect(ctx, -0.75, -0.7, 1.75, 1.4, 0.15);
+    // body: a darker skirt, the white shell, the hood
+    ctx.fillStyle = '#c9c4b2';
+    roundRect(ctx, -1.22, -0.64, 2.44, 1.28, 0.26);
     ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.fillRect(-0.7, -0.65, 1.65, 0.3);
+    ctx.fillStyle = '#f2efe4';
+    roundRect(ctx, -1.16, -0.58, 2.32, 1.16, 0.22);
+    ctx.fill();
+    ctx.fillStyle = '#e4e0d2';
+    roundRect(ctx, 0.5, -0.52, 0.66, 1.04, 0.2);
+    ctx.fill();
+    // headlights and tail lights
+    ctx.fillStyle = '#ffe58a';
+    ctx.fillRect(1.08, -0.42, 0.08, 0.18);
+    ctx.fillRect(1.08, 0.24, 0.08, 0.18);
+    ctx.fillStyle = '#d2453a';
+    ctx.fillRect(-1.18, -0.44, 0.06, 0.14);
+    ctx.fillRect(-1.18, 0.3, 0.06, 0.14);
+    // floor, bench seat and backrest, dash and steering wheel
+    ctx.fillStyle = '#2b2b2b';
+    ctx.fillRect(-0.1, -0.5, 0.62, 1);
+    ctx.fillStyle = '#3d3d3d';
+    roundRect(ctx, -0.5, -0.52, 0.44, 1.04, 0.08);
+    ctx.fill();
+    ctx.fillStyle = '#4a4a4a';
+    ctx.fillRect(-0.56, -0.52, 0.1, 1.04);
+    ctx.fillStyle = '#1e1e1e';
+    ctx.fillRect(0.42, -0.5, 0.1, 1);
+    ctx.strokeStyle = '#111';
+    ctx.lineWidth = 0.06;
+    ctx.beginPath();
+    ctx.ellipse(0.32, -0.25, 0.08, 0.13, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    // the golf bag on the back, clubs sticking out
+    ctx.fillStyle = '#1d5fa8';
+    roundRect(ctx, -1.14, -0.3, 0.44, 0.6, 0.1);
+    ctx.fill();
+    ctx.fillStyle = '#163f6e';
+    ctx.fillRect(-1.14, -0.3, 0.44, 0.1);
+    ctx.fillStyle = '#d8dadf';
+    for (const [hx, hy] of [[-1.05, -0.18], [-0.92, 0.02], [-1.02, 0.16], [-0.86, -0.12]]) ctx.fillRect(hx, hy, 0.09, 0.09);
     ctx.restore();
-    ctx.strokeStyle = '#555';
-    ctx.lineWidth = Math.max(1, 0.06 * S);
-    for (const [ox, oy] of [[0.95, -0.6], [0.95, 0.6], [-0.7, -0.6], [-0.7, 0.6]]) {
-      const px = k.x + Math.cos(k.a) * ox - Math.sin(k.a) * oy;
-      const py = k.y + Math.sin(k.a) * ox + Math.cos(k.a) * oy;
+    // the driver, sitting on the left of the bench
+    if (g.player.inCart) {
+      const [hx, hy] = P(-0.22, -0.26, 0.55);
+      const m = this.man;
+      ctx.fillStyle = m.colors.shirt;
+      ctx.fillRect(hx - 0.24 * S, hy - 0.5 * S, 0.48 * S, 0.55 * S);
+      ctx.fillStyle = m.colors.skin;
+      ctx.fillRect(hx - 0.17 * S, hy - 0.86 * S, 0.34 * S, 0.34 * S);
+      ctx.fillStyle = '#f4f4f0';
+      ctx.fillRect(hx - 0.19 * S, hy - 0.92 * S, 0.38 * S, 0.12 * S);
+      // arms out to the wheel
+      const [wx, wy] = P(0.3, -0.25, 0.75);
+      ctx.strokeStyle = m.colors.skin;
+      ctx.lineWidth = Math.max(1.5, 0.1 * S);
       ctx.beginPath();
-      ctx.moveTo(this.sx(px), this.sy(py, 0.5));
-      ctx.lineTo(this.sx(px), this.sy(py, 1.75));
+      ctx.moveTo(hx, hy - 0.35 * S);
+      ctx.lineTo(wx, wy);
       ctx.stroke();
     }
+    // posts, then the canopy on top (green with a white trim), and the windscreen edge
+    ctx.strokeStyle = '#6c6c6c';
+    ctx.lineWidth = Math.max(1, 0.06 * S);
+    for (const [f, r] of [[0.62, -0.58], [0.62, 0.58], [-0.72, -0.58], [-0.72, 0.58]]) {
+      const [ax, ay] = P(f, r, 0.45);
+      const [bx, by] = P(f, r, 1.75);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    }
+    ctx.save();
+    ctx.translate(X, this.sy(k.y, 1.78 + bounce));
+    ctx.rotate(k.a);
+    ctx.scale(S, S);
+    ctx.fillStyle = '#f2efe4';
+    roundRect(ctx, -0.82, -0.74, 1.86, 1.48, 0.16);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(38,98,58,0.95)';
+    roundRect(ctx, -0.76, -0.68, 1.74, 1.36, 0.13);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(-0.7, -0.62, 1.62, 0.28);
+    ctx.fillStyle = 'rgba(160,210,235,0.35)';
+    ctx.fillRect(0.9, -0.62, 0.08, 1.24);
+    ctx.restore();
   }
 
   private flag() {
@@ -1160,16 +1533,22 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
 }
 
 /** Your golfer: your operator's face and skin in a polo, khakis and a cap. */
+/** Your golfer: your operator's face and skin in a polo, khakis and a cap. */
 function golferFor(lead: GunId): Human {
   const op = OPERATORS[lead];
   const polos = ['#1d5fa8', '#c0392b', '#2e8b57', '#6c4ab6', '#e67e22', '#f2f2f2'];
   const shirt = polos[Math.abs([...lead].reduce((s, ch) => s + ch.charCodeAt(0), 0)) % polos.length];
+  return artHuman(7, 'golfer', { shirt, pants: '#c9b68a', skin: op.skin });
+}
+
+/** A character for the shooter's renderer (only what drawing needs is meaningful). */
+function artHuman(id: number, look: string, colors: Human['colors']): Human {
   return {
-    id: 7,
+    id,
     team: 'player',
     kind: 'player',
-    name: op.callsign,
-    look: 'golfer',
+    name: '',
+    look,
     x: 0,
     y: 0,
     facing: 'rf',
@@ -1206,7 +1585,16 @@ function golferFor(lead: GunId): Human {
     suppressed: 0,
     still: 0,
     box: null,
-    colors: { shirt, pants: '#c9b68a', skin: op.skin },
+    colors,
     input: emptyInput(),
   } as Human;
+}
+
+/** A bit of ground cover: a grass tuft, a clump of long grass, or a flower. */
+interface Decor {
+  x: number;
+  y: number;
+  kind: 0 | 1 | 2;
+  /** 0..1, for size, colour and sway */
+  v: number;
 }
