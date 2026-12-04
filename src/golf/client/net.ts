@@ -50,7 +50,7 @@ export interface PlayerState {
 export type Fx =
   | { t: 'knock'; i: number; vx: number; vy: number; how: 'cart' | 'club' | 'ball' }
   /** a shot: how the ball left the club (so others can fly it smoothly), and how the swing went (for the caption) */
-  | { t: 'shot'; hole: number; club: number; power: number; tempo: number; err: number; wind: { x: number; y: number }; tee: boolean; b: [number, number, number, number, number, number, number, number, number]; roll: boolean }
+  | { t: 'shot'; hole: number; club: number; power: number; tempo: number; err: number; wind: { x: number; y: number }; tee: boolean; b: [number, number, number, number, number, number, number, number, number, number, number]; roll: boolean }
   | { t: 'crowd'; mood: 'cheer' | 'clap' | 'aww' | 'boo'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number; level?: number };
 
 /** golf's messages, inside { t: 'golf', m } */

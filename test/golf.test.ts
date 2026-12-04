@@ -282,6 +282,42 @@ describe('golf: a round', () => {
     expect(g.scores.reduce<number>((a, s) => a + (s ?? 0), 0)).toBeLessThan(36 + 30);
   });
 
+  it('spin: backspin checks a wedge up (or zips it back), topspin lets it run; the driver barely spins', () => {
+    const h = course.holes[0];
+    // a sand wedge from 70 m short of the green, straight at the pin
+    const play = (spin: number, clubId = 'SW') => {
+      const g = new GolfGame(course, 41);
+      g.wind = { x: 0, y: 0 };
+      const sx = h.green.x;
+      const sy = h.green.y + 72; // (hole 1 runs north: south of the green is the approach)
+      g.placeBall(sx, sy, false);
+      g.player.x = sx;
+      g.player.y = sy + 1;
+      g.enterAddress();
+      g.club = CLUBS.findIndex((c) => c.id === clubId);
+      g.aim = Math.atan2(h.green.y - sy, h.green.x - sx);
+      g.spin = spin;
+      g.swing({ peak: 0.95, tempo: 0.3, err: 0 });
+      let landY = 0;
+      for (let i = 0; i < 60 * 30 && g.mode === 'follow'; i++) {
+        const was = g.ball.mode;
+        g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+        if (was === 'flight' && g.ball.mode !== 'flight') landY = g.ball.y;
+      }
+      // how far past where it landed it finished (+ further on, - came back toward you)
+      return landY - g.ball.y;
+    };
+    const none = play(0);
+    const back = play(-1);
+    const top = play(1);
+    expect(back).toBeLessThan(none - 1);
+    expect(top).toBeGreaterThan(none + 1);
+    // the driver: hardly any difference
+    const g = new GolfGame(course, 42);
+    g.club = 0;
+    expect(g.spinControl(CLUBS[0])).toBeLessThan(g.spinControl(CLUBS[7]) / 3);
+  });
+
   it('skipping a shot lands it exactly where watching it would', () => {
     const play = (skip: boolean) => {
       const g = new GolfGame(course, 31);

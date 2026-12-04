@@ -126,6 +126,10 @@ export interface Ball {
   ss: number;
   /** extra grip on the first bounce (spin "biting") */
   bite: number;
+  /** backspin's pull-back (m/s) on the first bounce on short grass (the ball checks, or zips back) */
+  zip: number;
+  /** topspin: bounces keep more of their run (0..1, fading with each bounce) */
+  top: number;
   mode: BallMode;
   t: number;
   /** last place it was on dry land (for water drops) */
@@ -147,7 +151,7 @@ export interface Ball {
 }
 
 export function newBall(x = 0, y = 0, z = 0): Ball {
-  return { x, y, z, vx: 0, vy: 0, vz: 0, sb: 0, ss: 0, bite: 0, mode: 'rest', t: 0, dryX: x, dryY: y, carryX: null, carryY: null, treeCD: 0, lipCD: 0, bounces: 0, hitTree: false, hitFan: false, lipped: false, apex: 0 };
+  return { x, y, z, vx: 0, vy: 0, vz: 0, sb: 0, ss: 0, bite: 0, zip: 0, top: 0, mode: 'rest', t: 0, dryX: x, dryY: y, carryX: null, carryY: null, treeCD: 0, lipCD: 0, bounces: 0, hitTree: false, hitFan: false, lipped: false, apex: 0 };
 }
 
 export interface StepOpts {
@@ -291,12 +295,26 @@ export function stepBall(c: Course, s: Ball, dt: number, o: StepOpts) {
         let tx = s.vx - n.x * vn;
         let ty = s.vy - n.y * vn;
         let tz = s.vz - n.z * vn;
-        const bite = srf === GREEN || srf === FRINGE || srf === FAIRWAY ? s.bite : 0;
-        const keep = Math.max(0, 1 - S.fric - bite);
+        const short = srf === GREEN || srf === FRINGE || srf === FAIRWAY;
+        const bite = short ? s.bite : 0;
+        // topspin keeps the ball running through its bounces
+        const keep = Math.min(1, Math.max(0, 1 - S.fric - bite) + s.top * 0.3);
         tx *= keep;
         ty *= keep;
         tz *= keep;
         s.bite *= 0.3;
+        s.top *= 0.5;
+        // backspin on short grass: the ball checks up, and with enough of it, zips back
+        if (s.zip > 0 && short) {
+          const t = Math.hypot(tx, ty, tz);
+          if (t > 0.01) {
+            const k = (t - s.zip) / t;
+            tx *= k;
+            ty *= k;
+            tz *= k;
+          }
+        }
+        s.zip = 0;
         const nv = -vn * S.rest;
         s.vx = tx + n.x * nv;
         s.vy = ty + n.y * nv;

@@ -167,7 +167,7 @@ export class GolfSound {
     const voices = kind === 'cheer' ? 7 : 4;
     for (let i = 0; i < voices; i++) {
       const o = a.createOscillator();
-      o.type = 'sawtooth';
+      o.type = 'triangle';
       const st = t + Math.random() * (kind === 'cheer' ? 0.9 : 0.2);
       const f0 = (kind === 'cheer' ? 320 : 260) + Math.random() * 260;
       o.frequency.setValueAtTime(f0, st);
@@ -177,12 +177,12 @@ export class GolfSound {
       } else o.frequency.exponentialRampToValueAtTime(f0 * 0.55, st + 1.4);
       const lp = a.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 1300;
+      lp.frequency.value = 850;
       const og = a.createGain();
       og.gain.setValueAtTime(0.0001, st);
-      og.gain.exponentialRampToValueAtTime(vol * 0.045, st + 0.12);
+      og.gain.exponentialRampToValueAtTime(vol * 0.04, st + 0.12);
       og.gain.exponentialRampToValueAtTime(0.0001, st + 1.4);
-      o.connect(lp).connect(og).connect(a.destination);
+      o.connect(lp).connect(og).connect(this.crowdBus());
       o.start(st);
       o.stop(st + 1.45);
     }
@@ -194,12 +194,18 @@ export class GolfSound {
     if (this.bus) return this.bus;
     const a = this.ctx!;
     const bus = a.createGain();
+    // (rounds off the top end: crowds at a distance are soft, not hissy)
+    const soft = a.createBiquadFilter();
+    soft.type = 'lowpass';
+    soft.frequency.value = 3200;
+    soft.Q.value = 0.5;
     const wet = a.createGain();
     wet.gain.value = 0.28;
     const verb = a.createConvolver();
     verb.buffer = reverbImpulse(a, 1.4);
-    bus.connect(a.destination);
-    bus.connect(verb).connect(wet).connect(a.destination);
+    bus.connect(soft);
+    soft.connect(a.destination);
+    soft.connect(verb).connect(wet).connect(a.destination);
     this.bus = bus;
     return bus;
   }
@@ -218,14 +224,14 @@ export class GolfSound {
     f.frequency.value = 260;
     const g = a.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol * (0.35 + level * 0.1), t + 0.3);
+    g.gain.exponentialRampToValueAtTime(vol * (0.22 + level * 0.06), t + 0.3);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(f).connect(g).connect(a.destination);
+    src.connect(f).connect(g).connect(this.crowdBus());
     src.start(t);
     const voices = 3 + level * 2;
     for (let i = 0; i < voices; i++) {
       const o = a.createOscillator();
-      o.type = 'sawtooth';
+      o.type = 'triangle';
       const st = t + Math.random() * 0.4;
       const f0 = 110 + Math.random() * 70;
       o.frequency.setValueAtTime(f0 * 1.15, st);
@@ -238,12 +244,12 @@ export class GolfSound {
       lfo.connect(lg).connect(o.frequency);
       const lp = a.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 700;
+      lp.frequency.value = 480;
       const og = a.createGain();
       og.gain.setValueAtTime(0.0001, st);
-      og.gain.exponentialRampToValueAtTime(vol * 0.05, st + 0.25);
+      og.gain.exponentialRampToValueAtTime(vol * 0.045, st + 0.25);
       og.gain.exponentialRampToValueAtTime(0.0001, st + dur * 0.9);
-      o.connect(lp).connect(og).connect(a.destination);
+      o.connect(lp).connect(og).connect(this.crowdBus());
       o.start(st);
       lfo.start(st);
       o.stop(st + dur);
@@ -274,14 +280,14 @@ export class GolfSound {
   motor(speed: number) {
     const a = this.ctx;
     if (!a) return;
-    const want = this.on && speed > 0.2 ? Math.min(0.06, 0.012 + speed * 0.004) : 0;
+    const want = this.on && speed > 0.2 ? Math.min(0.03, 0.008 + speed * 0.0022) : 0;
     if (!this.motorOsc) {
       if (want === 0) return;
       const o = a.createOscillator();
-      o.type = 'sawtooth';
+      o.type = 'triangle';
       const f = a.createBiquadFilter();
       f.type = 'lowpass';
-      f.frequency.value = 900;
+      f.frequency.value = 400;
       const g = a.createGain();
       g.gain.value = 0;
       o.connect(f).connect(g).connect(a.destination);
@@ -289,8 +295,8 @@ export class GolfSound {
       [this.motorOsc, this.motorFilter, this.motorGain] = [o, f, g];
     }
     const t = a.currentTime;
-    this.motorOsc.frequency.setTargetAtTime(70 + speed * 14, t, 0.08);
-    this.motorFilter!.frequency.setTargetAtTime(500 + speed * 70, t, 0.08);
+    this.motorOsc.frequency.setTargetAtTime(55 + speed * 8, t, 0.1);
+    this.motorFilter!.frequency.setTargetAtTime(260 + speed * 22, t, 0.1);
     this.motorGain!.gain.setTargetAtTime(want, t, 0.12);
   }
 
@@ -305,15 +311,15 @@ export class GolfSound {
     ]) {
       for (const f0 of [415, 523]) {
         const o = a.createOscillator();
-        o.type = 'square';
+        o.type = 'triangle';
         o.frequency.value = f0;
         const lp = a.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.value = 1800;
+        lp.frequency.value = 1100;
         const g = a.createGain();
         g.gain.setValueAtTime(0.0001, t + st);
-        g.gain.exponentialRampToValueAtTime(0.07, t + st + 0.01);
-        g.gain.setValueAtTime(0.07, t + st + len - 0.03);
+        g.gain.exponentialRampToValueAtTime(0.06, t + st + 0.015);
+        g.gain.setValueAtTime(0.06, t + st + len - 0.04);
         g.gain.exponentialRampToValueAtTime(0.0001, t + st + len);
         o.connect(lp).connect(g).connect(a.destination);
         o.start(t + st);
@@ -359,8 +365,9 @@ export function clapSounds(a: BaseAudioContext): AudioBuffer[] {
     const buf = a.createBuffer(1, len, sr);
     const d = buf.getChannelData(0);
     // band-pass (RBJ biquad) at this clap's ring, and a one-pole low-pass for the thump
-    const f0 = 850 + Math.random() * 1900;
-    const q = 1.1 + Math.random() * 1.6;
+    // (warm: lower rings, less hiss)
+    const f0 = 620 + Math.random() * 1000;
+    const q = 0.9 + Math.random() * 1.0;
     const w = (2 * Math.PI * f0) / sr;
     const alpha = Math.sin(w) / (2 * q);
     const b0 = alpha;
@@ -372,12 +379,12 @@ export function clapSounds(a: BaseAudioContext): AudioBuffer[] {
     let y1 = 0;
     let y2 = 0;
     let lp = 0;
-    const tau = 0.006 + Math.random() * 0.008; // how quickly the crack dies away
-    const thump = 0.25 + Math.random() * 0.35;
+    const tau = 0.008 + Math.random() * 0.008; // how quickly the crack dies away
+    const thump = 0.45 + Math.random() * 0.4;
     let peak = 0;
     for (let i = 0; i < len; i++) {
       const t = i / sr;
-      const env = t < 0.0008 ? t / 0.0008 : Math.exp(-(t - 0.0008) / tau);
+      const env = t < 0.0015 ? t / 0.0015 : Math.exp(-(t - 0.0015) / tau);
       const x = (Math.random() * 2 - 1) * env;
       const y = (b0 * x - b0 * x2 - a1 * y1 - a2 * y2) / a0;
       x2 = x1;
@@ -385,7 +392,7 @@ export function clapSounds(a: BaseAudioContext): AudioBuffer[] {
       y2 = y1;
       y1 = y;
       lp += (x - lp) * 0.08;
-      const sample = y * 2.2 + x * 0.35 + lp * thump * Math.exp(-t / 0.012) * 3;
+      const sample = y * 2 + x * 0.06 + lp * thump * Math.exp(-t / 0.014) * 3;
       d[i] = sample;
       peak = Math.max(peak, Math.abs(sample));
     }
@@ -403,7 +410,7 @@ export function clapSounds(a: BaseAudioContext): AudioBuffer[] {
 export function applause(a: BaseAudioContext, out: AudioNode, claps: AudioBuffer[], vol: number, dur: number, clappers: number) {
   const t0 = a.currentTime;
   // more people: each one quieter (the sum stays about as loud)
-  const each = (vol * 2.6) / Math.sqrt(clappers);
+  const each = (vol * 1.8) / Math.sqrt(clappers);
   for (let c = 0; c < clappers; c++) {
     const rate = 3.4 + Math.random() * 2.8;
     const start = t0 + Math.random() * 0.3 + (Math.random() < 0.25 ? Math.random() * 0.5 : 0);

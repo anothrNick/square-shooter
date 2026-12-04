@@ -364,6 +364,10 @@ export class GolfClient {
       if (g.currentClub.putter) {
         if (this.take('KeyW') || this.take('ArrowUp')) g.changePutt(1);
         if (this.take('KeyS') || this.take('ArrowDown')) g.changePutt(-1);
+      } else {
+        // spin: W toward topspin, S toward backspin
+        if (this.take('KeyW') || this.take('ArrowUp')) g.changeSpin(0.25);
+        if (this.take('KeyS') || this.take('ArrowDown')) g.changeSpin(-0.25);
       }
       if (this.swing.state === 'idle') {
         const fine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.2 : 1;
@@ -1060,12 +1064,12 @@ export class GolfClient {
   /** Someone else's shot: fly it here from how it left the club (smooth, unlike their 10-a-second updates). */
   private otherShot(id: number, fx: Extract<Fx, { t: 'shot' }>) {
     const f = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-    if (!Array.isArray(fx.b) || fx.b.length !== 9) return;
+    if (!Array.isArray(fx.b) || fx.b.length !== 11) return;
     const hole = Math.max(0, Math.min(this.course.holes.length - 1, Math.floor(f(fx.hole))));
     const club = CLUBS[Math.max(0, Math.min(CLUBS.length - 1, Math.floor(f(fx.club))))];
-    const [x, y, z, vx, vy, vz, sb, ss, bite] = fx.b.map(f);
+    const [x, y, z, vx, vy, vz, sb, ss, bite, zip, top] = fx.b.map(f);
     const b = newBall(x, y, z);
-    Object.assign(b, { vx, vy, vz, sb, ss, bite, mode: fx.roll ? 'roll' : 'flight', dryX: x, dryY: y });
+    Object.assign(b, { vx, vy, vz, sb, ss, bite, zip, top, mode: fx.roll ? 'roll' : 'flight', dryX: x, dryY: y });
     this.ghosts.set(id, { b, fromX: x, fromY: y, club, hole, wind: { x: f(fx.wind?.x), y: f(fx.wind?.y) }, trail: [], done: false, doneT: 0 });
     if (this.watch === id) {
       const r = this.net?.others.get(id);
@@ -1791,199 +1795,110 @@ export class GolfClient {
 
   /** The cart, in the same 3/4 view: chassis and wheels (the front ones steer), seats, the bag on the back, the driver, the canopy on its posts. */
   /**
-   * The golf cart, built the way the shooter draws things in 3/4 view: solid shapes stacked by
-   * height (each one's outline drawn at its bottom in a darker shade, then at its top, so the sides
-   * show). Tyres (the front ones steer), a body with a stripe in the driver's colour, the floor,
-   * a bench seat and backrest, the dash and wheel, a bag of clubs on the back, the driver, posts and
-   * a canopy (see-through with someone aboard). `lean`: body roll in turns; `brake`: lights.
+   * The golf cart, in the same flat, blocky style as everything else: it faces one of eight
+   * directions (like a pre-drawn sprite), and every part is a square block drawn the way the
+   * shooter draws a crate: a darker side band, then a flat top. Tyres, a body with a stripe in the
+   * driver's colour, seat and backrest, dash, a bag of clubs, the driver, posts and a roof (which
+   * fades a little when you're the one driving). `lean`: body roll in turns; `brake`: tail lights.
    */
-  private cart(k: { x: number; y: number; a: number; v: number }, driver: Human['colors'] | null, steer: number, rollDist: number, opts: { lean?: number; brake?: boolean; stripe?: string; mine?: boolean } = {}) {
+  private cart(k: { x: number; y: number; a: number; v: number }, driver: Human['colors'] | null, _steer: number, _rollDist: number, opts: { lean?: number; brake?: boolean; stripe?: string; mine?: boolean } = {}) {
     const g = this.game;
     const ctx = this.ctx;
     const S = this.S;
-    const ca = Math.cos(k.a);
-    const sa = Math.sin(k.a);
-    // a little bounce over the rough
+    // eight directions, like a sprite
+    const a8 = Math.round(k.a / (Math.PI / 4)) * (Math.PI / 4);
+    const ca = Math.cos(a8);
+    const sa = Math.sin(a8);
     const rough = surfAt(this.course, k.x, k.y) === ROUGH;
-    const bounce = Math.abs(k.v) > 0.5 ? Math.sin(g.time * 22) * (rough ? 0.035 : 0.012) * Math.min(1, Math.abs(k.v) / 8) : 0;
+    const bounce = Math.abs(k.v) > 0.5 ? Math.sin(g.time * 22) * (rough ? 0.03 : 0.01) * Math.min(1, Math.abs(k.v) / 8) : 0;
     const lean = opts.lean ?? 0;
-    /** a point on the cart (metres forward, metres right, height) to the screen; higher parts sway with the lean */
+    /** a point on the cart (metres forward, metres right, height) to the screen */
     const P = (f: number, r: number, z = 0): [number, number] => {
       const rr = r + (z > 0.4 ? lean * (z - 0.4) : 0);
       return [this.sx(k.x + ca * f - sa * rr), this.sy(k.y + sa * f + ca * rr, z + (z > 0.2 ? bounce : 0))];
     };
-    const shape = (pts: [number, number][], z: number, fill: string, stroke?: string) => {
+    const face = (f0: number, r0: number, f1: number, r1: number, z: number, fill: string) => {
       ctx.beginPath();
-      pts.forEach(([f, r], i) => (i ? ctx.lineTo(...P(f, r, z)) : ctx.moveTo(...P(f, r, z))));
+      ctx.moveTo(...P(f0, r0, z));
+      ctx.lineTo(...P(f1, r0, z));
+      ctx.lineTo(...P(f1, r1, z));
+      ctx.lineTo(...P(f0, r1, z));
       ctx.closePath();
       ctx.fillStyle = fill;
       ctx.fill();
-      if (stroke) {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = Math.max(1, 0.035 * S);
+    };
+    /** a block, the shooter's way: the side band (its outline at the bottom), then the top */
+    const block = (f0: number, r0: number, f1: number, r1: number, z0: number, z1: number, top: string, side: string) => {
+      face(f0, r0, f1, r1, z0, side);
+      face(f0, r0, f1, r1, z1, top);
+    };
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath();
+    for (const [f, r] of [[-1.25, -0.7], [1.3, -0.7], [1.3, 0.7], [-1.25, 0.7]]) {
+      const x = this.sx(k.x + ca * f - sa * r + 0.3);
+      const y = this.sy(k.y + sa * f + ca * r + 0.22);
+      if (f === -1.25 && r === -0.7) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.fill();
+    // tyres
+    for (const [wf, wr] of [[0.8, -0.6], [0.8, 0.6], [-0.78, -0.6], [-0.78, 0.6]]) block(wf - 0.26, wr - 0.13, wf + 0.26, wr + 0.13, 0.02, 0.4, '#333333', '#1a1a1a');
+    // body, with the stripe showing on its side band
+    face(-1.2, -0.62, 1.25, 0.62, 0.3, '#c9c3b0');
+    face(-1.2, -0.62, 1.25, 0.62, 0.46, opts.stripe ?? '#2f6b2a');
+    face(-1.2, -0.62, 1.25, 0.62, 0.56, '#c9c3b0');
+    face(-1.2, -0.62, 1.25, 0.62, 0.72, '#f3f0e6');
+    // bumpers, lights (tail lights brighten when braking)
+    face(1.2, -0.5, 1.3, 0.5, 0.36, '#3a3a3a');
+    face(-1.28, -0.5, -1.18, 0.5, 0.36, '#3a3a3a');
+    face(1.15, -0.46, 1.25, -0.28, 0.66, '#fff4b8');
+    face(1.15, 0.28, 1.25, 0.46, 0.66, '#fff4b8');
+    const tail = opts.brake ? '#ff4d3d' : '#a8322a';
+    face(-1.25, -0.48, -1.15, -0.3, 0.64, tail);
+    face(-1.25, 0.3, -1.15, 0.48, 0.64, tail);
+    // hood, floor, seat and backrest, dash
+    block(0.55, -0.55, 1.2, 0.55, 0.72, 0.82, '#e9e5d8', '#d2ccba');
+    face(-0.2, -0.5, 0.52, 0.5, 0.73, '#2f2f2f');
+    block(-0.55, -0.52, -0.12, 0.52, 0.72, 1.0, '#4a4a4a', '#2b2b2b');
+    block(-0.62, -0.52, -0.5, 0.52, 1.0, 1.42, '#4f4f4f', '#2b2b2b');
+    block(0.4, -0.52, 0.55, 0.52, 0.72, 1.02, '#2a2a2a', '#1e1e1e');
+    // the bag of clubs, heads poking out
+    block(-1.12, -0.24, -0.86, 0.24, 0.72, 1.55, '#1d5fa8', '#123f72');
+    for (const [hf, hr] of [[-1.04, -0.12], [-0.94, 0.1], [-1.02, 0.12], [-0.93, -0.1]]) face(hf - 0.04, hr - 0.04, hf + 0.04, hr + 0.04, 1.65, '#d8dadf');
+    // the driver
+    if (driver) {
+      block(-0.42, -0.5, -0.12, -0.08, 1.0, 1.55, driver.shirt, shadeHex(driver.shirt, 0.75));
+      block(-0.36, -0.42, -0.18, -0.16, 1.55, 1.8, driver.skin, shadeHex(driver.skin, 0.8));
+      block(-0.38, -0.44, -0.12, -0.14, 1.8, 1.86, '#f4f4f0', '#d8d8d2');
+      face(-0.14, -0.38, -0.02, -0.2, 1.83, '#f4f4f0');
+      // arms out to the wheel
+      ctx.fillStyle = driver.skin;
+      for (const r of [-0.42, -0.16]) {
+        const [x0, y0] = P(-0.18, r, 1.4);
+        const [x1, y1] = P(0.38, -0.27, 1.12);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.lineWidth = Math.max(1.5, 0.09 * S);
+        ctx.strokeStyle = driver.skin;
         ctx.stroke();
       }
-    };
-    /** a solid block: its outline at the bottom and a few layers up in the side colour, then the top */
-    const block = (pts: [number, number][], z0: number, z1: number, top: string, side: string, stroke?: string) => {
-      for (let z = z0; z < z1; z += 0.1) shape(pts, z, side);
-      shape(pts, z1, top, stroke);
-    };
-    const rounded = (f0: number, r0: number, f1: number, r1: number, rad: number): [number, number][] => {
-      const out: [number, number][] = [];
-      const corners: [number, number, number][] = [
-        [f1 - rad, r0 + rad, -Math.PI / 2],
-        [f1 - rad, r1 - rad, 0],
-        [f0 + rad, r1 - rad, Math.PI / 2],
-        [f0 + rad, r0 + rad, Math.PI],
-      ];
-      for (const [cf, cr, a0] of corners)
-        for (let i = 0; i <= 3; i++) {
-          const a = a0 + (i / 3) * (Math.PI / 2);
-          out.push([cf + Math.cos(a) * rad, cr + Math.sin(a) * rad]);
-        }
-      return out;
-    };
-    const box = (f0: number, r0: number, f1: number, r1: number): [number, number][] => [
-      [f0, r0],
-      [f1, r0],
-      [f1, r1],
-      [f0, r1],
-    ];
-
-    // shadow on the ground
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    ctx.beginPath();
-    rounded(-1.25, -0.72, 1.3, 0.72, 0.3).forEach(([f, r], i) => {
-      const x = this.sx(k.x + ca * f - sa * r + 0.35);
-      const y = this.sy(k.y + sa * f + ca * r + 0.25);
-      if (i) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
-    });
-    ctx.fill();
-
-    // tyres (front ones turned with the steering), tread rolling past
-    const roll = ((rollDist % 0.3) + 0.3) % 0.3;
-    for (const [wf, wr, front] of [
-      [0.8, -0.62, 1],
-      [0.8, 0.62, 1],
-      [-0.78, -0.62, 0],
-      [-0.78, 0.62, 0],
-    ] as [number, number, number][]) {
-      const a = front ? steer : 0;
-      const c = Math.cos(a);
-      const sn = Math.sin(a);
-      const tyre = (q: [number, number]): [number, number] => [wf + q[0] * c - q[1] * sn, wr + q[0] * sn + q[1] * c];
-      block(box(-0.27, -0.13, 0.27, 0.13).map(tyre), 0.02, 0.42, '#2a2a2a', '#151515');
-      const t = -0.27 + roll * (0.49 / 0.3);
-      shape(box(t, -0.13, t + 0.05, 0.13).map(tyre), 0.42, '#444');
-      shape(box(-0.08, -0.14, 0.08, -0.1).map(tyre), 0.22, '#9aa0a6');
     }
-
-    // body: a solid shell with a coloured stripe down the sides, bumpers, lights
-    const body = rounded(-1.2, -0.62, 1.25, 0.62, 0.28);
-    block(body, 0.3, 0.72, '#f3f0e6', '#c9c3b0', 'rgba(0,0,0,0.25)');
-    shape(rounded(-1.2, -0.62, 1.25, 0.62, 0.28), 0.48, opts.stripe ?? '#2f6b2a');
-    shape(rounded(-1.2, -0.62, 1.25, 0.62, 0.28), 0.55, '#c9c3b0');
-    for (let z = 0.6; z < 0.72; z += 0.1) shape(body, z, '#c9c3b0');
-    shape(body, 0.72, '#f3f0e6', 'rgba(0,0,0,0.25)');
-    // front hood and bumpers
-    block(rounded(0.55, -0.55, 1.22, 0.55, 0.22), 0.72, 0.8, '#e9e5d8', '#d2ccba');
-    shape(box(1.2, -0.5, 1.3, 0.5), 0.36, '#3a3a3a');
-    shape(box(-1.28, -0.5, -1.18, 0.5), 0.36, '#3a3a3a');
-    // headlights; tail lights (bright when braking)
-    shape(box(1.17, -0.46, 1.25, -0.26), 0.62, '#fff4b8');
-    shape(box(1.17, 0.26, 1.25, 0.46), 0.62, '#fff4b8');
-    const tail = opts.brake ? '#ff3b30' : '#a8322a';
-    shape(box(-1.24, -0.48, -1.17, -0.3), 0.6, tail);
-    shape(box(-1.24, 0.3, -1.17, 0.48), 0.6, tail);
-    if (opts.brake) {
-      ctx.fillStyle = 'rgba(255,60,40,0.25)';
-      for (const r of [-0.39, 0.39]) {
-        const [x, y] = P(-1.3, r, 0.6);
-        ctx.beginPath();
-        ctx.arc(x, y, 0.3 * S, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    // floor, then the bench seat and its backrest
-    shape(box(-0.2, -0.5, 0.52, 0.5), 0.73, '#2f2f2f');
-    block(box(-0.55, -0.52, -0.12, 0.52), 0.72, 1.0, '#454545', '#2b2b2b');
-    block(box(-0.62, -0.52, -0.5, 0.52), 1.0, 1.42, '#4a4a4a', '#2b2b2b');
-    // dash and steering wheel
-    block(box(0.4, -0.52, 0.55, 0.52), 0.72, 1.02, '#2a2a2a', '#1e1e1e');
-    const [wx, wy] = P(0.36, -0.26, 1.18);
-    ctx.strokeStyle = '#111';
-    ctx.lineWidth = Math.max(1.5, 0.06 * S);
-    ctx.beginPath();
-    ctx.ellipse(wx, wy, 0.16 * S, 0.1 * S, k.a + Math.PI / 2, 0, Math.PI * 2);
-    ctx.stroke();
-    // the bag of clubs on its rack, club heads poking out
-    block(box(-1.18, -0.36, -0.82, 0.36), 0.72, 0.82, '#5a5a5a', '#3a3a3a');
-    block(rounded(-1.12, -0.24, -0.86, 0.24, 0.1), 0.82, 1.55, '#1d5fa8', '#123f72');
-    for (const [hf, hr] of [
-      [-1.04, -0.12],
-      [-0.94, 0.1],
-      [-1.02, 0.12],
-      [-0.93, -0.1],
-    ])
-      block(box(hf - 0.04, hr - 0.04, hf + 0.04, hr + 0.04), 1.55, 1.72, '#d8dadf', '#9aa0a6');
-    // the driver: sat on the left of the bench, hands on the wheel
-    if (driver) {
-      block(box(-0.42, -0.5, -0.12, -0.08), 1.0, 1.55, driver.shirt, shadeHex(driver.shirt, 0.75));
-      block(box(-0.36, -0.42, -0.18, -0.16), 1.55, 1.8, driver.skin, shadeHex(driver.skin, 0.8));
-      block(box(-0.38, -0.44, -0.12, -0.14), 1.8, 1.86, '#f4f4f0', '#d8d8d2');
-      shape(box(-0.14, -0.38, -0.02, -0.2), 1.83, '#f4f4f0');
-      // arms out to the wheel
-      ctx.strokeStyle = driver.skin;
-      ctx.lineWidth = Math.max(1.5, 0.09 * S);
-      ctx.beginPath();
-      ctx.moveTo(...P(-0.2, -0.46, 1.42));
-      ctx.lineTo(wx, wy);
-      ctx.moveTo(...P(-0.2, -0.1, 1.42));
-      ctx.lineTo(wx, wy);
-      ctx.stroke();
-    }
-    // posts up to the canopy
+    // posts and the roof
     ctx.strokeStyle = '#6c6c6c';
     ctx.lineWidth = Math.max(1.5, 0.07 * S);
-    for (const [f, r] of [
-      [0.55, -0.56],
-      [0.55, 0.56],
-      [-0.6, -0.56],
-      [-0.6, 0.56],
-    ]) {
+    for (const [f, r] of [[0.55, -0.56], [0.55, 0.56], [-0.6, -0.56], [-0.6, 0.56]]) {
       ctx.beginPath();
       ctx.moveTo(...P(f, r, 0.72));
-      ctx.lineTo(...P(f, r, 2.02));
+      ctx.lineTo(...P(f, r, 2.0));
       ctx.stroke();
     }
-    // the canopy (see-through with someone aboard, so you can see them), its trim, a windscreen edge
-    // (driving your own: a light roof with a solid frame, so you can see yourself; someone else's: more solid)
     ctx.save();
-    if (driver) ctx.globalAlpha = opts.mine ? 0.28 : 0.75;
-    const roofShape = rounded(-0.78, -0.7, 0.98, 0.7, 0.16);
-    shape(roofShape, 2.0, '#d9d4c4');
-    shape(roofShape, 2.08, '#f3f0e6');
-    shape(rounded(-0.72, -0.64, 0.92, 0.64, 0.13), 2.09, '#2e6b3e');
-    shape(box(-0.68, -0.58, 0.88, -0.36), 2.1, 'rgba(255,255,255,0.12)');
+    if (driver) ctx.globalAlpha = opts.mine ? 0.55 : 0.85;
+    block(-0.78, -0.7, 0.98, 0.7, 2.0, 2.08, '#2e6b3e', '#f3f0e6');
+    face(-0.7, -0.62, 0.9, -0.42, 2.08, '#3d8050');
     ctx.restore();
-    if (driver && opts.mine) {
-      ctx.beginPath();
-      roofShape.forEach(([f, r], i) => (i ? ctx.lineTo(...P(f, r, 2.08)) : ctx.moveTo(...P(f, r, 2.08))));
-      ctx.closePath();
-      ctx.strokeStyle = '#f3f0e6';
-      ctx.lineWidth = Math.max(1.5, 0.07 * S);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = 'rgba(170,215,240,0.5)';
-    ctx.lineWidth = Math.max(1, 0.04 * S);
-    ctx.beginPath();
-    ctx.moveTo(...P(0.56, -0.54, 1.25));
-    ctx.lineTo(...P(0.56, 0.54, 1.25));
-    ctx.moveTo(...P(0.56, -0.54, 1.95));
-    ctx.lineTo(...P(0.56, 0.54, 1.95));
-    ctx.stroke();
   }
 
   private flag() {
@@ -2126,7 +2041,7 @@ export class GolfClient {
         <div class="g-row"><span>Ball → pin</span><b data-g="pin"></b></div>
         <div class="g-row"><span>You → ball</span><b data-g="you"></b></div></div>
       <div class="g-panel g-map"><canvas width="480" height="480"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
-      <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div data-g="clist" class="g-clist"></div></div>
+      <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div class="g-spin" data-g="spinrow"><div class="g-spinball" data-act="spinball" title="Spin: click the ball (or W/S)"><i data-g="spindot"></i></div><span data-g="spintxt"></span></div><div data-g="clist" class="g-clist"></div></div>
       <div class="g-meter" data-g="meter"><div data-g="fill"></div><i></i></div>
       <div class="g-trace" data-g="trace"><canvas width="220" height="520"></canvas><div class="g-trace-txt" data-g="tracetxt"></div><button class="g-tips-btn" data-act="tips" title="Swing tips (H)">? Tips</button></div>
       <div class="g-prompt" data-g="prompt"></div>
@@ -2165,6 +2080,13 @@ export class GolfClient {
     d.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
       if (!b) return;
+      if (b.dataset.act === 'spinball') {
+        const r = b.getBoundingClientRect();
+        const v = 1 - ((e as MouseEvent).clientY - r.top) / r.height; // 0 bottom .. 1 top
+        this.game.spin = 0;
+        this.game.changeSpin(Math.max(-1, Math.min(1, (v - 0.5) * 2.4)));
+        return;
+      }
       this.sound.unlock();
       this.act(b.dataset.act!, b);
     });
@@ -2184,6 +2106,8 @@ export class GolfClient {
     else if (a === 'bump') g.greet();
     else if (a === 'tips') this.tipsOpen = !this.tipsOpen;
     else if (a === 'skip') g.skipShot();
+    else if (a === 'spin+') g.changeSpin(0.25);
+    else if (a === 'spin-') g.changeSpin(-0.25);
     else if (a === 'watch') this.cycleWatch();
     else if (a === 'unwatch') this.stopWatching();
     else if (a === 'autowatch') this.autoWatch = !this.autoWatch;
@@ -2235,6 +2159,15 @@ export class GolfClient {
       const lie = g.lie();
       const pen = lie === ROUGH || lie === BUNKER ? ` <i>(${Math.round(g.lieFactor(c) * 100)}%)</i>` : '';
       this.set('lie', `Lie: ${SURF[lie].name}${pen}`);
+      // the spin ball: the dot is where the club strikes it (top: topspin, bottom: backspin)
+      this.el.spinrow.style.display = c.putter ? 'none' : 'flex';
+      if (!c.putter) {
+        (this.el.spindot as HTMLElement).style.top = `${50 - g.spin * 34}%`;
+        const ctl = g.spinControl();
+        const what = g.spin === 0 ? 'No spin' : `${g.spin < 0 ? 'Backspin' : 'Topspin'} ${Math.round(Math.abs(g.spin) * 100)}%`;
+        const weak = g.spin !== 0 && ctl < 0.45 ? ` <i>(${lie === ROUGH ? 'rough: little grips' : lie === BUNKER ? 'sand: some grips' : 'this club: not much'})</i>` : '';
+        this.set('spintxt', `${what}${weak} · <b>W/S</b>`);
+      }
       const kids = this.el.clist.children;
       for (let i = 0; i < kids.length; i++) kids[i].classList.toggle('on', i === g.club);
     }
@@ -2311,7 +2244,7 @@ export class GolfClient {
       if (this.swing.state !== 'idle') return 'Push UP through the ball to strike';
       return touch
         ? 'Drag DOWN to take it back, then UP to strike · ◀ ▶ aim'
-        : `Drag DOWN to take it back, push UP to strike · <b>A/D</b> aim · <b>Q/E</b> club${g.currentClub.putter ? ' · <b>W/S</b> putt length' : ''} · hold <b>V</b> to look · <b>F</b> step away`;
+        : `Drag DOWN to take it back, push UP to strike · <b>A/D</b> aim · <b>Q/E</b> club · <b>W/S</b> ${g.currentClub.putter ? 'putt length' : 'spin'} · hold <b>V</b> to look · <b>F</b> step away`;
     }
     if (this.watch !== null) return '';
     if (g.mode === 'follow') return touch ? 'Hold ⏩ to speed up · <b>Skip</b> to jump ahead' : 'Hold <b>Space</b> (or click) to fast-forward · <b>Enter</b> to skip';
@@ -2334,6 +2267,7 @@ export class GolfClient {
     if (g.mode === 'follow') html = `<button data-act="ff" class="wide">⏩</button><button data-act="skip" class="wide">Skip</button>`;
     else if (g.mode === 'address') {
       html = `<button data-act="left">◀</button><button data-act="right">▶</button><button data-act="club-">−</button><button data-act="club+">+</button>`;
+      if (!g.currentClub.putter) html += `<button data-act="spin+">Top</button><button data-act="spin-">Back</button>`;
       if (g.currentClub.putter) html += `<button data-act="putt-">ft−</button><button data-act="putt+">ft+</button>`;
       html += `<button data-act="away" class="wide">Step away</button>`;
     } else if (g.mode === 'free') {
@@ -2715,6 +2649,8 @@ const TIPS_HTML = `<div class="g-sheet wide g-tips"><h2>Swing tips <small>H or E
   <p>The time from the top of your backswing to impact. <b>0.18 to 0.42 seconds is perfect</b> (about "one-and"). Snapping up too fast (under 0.12 s) is <i>rushed</i> and pulls the shot left; dragging it out (over 0.6 s) loses distance and leaks right.</p>
   <h3>Straightness: which way you push</h3>
   <p>Push straight back up the line you pulled down. Drifting <b>right</b> on the way up curves the ball right (a <i>fade</i>, or a <i>slice</i> if it's a lot); drifting <b>left</b> curves it left (a <i>draw</i> or <i>hook</i>). The trace colours the way up: <span style="color:#2f9e44">green</span> straight, <span style="color:#d9a400">yellow</span> curving, <span style="color:#e03131">red</span> a big miss. A slight, repeatable fade or draw is fine: just aim for it.</p>
+  <h3>Spin</h3>
+  <p>The little ball on the club panel is where the club strikes it: <b>W</b> moves it up (topspin), <b>S</b> down (backspin), or click the ball. <b>Backspin</b> flies a touch higher and checks up when it lands on the fairway or green; a well-struck wedge with full backspin can even zip back. <b>Topspin</b> flies lower and runs out much further: handy into the wind or to chase it onto a green. Wedges spin the most, the driver hardly at all; from the rough most of it is lost, from sand some. It resets each time you address the ball.</p>
   <h3>Clubs and lies</h3>
   <p>The club is picked for the distance when you address the ball; <b>Q/E</b> or the wheel changes it. From the <b>rough</b> you get about 84% of the distance (woods 74%) and it's less predictable; from <b>sand</b> only 62% (the sand wedge 88%). The driver off the deck (not on a tee) is 82%.</p>
   <h3>Wind</h3>

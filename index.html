@@ -1239,6 +1239,11 @@
       #golf-hud .g-club { left: max(12px, env(safe-area-inset-left)); bottom: max(68px, calc(env(safe-area-inset-bottom) + 58px)); min-width: 220px; display: none; }
       #golf-hud .g-cname { font-size: 20px; font-weight: 800; }
       #golf-hud .g-csub, #golf-hud .g-lie { font-size: 12.5px; opacity: 0.88; margin-top: 2px; }
+      #golf-hud .g-spin { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+      #golf-hud .g-spin i { font-style: normal; opacity: 0.75; }
+      #golf-hud .g-spin b { background: rgba(255, 255, 255, 0.18); padding: 0 4px; border-radius: 4px; }
+      #golf-hud .g-spinball { position: relative; width: 26px; height: 26px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #d9d9d9 70%, #b5b5b5); border: 1px solid rgba(0, 0, 0, 0.4); cursor: pointer; pointer-events: auto; flex: none; }
+      #golf-hud .g-spinball i { position: absolute; left: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #e03131; box-shadow: 0 0 0 1.5px #fff; }
       #golf-hud .g-clist { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
       #golf-hud .g-clist span { font-size: 11px; font-weight: 700; padding: 2px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.1); opacity: 0.7; }
       #golf-hud .g-clist span.on { background: #f4d03f; color: #1b2a12; opacity: 1; }

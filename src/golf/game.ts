@@ -19,7 +19,7 @@ export type GolfEvent =
   | { type: 'feedback'; text: string; dur: number }
   | { type: 'hole' }
   /** a shot leaving the club: the ball's starting state (x, y, z, vx, vy, vz, backspin, sidespin, bite) and the swing */
-  | { type: 'launch'; club: number; power: number; tempo: number; err: number; tee: boolean; b: [number, number, number, number, number, number, number, number, number]; roll: boolean }
+  | { type: 'launch'; club: number; power: number; tempo: number; err: number; tee: boolean; b: [number, number, number, number, number, number, number, number, number, number, number]; roll: boolean }
   /** the crowd reacts: everyone in a group of this hole (`kind` of group), or anyone near (x, y) */
   | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww' | 'boo'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number; level?: number }
   | { type: 'fore'; x: number; y: number }
@@ -123,6 +123,8 @@ export class GolfGame {
   club = 0;
   /** the club you last hit (you carry it around) */
   lastClub = 0;
+  /** spin for the next shot: -1 full backspin … 0 none … 1 full topspin (back to 0 each address) */
+  spin = 0;
   puttIdx = 1;
   shot: ShotInfo | null = null;
   /** where the last shot was played from (for out of bounds: replay from there) */
@@ -266,6 +268,7 @@ export class GolfGame {
   enterAddress() {
     if (!this.canAddress()) return false;
     this.mode = 'address';
+    this.spin = 0;
     this.autoClub();
     this.aim = Math.atan2(this.pin.y - this.ball.y, this.pin.x - this.ball.x);
     this.stance();
@@ -291,6 +294,34 @@ export class GolfGame {
     this.club = clamp(this.club + d, 0, CLUBS.length - 1);
     this.stance();
   }
+  /** spin setting, in quarter steps (+ toward topspin) */
+  changeSpin(d: number) {
+    if (this.mode !== 'address' || this.currentClub.putter) return;
+    this.spin = clamp(Math.round((this.spin + d) * 4) / 4, -1, 1);
+  }
+
+  /**
+   * How much a club can spin the ball from this lie: wedges most, the driver least; the rough
+   * kills most of it (grass between club and ball), sand some.
+   */
+  spinControl(c: Club = this.currentClub): number {
+    if (c.putter) return 0;
+    const lie = this.lie();
+    return clamp((c.spin - 0.7) / 1.0, 0.1, 1) * (lie === ROUGH ? 0.3 : lie === BUNKER ? 0.6 : 1);
+  }
+
+  /** Apply the spin setting to a ball leaving the club. */
+  private applySpin(b: Ball, c: Club) {
+    const k = this.spinControl(c);
+    const sp = this.spin * k;
+    // backspin climbs a little higher (more lift), checks and zips back; topspin flies lower and runs
+    b.sb *= 1 - sp * 0.3;
+    if (sp < 0) {
+      b.bite += -sp * 0.25;
+      b.zip = -sp * 4.5;
+    } else b.top = sp;
+  }
+
   /** putter strength setting */
   changePutt(d: number) {
     this.puttIdx = clamp(this.puttIdx + d, 0, PUTT_RANGES.length - 1);
@@ -336,6 +367,7 @@ export class GolfGame {
     const c = this.currentClub;
     const s = newBall(this.ball.x, this.ball.y, this.ball.z);
     s.sb = c.spin;
+    this.applySpin(s, c);
     this.launch(c, c.putter ? 1 : this.lieFactor(c), 0, s);
     s.mode = c.putter ? 'roll' : 'flight';
     const pts: { x: number; y: number; z: number }[] = [];
@@ -385,6 +417,9 @@ export class GolfGame {
     b.sb = c.putter ? 0 : c.spin * (s === ROUGH ? 0.55 : 1);
     b.ss = c.putter ? 0 : err * 1.15 + curve;
     b.bite = c.putter ? 0 : clamp((c.spin - 0.95) * 0.32, 0, 0.28) * (s === ROUGH ? 0.3 : 1);
+    b.zip = 0;
+    b.top = 0;
+    if (!c.putter) this.applySpin(b, c);
     this.launch(c, c.putter ? clamp(power, 0, 1.15) : power * lie, dirOff, b);
     b.mode = c.putter ? 'roll' : 'flight';
     b.t = 0;
@@ -407,7 +442,7 @@ export class GolfGame {
     if (!c.putter) msg.push(shape + (curve < 0 ? ' (pulled)' : ''));
     this.emit({ type: 'feedback', text: msg.join('\n'), dur: 3.2 });
     this.emit({ type: 'hit', club: c, power });
-    this.emit({ type: 'launch', club: this.club, power, tempo: sw.tempo, err, tee: this.from.tee, b: [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.sb, b.ss, b.bite], roll: b.mode === 'roll' });
+    this.emit({ type: 'launch', club: this.club, power, tempo: sw.tempo, err, tee: this.from.tee, b: [b.x, b.y, b.z, b.vx, b.vy, b.vz, b.sb, b.ss, b.bite, b.zip, b.top], roll: b.mode === 'roll' });
   }
 
   /** The ball has stopped (or found water, or gone out of bounds). */
