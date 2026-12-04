@@ -100,6 +100,8 @@ export interface Tree {
 
 /** Someone watching: stands behind the ropes near a green, a tee or a landing zone. */
 export interface Fan {
+  /** index in the course's fans */
+  i: number;
   x: number;
   y: number;
   /** body size (0.9..1.12) */
@@ -214,32 +216,46 @@ const detH = (x: number, y: number) => 2 * fbm(x * 0.02 + 11, y * 0.02 + 5, 3);
 
 // --- the course ------------------------------------------------------------------------------
 
-/** The first course: nine holes, par 35, around a clubhouse at the south edge. */
+/**
+ * The first course: a classic parkland nine, par 36. Holes run out and back in parallel corridors
+ * (about 75 m apart: rough, spectators and a tree line between neighbours), starting and finishing
+ * at the clubhouse on the south edge. Bunkers guard the landing zones and greens; a pond sits
+ * beside the 3rd and 6th, a lake between the 1st and 9th, and the 7th plays over water.
+ */
 export const HOLLOW_PINES: CourseDef = {
   name: 'Hollow Pines',
-  w: 1260,
-  h: 1010,
+  w: 790,
+  h: 760,
   seed: 20261204,
-  clubhouse: { x: 640, y: 978, w: 34, h: 14 },
+  clubhouse: { x: 370, y: 705, w: 34, h: 14 },
   holes: [
-    { par: 4, path: [[620, 930], [575, 760], [480, 630]], hw: 16, gr: 14, pin: [3, -3], slope: [0.01, -0.006], fairStart: 40, pathSide: 1,
-      bunkers: [[225, -19, 7], [244, 18, 6], [345, 13, 5], [352, -12, 5]], ponds: [] },
-    { par: 3, path: [[430, 590], [285, 545]], hw: 13, gr: 13, pin: [-2, 3], slope: [-0.008, 0.007], fairStart: 100, pathSide: -1,
-      bunkers: [[160, 14, 5.5], [150, -14, 5]], ponds: [[70, 2, 24]] },
-    { par: 5, path: [[250, 610], [180, 450], [175, 280], [215, 120]], hw: 17, gr: 15, pin: [2, 4], slope: [0.006, 0.009], fairStart: 40, pathSide: 1,
-      bunkers: [[240, 21, 7], [270, -20, 6], [400, 16, 6], [515, -14, 5], [512, 14, 5]], ponds: [[330, -30, 18]] },
-    { par: 4, path: [[290, 70], [450, 60], [610, 110]], hw: 15, gr: 14, pin: [-3, -2], slope: [-0.007, -0.008], fairStart: 40, pathSide: 1,
-      bunkers: [[215, -18, 7], [228, 19, 6], [338, -13, 5]], ponds: [] },
-    { par: 3, path: [[660, 170], [680, 325]], hw: 13, gr: 14, pin: [3, 2], slope: [0.009, 0.004], fairStart: 105, pathSide: -1,
-      bunkers: [[145, -15, 5], [160, 14, 5.5], [170, -3, 4.5]], ponds: [] },
-    { par: 4, path: [[760, 330], [900, 250], [1030, 215]], hw: 15, gr: 13, pin: [2, -2], slope: [-0.006, 0.01], fairStart: 40, pathSide: -1,
-      bunkers: [[160, 22, 7], [298, -13, 5], [292, 14, 5]], ponds: [[205, -38, 20]] },
-    { par: 5, path: [[1110, 250], [1165, 420], [1150, 600], [1100, 700]], hw: 17, gr: 16, pin: [-3, -3], slope: [0.008, -0.007], fairStart: 40, pathSide: -1,
-      bunkers: [[250, -21, 7], [255, 21, 7], [380, -18, 6], [475, 15, 5], [470, -15, 5]], ponds: [[430, 34, 20]] },
-    { par: 3, path: [[1030, 740], [890, 780]], hw: 13, gr: 13, pin: [1, -3], slope: [-0.009, -0.005], fairStart: 95, pathSide: 1,
-      bunkers: [[150, 14, 5], [140, -15, 5.5]], ponds: [[60, -4, 22]] },
-    { par: 4, path: [[1000, 900], [850, 920], [720, 935]], hw: 15, gr: 14, pin: [-2, 2], slope: [0.007, 0.008], fairStart: 40, pathSide: -1,
-      bunkers: [[200, 19, 6], [290, -13, 5], [292, 13, 5]], ponds: [] },
+    // 1: par 4 north up the middle-left, a slight dogleg left
+    { par: 4, path: [[310, 640], [315, 470], [295, 300]], hw: 16, gr: 14, pin: [3, -3], slope: [0.01, -0.006], fairStart: 40, pathSide: 1,
+      bunkers: [[215, -20, 7], [238, 19, 6], [338, 19, 5], [344, -19, 5]], ponds: [] },
+    // 2: par 4 back south alongside the 1st
+    { par: 4, path: [[235, 280], [220, 450], [232, 615]], hw: 15, gr: 14, pin: [-2, 3], slope: [-0.008, 0.007], fairStart: 40, pathSide: -1,
+      bunkers: [[205, 19, 7], [230, -19, 6], [330, -19, 5], [348, 12, 4.5]], ponds: [] },
+    // 3: par 5 north up the west side, bending left, a pond short right of the second landing zone
+    { par: 5, path: [[160, 645], [150, 470], [110, 310], [88, 175]], hw: 17, gr: 15, pin: [2, 4], slope: [0.006, 0.009], fairStart: 40, pathSide: -1,
+      bunkers: [[245, 21, 7], [275, -20, 6], [400, 18, 6], [470, -20, 5], [476, 20, 5]], ponds: [[330, 34, 16]] },
+    // 4: par 3 east across the top
+    { par: 3, path: [[120, 115], [270, 102]], hw: 13, gr: 14, pin: [3, 2], slope: [0.009, 0.004], fairStart: 100, pathSide: -1,
+      bunkers: [[150, -19, 5], [155, 19, 5.5], [168, -5, 4.5]], ponds: [] },
+    // 5: par 4 on along the top
+    { par: 4, path: [[330, 92], [500, 72], [660, 85]], hw: 15, gr: 13, pin: [2, -2], slope: [-0.006, 0.01], fairStart: 40, pathSide: -1,
+      bunkers: [[210, 20, 7], [322, -18, 5], [330, 18, 5]], ponds: [] },
+    // 6: par 5 south down the east side, a pond left of the lay-up
+    { par: 5, path: [[685, 145], [692, 330], [670, 510], [660, 615]], hw: 17, gr: 16, pin: [-3, -3], slope: [0.008, -0.007], fairStart: 40, pathSide: -1,
+      bunkers: [[250, -21, 7], [255, 21, 7], [380, -19, 6], [468, 18, 5], [472, -18, 5]], ponds: [[420, -36, 18]] },
+    // 7: par 3 west over water
+    { par: 3, path: [[618, 670], [482, 658]], hw: 13, gr: 13, pin: [1, -3], slope: [-0.009, -0.005], fairStart: 95, pathSide: -1,
+      bunkers: [[140, -18, 5], [132, 18, 5.5]], ponds: [[58, 0, 20]] },
+    // 8: par 4 north up the east-middle
+    { par: 4, path: [[530, 600], [535, 430], [522, 255]], hw: 15, gr: 14, pin: [-3, -2], slope: [-0.007, -0.008], fairStart: 40, pathSide: 1,
+      bunkers: [[220, -19, 7], [236, 19, 6], [340, 19, 5], [345, -18, 4.5]], ponds: [] },
+    // 9: par 4 home, south beside the lake to the clubhouse
+    { par: 4, path: [[448, 210], [440, 390], [425, 600]], hw: 16, gr: 15, pin: [-2, 2], slope: [0.007, 0.008], fairStart: 40, pathSide: 1,
+      bunkers: [[230, -19, 6], [392, -20, 5], [396, 20, 5]], ponds: [[190, 56, 24]] },
   ],
 };
 
@@ -559,8 +575,9 @@ function plantTrees(c: Course, rng: () => number) {
     const ch = c.clubhouse;
     if (Math.abs(x - ch.x) < ch.w / 2 + 30 && Math.abs(y - ch.y) < ch.h / 2 + 22) continue;
     if (onPath(c, x, y, 4)) continue;
-    // woods between holes, a few lone trees closer in, thick forest past the boundary
-    const dens = vnoise(x * 0.018 + 40, y * 0.018) * 0.6 + smooth(12, 45, near) * 0.75 + (outOfBounds(c, x, y) ? 1 : 0) - 0.35;
+    // a tree line down the middle between neighbouring holes (the rough beside each fairway stays
+    // open for spectators), a few lone trees closer in, thick forest past the boundary
+    const dens = vnoise(x * 0.018 + 40, y * 0.018) * 0.45 + smooth(11, 22, near) * 0.95 + (outOfBounds(c, x, y) ? 1 : 0) - 0.3;
     if (keep > dens) continue;
     let crowded = false;
     nearTrees(c, x, y, (t) => {
@@ -630,7 +647,7 @@ function placeFans(c: Course, rng: () => number) {
   const group = (hole: number, kind: FanGroup['kind'], x: number, y: number) => c.fanGroups.push({ hole, kind, x, y }) - 1;
   const add = (g: number, x: number, y: number, fx: number, fy: number) => {
     if (!canStand(x, y)) return;
-    const f: Fan = { x, y, s: 0.9 + rng() * 0.22, fx, fy, group: g, shirt: pick(FAN_SHIRTS), pants: pick(FAN_PANTS), skin: pick(FAN_SKIN), cap: rng() < 0.45, phase: rng() };
+    const f: Fan = { i: c.fans.length, x, y, s: 0.9 + rng() * 0.22, fx, fy, group: g, shirt: pick(FAN_SHIRTS), pants: pick(FAN_PANTS), skin: pick(FAN_SKIN), cap: rng() < 0.45, phase: rng() };
     c.fans.push(f);
     const k = tkey(Math.floor(x / TG), Math.floor(y / TG));
     let list = c.fanGrid.get(k);

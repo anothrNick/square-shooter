@@ -57,6 +57,14 @@ export interface DrawOpts {
   recoil: number;
   /** seconds, for idle motion */
   time: number;
+  /**
+   * Arms for someone not holding a gun (otherwise empty hands reach out like a brawler's):
+   * hanging at the sides, raised in a cheer, clapping, or both hands on a grip at (x, y)
+   * relative to the feet (a golf club).
+   */
+  arms?: 'hang' | 'cheer' | 'clap' | { x: number; y: number };
+  /** seconds into a cheer or clap, for the motion */
+  armsT?: number;
 }
 
 // --- colors -------------------------------------------------------------------------------------
@@ -605,6 +613,18 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
       rear: { x: cx + Math.cos(a) * reach, y: top + 5 + Math.sin(a) * reach },
       fore: { x: cx + Math.cos(a) * (reach - 1), y: top + 9 + Math.sin(a) * (reach - 1) },
     };
+  }
+  if (o.arms) {
+    const t = o.armsT ?? 0;
+    if (o.arms === 'hang') hands = { rear: { x: cx + 7 * side, y: top + 19 }, fore: { x: cx - 6 * side, y: top + 18 } };
+    else if (o.arms === 'cheer') {
+      // both arms up, pumping
+      const pump = Math.abs(Math.sin(t * 9)) * 3;
+      hands = { rear: { x: cx + 8 * side, y: top - 9 + pump }, fore: { x: cx - 7 * side, y: top - 10 + pump } };
+    } else if (o.arms === 'clap') {
+      const apart = 1 + Math.abs(Math.sin(t * 14)) * 4;
+      hands = { rear: { x: cx + side * apart, y: top + 11 }, fore: { x: cx - side * (apart - 1), y: top + 12 } };
+    } else hands = { rear: { x: cx + o.arms.x, y: ground + o.arms.y }, fore: { x: cx + o.arms.x - side, y: ground + o.arms.y + 2 } };
   }
   const nearShoulder = { x: cx + 5 * side, y: top + 4 };
   const farShoulder = { x: cx - 5 * side, y: top + 3 };

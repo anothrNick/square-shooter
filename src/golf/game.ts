@@ -20,7 +20,10 @@ export type GolfEvent =
   | { type: 'hole' }
   /** the crowd reacts: everyone in a group of this hole (`kind` of group), or anyone near (x, y) */
   | { type: 'crowd'; mood: 'cheer' | 'clap' | 'aww'; hole?: number; group?: 'green' | 'tee' | 'fairway'; x: number; y: number; radius?: number; dur: number }
-  | { type: 'fore'; x: number; y: number };
+  | { type: 'fore'; x: number; y: number }
+  /** a spectator got knocked flat (by the cart, a club, the ball), or got a fist bump */
+  | { type: 'bonk'; i: number; how: 'cart' | 'club' | 'ball' }
+  | { type: 'bump'; i: number };
 
 export interface Controls {
   /** -1..1 */
@@ -50,6 +53,24 @@ export interface Golfer {
   anim: number;
   inCart: boolean;
 }
+
+/** A spectator who's been knocked off their feet: sliding, lying there, then back up and home. */
+export interface Knocked {
+  /** seconds since */
+  t: number;
+  /** how long they stay down */
+  dur: number;
+  /** where they are now, from their spot */
+  dx: number;
+  dy: number;
+  vx: number;
+  vy: number;
+  /** which way they fell (-1 left, 1 right on screen) */
+  dir: number;
+}
+/** how long a knocked spectator takes to get up and walk back */
+export const GET_UP = 0.6;
+export const WALK_BACK = 2;
 
 export interface Cart {
   x: number;
@@ -103,6 +124,8 @@ export class GolfGame {
   /** where the last shot was played from (for out of bounds: replay from there) */
   from = { x: 0, y: 0, tee: false };
   events: GolfEvent[] = [];
+  /** spectators knocked over, by index */
+  knocked = new Map<number, Knocked>();
   private timer = 0;
   private rng: () => number;
   time = 0;
@@ -355,6 +378,7 @@ export class GolfGame {
     b.bounces = 0;
     b.hitTree = false;
     b.hitFan = false;
+    b.fanHit = undefined;
     b.lipped = false;
     b.apex = 0;
     b.dryX = b.x;
@@ -506,11 +530,7 @@ export class GolfGame {
     const c = this.course;
     if (x < 2 || y < 2 || x > c.w - 2 || y > c.h - 2) return true;
     if (surfAt(c, x, y) === WATER) return true;
-    let fan = false;
-    nearFans(c, x, y, (f) => {
-      if (Math.hypot(f.x - x, f.y - y) < FAN_R + r) fan = true;
-    });
-    if (fan) return true;
+    if (this.fanNear(x, y, FAN_R + r) >= 0) return true;
     const ch = c.clubhouse;
     if (Math.abs(x - ch.x) < ch.w / 2 + r && Math.abs(y - ch.y) < ch.h / 2 + r) return true;
     let hit = false;
@@ -520,8 +540,87 @@ export class GolfGame {
     return hit;
   }
 
+  /** The nearest standing spectator within `r` of (x, y) (index), or -1. */
+  fanNear(x: number, y: number, r: number): number {
+    let found = -1;
+    let best = r;
+    nearFans(this.course, x, y, (f) => {
+      const d = Math.hypot(f.x - x, f.y - y);
+      if (d < best && !this.knocked.has(f.i)) [found, best] = [f.i, d];
+    });
+    return found;
+  }
+
+  /** Knock a spectator off their feet, sliding off at (vx, vy). */
+  knock(i: number, vx: number, vy: number, how: 'cart' | 'club' | 'ball') {
+    if (this.knocked.has(i)) return;
+    this.knocked.set(i, { t: 0, dur: 3.5 + this.rng() * 2, dx: 0, dy: 0, vx, vy, dir: vx >= 0 ? 1 : -1 });
+    this.emit({ type: 'bonk', i, how });
+    const f = this.course.fans[i];
+    this.emit({ type: 'crowd', mood: 'aww', x: f.x, y: f.y, radius: 25, dur: 1.5 });
+  }
+
+  /** Where a spectator is right now (they may have been sent flying). */
+  fanPos(i: number) {
+    const f = this.course.fans[i];
+    const k = this.knocked.get(i);
+    return k ? { x: f.x + k.dx, y: f.y + k.dy } : { x: f.x, y: f.y };
+  }
+
+  /** A practice swing: anyone standing within reach in front of you gets bonked. */
+  practiceSwing(power: number) {
+    const p = this.player;
+    if (p.inCart) return;
+    const fx = Math.cos(p.face);
+    const fy = Math.sin(p.face);
+    nearFans(this.course, p.x, p.y, (f) => {
+      if (this.knocked.has(f.i)) return;
+      const dx = f.x - p.x;
+      const dy = f.y - p.y;
+      const d = Math.hypot(dx, dy);
+      // the club sweeps the area in front of you (and a bit to each side)
+      if (d > 1.7 || dx * fx + dy * fy < -0.2) return;
+      const push = 3 + power * 4;
+      this.knock(f.i, (dx / (d || 1)) * push, (dy / (d || 1)) * push, 'club');
+    });
+  }
+
+  /** E next to someone: a fist bump. */
+  greet(): boolean {
+    const i = this.fanNear(this.player.x, this.player.y, 1.8);
+    if (i < 0 || this.player.inCart) return false;
+    this.emit({ type: 'bump', i });
+    return true;
+  }
+
+  private stepKnocked(dt: number) {
+    for (const [i, k] of this.knocked) {
+      k.t += dt;
+      if (k.t < k.dur) {
+        // sliding to a stop
+        const keep = Math.max(0, 1 - 4 * dt);
+        k.vx *= keep;
+        k.vy *= keep;
+        const f = this.course.fans[i];
+        const nx = f.x + k.dx + k.vx * dt;
+        const ny = f.y + k.dy + k.vy * dt;
+        if (surfAt(this.course, nx, ny) !== WATER) {
+          k.dx += k.vx * dt;
+          k.dy += k.vy * dt;
+        }
+      } else if (k.t > k.dur + GET_UP) {
+        // back up: walk home
+        const back = Math.min(1, dt / Math.max(0.01, k.dur + GET_UP + WALK_BACK - (k.t - dt)));
+        k.dx -= k.dx * back;
+        k.dy -= k.dy * back;
+        if (k.t > k.dur + GET_UP + WALK_BACK) this.knocked.delete(i);
+      }
+    }
+  }
+
   step(dt: number, ctl: Controls) {
     this.time += dt;
+    this.stepKnocked(dt);
     const p = this.player;
     if (this.mode === 'free') {
       if (p.inCart) this.drive(dt, ctl);
@@ -531,11 +630,17 @@ export class GolfGame {
       this.cart.v *= Math.max(0, 1 - 3 * dt);
     }
     if (this.mode === 'follow') {
-      const opts = { pin: this.pin, wind: this.wind, trees: true, rng: this.rng };
+      const opts = { pin: this.pin, wind: this.wind, trees: true, rng: this.rng, skipFan: (i: number) => this.knocked.has(i) };
       const was = this.ball.mode;
       const hitTree = this.ball.hitTree;
+      const fanBefore = this.ball.fanHit;
       for (let t = 0; t < dt - 1e-9 && moving(this.ball); t += BALL_DT) stepBall(this.course, this.ball, BALL_DT, opts);
       if (!hitTree && this.ball.hitTree) this.emit({ type: 'tree' });
+      const fh = this.ball.fanHit;
+      if (fh !== undefined && fh !== fanBefore) {
+        const b = this.ball;
+        this.knock(fh, b.vx * 0.4 + (this.rng() - 0.5), b.vy * 0.4 + (this.rng() - 0.5), 'ball');
+      }
       if (was === 'flight' && this.ball.mode !== 'flight') this.emit({ type: 'land', surf: surfAt(this.course, this.ball.x, this.ball.y) });
       if (!moving(this.ball)) this.finishShot();
     } else if (this.mode === 'result') {
@@ -604,6 +709,20 @@ export class GolfGame {
     k.a += steer * 2 * dt * clamp(Math.abs(k.v) / 4, 0, 1) * (1 - Math.min(0.35, Math.abs(k.v) / 50)) * Math.sign(k.v);
     const nx = k.x + Math.cos(k.a) * k.v * dt;
     const ny = k.y + Math.sin(k.a) * k.v * dt;
+    // anyone in the way at more than a crawl goes flying (at a crawl, it's just a bump)
+    if (Math.abs(k.v) > 2.5) {
+      for (let guard = 0; guard < 6; guard++) {
+        const i = this.fanNear(nx, ny, FAN_R + 1.1);
+        if (i < 0) break;
+        const f = this.course.fans[i];
+        // thrown forward and off to whichever side they were on
+        const side = Math.sign((f.x - k.x) * -Math.sin(k.a) + (f.y - k.y) * Math.cos(k.a)) || 1;
+        const sp = Math.abs(k.v) * 0.8;
+        const dir = Math.sign(k.v);
+        this.knock(i, (Math.cos(k.a) * dir - Math.sin(k.a) * side * 0.8) * sp, (Math.sin(k.a) * dir + Math.cos(k.a) * side * 0.8) * sp, 'cart');
+        k.v *= 0.85;
+      }
+    }
     if (!this.blocked(nx, ny, 0.9)) {
       k.x = nx;
       k.y = ny;

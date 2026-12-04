@@ -1,6 +1,6 @@
 import { CLUBS, M2YD, PUTT_RANGES, carryAt, type Club } from '../ball';
 import { buildCourse, BUNKER, heightAt, mulberry32, ROUGH, SURF, surfAt, vnoise, type Course, type Fan, type Tree } from '../course';
-import { ADDRESS_RANGE, fmtPar, GolfGame, type Controls, type GolfEvent } from '../game';
+import { ADDRESS_RANGE, fmtPar, GET_UP, GolfGame, type Controls, type GolfEvent } from '../game';
 import { SwingTracker } from '../swing';
 import { Terrain } from './terrain';
 import { GolfSound } from './sound';
@@ -59,6 +59,11 @@ export class GolfClient {
   /** grass and flowers, by 8 m cell (worked out the first time a cell is on screen) */
   private decor = new Map<number, Decor[]>();
   /** a gusty wind for the grass and trees: strength (0..1) and lean (-1..1, which way it pushes) */
+  /** speech bubbles over spectators ("Ow!", a fist bump), and who's celebrating one */
+  private bubbles: { text: string; i: number; t: number }[] = [];
+  private bumped = new Map<number, number>();
+  /** the full-course map is open */
+  private mapOpen = false;
   /** the cart's front wheels (radians, for drawing) and how far its tyres have rolled */
   private cartSteer = 0;
   /** the zoom is on the move (more than a hair from where it's heading) */
@@ -83,6 +88,7 @@ export class GolfClient {
   private hud!: HTMLDivElement;
   private el: Record<string, HTMLElement> = {};
   private mini!: HTMLCanvasElement;
+  private big!: HTMLCanvasElement;
   private shown: Record<string, string> = {};
   private bigT = 0;
   private fbT = 0;
@@ -192,6 +198,7 @@ export class GolfClient {
     this.practiceT = 0;
     this.practicePower = Math.min(r.peak, 1.15);
     this.sound.whoosh(this.practicePower);
+    this.game.practiceSwing(this.practicePower);
     const tempo = r.tempo < 0.12 ? 'Rushed' : r.tempo > 0.6 ? 'Too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'Perfect tempo' : 'Good tempo';
     const shape = c.putter ? '' : Math.abs(r.err) < 0.18 ? ' · Straight' : r.err > 0 ? (r.err > 0.6 ? ' · Big slice' : ' · Fade') : r.err < -0.6 ? ' · Big hook' : ' · Draw';
     this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}`;
@@ -266,11 +273,13 @@ export class GolfClient {
   private actions(dt: number) {
     const g = this.game;
     if (this.take('Escape')) {
-      if (g.mode === 'address' && !this.paused) g.exitAddress();
+      if (this.mapOpen) this.mapOpen = false;
+      else if (g.mode === 'address' && !this.paused) g.exitAddress();
       else this.paused = !this.paused;
     }
     if (this.take('Tab')) this.card = !this.card;
-    if (this.take('KeyM')) this.sound.on = !this.sound.on;
+    if (this.take('KeyN')) this.sound.on = !this.sound.on;
+    if (this.take('KeyM')) this.mapOpen = !this.mapOpen;
     if (this.paused) return;
     if (g.mode === 'free') {
       if (this.take('KeyF') || this.take('Space')) {
@@ -279,7 +288,7 @@ export class GolfClient {
       }
       if (this.take('KeyE')) {
         if (g.player.inCart) g.leaveCart();
-        else g.enterCart();
+        else if (!g.enterCart()) g.greet();
       }
       if (this.take('KeyT')) g.goToBall();
     } else if (g.mode === 'address') {
@@ -337,6 +346,10 @@ export class GolfClient {
       this.cartRoll += g.cart.v * dt;
       if (!this.practicing()) this.practice = this.swing.state !== 'idle' && this.practice;
       for (const [k, r] of this.reacts) if ((r.t += dt) > r.dur + 0.6) this.reacts.delete(k);
+      for (const b of this.bubbles) b.t += dt;
+      this.bubbles = this.bubbles.filter((b) => b.t < 1.8);
+      for (const [i, t] of this.bumped) if (t + dt > 1.3) this.bumped.delete(i);
+      else this.bumped.set(i, t + dt);
       this.birdT -= dt;
       if (this.birdT < 0) {
         this.birdT = 7 + Math.random() * 14;
@@ -367,6 +380,15 @@ export class GolfClient {
       } else if (e.type === 'hole') this.preview = null;
       else if (e.type === 'crowd') this.crowdReacts(e);
       else if (e.type === 'fore') this.sound.thud();
+      else if (e.type === 'bonk') {
+        this.sound.thud();
+        const lines = e.how === 'cart' ? ['Ow!', 'Hey!', 'Watch it!', 'My leg!', 'Oof!'] : e.how === 'club' ? ['Ow!', 'Hey!', 'Ouch!', 'Bonk!'] : ['Ow!', 'FORE?!', 'Ouch!'];
+        this.bubbles.push({ text: lines[Math.floor(Math.random() * lines.length)], i: e.i, t: 0 });
+      } else if (e.type === 'bump') {
+        this.sound.thud(true);
+        this.bumped.set(e.i, 0);
+        this.bubbles.push({ text: ['Nice!', 'Yeah!', 'Go get em!', 'Good luck!'][Math.floor(Math.random() * 4)], i: e.i, t: 0 });
+      }
     }
     g.events = [];
   }
@@ -502,7 +524,12 @@ export class GolfClient {
       return false;
     };
     for (const t of trees) items.push({ y: t.y, draw: () => this.tree(t, fadeNear(t)) });
-    if (S > 3) c.fans.forEach((f, i) => inView(f.x, f.y) && items.push({ y: f.y, draw: () => this.fan(f, i) }));
+    if (S > 3)
+      c.fans.forEach((f, i) => {
+        if (!inView(f.x, f.y)) return;
+        const at = g.knocked.has(i) ? g.fanPos(i) : f;
+        items.push({ y: at.y, draw: () => this.fan(f, i) });
+      });
     if (!p.inCart) items.push({ y: p.y, draw: () => this.golfer() });
     if (inView(g.cart.x, g.cart.y)) items.push({ y: g.cart.y, draw: () => this.cart() });
     if (inView(g.pin.x, g.pin.y)) items.push({ y: g.pin.y + 0.01, draw: () => this.flag() });
@@ -527,6 +554,7 @@ export class GolfClient {
       ctx.stroke();
     }
     if (ballUp) this.ball(b.x, b.y, lift);
+    this.speech();
     this.pointer();
     ctx.restore();
   }
@@ -701,10 +729,11 @@ export class GolfClient {
     const back = h.facing[1] === 'b';
     const drawClub = () => {
       if (g.mode === 'address' || g.mode === 'follow' || g.mode === 'result') {
-        // a real shot: the club sits behind the ball
+        // a real shot: the club sits behind the ball (where it was struck: it doesn't chase the ball)
         const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
         const th = g.mode === 'address' ? this.swing.b * (c.putter ? 0.5 : 2.4) : this.followTheta(c, g.mode === 'result' ? 1 : this.follow, g.shot?.power ?? 1);
-        this.club(c, (g.ball.x - p.x) * ART_PPM, (g.ball.y - p.y) * ART_PPM, g.aim, th);
+        const at = g.mode === 'address' ? g.ball : g.from;
+        this.club(c, (at.x - p.x) * ART_PPM, (at.y - p.y) * ART_PPM, g.aim, th);
       } else if (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') {
         const c = CLUBS[g.lastClub];
         if (this.practicing()) {
@@ -719,7 +748,10 @@ export class GolfClient {
     // (a club held at your side is beside you, so it's never hidden behind your back)
     const carrying = (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') && !this.practicing();
     if (back && !carrying) drawClub();
-    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time });
+    // hands on the grip: at the side when carrying, together in front for a swing
+    const bob = p.moving ? Math.sin(p.anim * 13) * 1.2 : 0;
+    const arms = carrying ? { x: (fx >= 0 ? 1 : -1) * 7, y: -26 + bob } : { x: 0, y: -27 };
+    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time, arms });
     if (!back || carrying) drawClub();
     ctx.restore();
   }
@@ -834,20 +866,52 @@ export class GolfClient {
     const dx = tx - f.x;
     const dy = ty - f.y;
     h.facing = `${dx >= 0 ? 'r' : 'l'}${dy >= -0.5 ? 'f' : 'b'}` as Human['facing'];
+    h.animTime = 0;
+    h.input.moveX = h.input.moveY = 0;
     // cheering: jumping up and down; applause: a little bounce
     const r = this.reacts.get(f.group);
     let hop = 0;
-    if (r && r.t < r.dur && r.t > f.phase * 0.4) {
-      if (r.mood === 'cheer') hop = Math.abs(Math.sin(r.t * 9 + f.phase * 6)) * 6;
-      else if (r.mood === 'clap') hop = Math.abs(Math.sin(r.t * 16 + f.phase * 6)) * 1.2;
+    let arms: 'hang' | 'cheer' | 'clap' = 'hang';
+    let armsT = (r?.t ?? 0) + f.phase * 3;
+    const kn = g.knocked.get(i);
+    const at = kn ? g.fanPos(i) : f;
+    // knocked flat: they topple sideways, lie there, get up, and walk back to their spot
+    let tilt = 0;
+    h.moving = false;
+    if (kn) {
+      if (kn.t < kn.dur) tilt = kn.dir * (Math.PI / 2) * Math.min(1, kn.t / 0.2);
+      else if (kn.t < kn.dur + GET_UP) tilt = kn.dir * (Math.PI / 2) * (1 - (kn.t - kn.dur) / GET_UP);
+      else if (Math.hypot(kn.dx, kn.dy) > 0.05) {
+        h.moving = true;
+        h.animTime = g.time;
+        h.input.moveX = -kn.dx;
+        h.input.moveY = -kn.dy;
+        h.facing = `${kn.dx <= 0 ? 'r' : 'l'}${kn.dy <= 0 ? 'f' : 'b'}` as Human['facing'];
+      }
+    }
+    const bt = this.bumped.get(i);
+    if (bt !== undefined) {
+      hop = Math.abs(Math.sin(bt * 10)) * 4;
+      arms = 'cheer';
+      armsT = bt;
+    }
+    if (!kn && bt === undefined && r && r.t < r.dur && r.t > f.phase * 0.4) {
+      if (r.mood === 'cheer') {
+        hop = Math.abs(Math.sin(r.t * 9 + f.phase * 6)) * 6;
+        arms = 'cheer';
+      } else if (r.mood === 'clap') {
+        hop = Math.abs(Math.sin(r.t * 16 + f.phase * 6)) * 1.2;
+        arms = 'clap';
+      }
     }
     h.x = -8;
     h.y = -53 - hop;
     const k = (this.S / ART_PPM) * f.s;
     ctx.save();
-    ctx.translate(this.sx(f.x), this.sy(f.y));
+    ctx.translate(this.sx(at.x), this.sy(at.y));
     ctx.scale(k, k);
-    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time + f.phase * 5 });
+    if (tilt) ctx.rotate(tilt);
+    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time + f.phase * 5, arms, armsT, noShadow: !!tilt });
     ctx.restore();
   }
 
@@ -1000,6 +1064,20 @@ export class GolfClient {
     ctx.restore();
     // the label sits on the inside of the arrow
     this.tag(label, -Math.cos(a) * 34, -Math.sin(a) * 26 + 4);
+    ctx.restore();
+  }
+
+  /** Speech bubbles over spectators: rising and fading. */
+  private speech() {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    for (const b of this.bubbles) {
+      const at = this.game.fanPos(b.i);
+      ctx.globalAlpha = Math.min(1, (1.8 - b.t) * 2);
+      this.tag(b.text, this.sx(at.x), this.sy(at.y, 2.3) - b.t * 14);
+    }
     ctx.restore();
   }
 
@@ -1293,11 +1371,16 @@ export class GolfClient {
       <div class="g-touch" data-g="touch"></div>
       <button class="g-menu-btn" data-g="menubtn" aria-label="Menu">☰</button>
       <div class="g-overlay" data-g="sc"></div>
+      <div class="g-overlay g-bigmap" data-g="bigmap" data-act="map"><div class="g-sheet wide"><h2>${esc(this.course.name)} <small>M or click to close</small></h2><canvas width="1000" height="800"></canvas></div></div>
       <div class="g-overlay" data-g="pause"></div>`;
     document.body.appendChild(d);
     this.hud = d;
     d.querySelectorAll<HTMLElement>('[data-g]').forEach((e) => (this.el[e.dataset.g!] = e));
     this.mini = d.querySelector('.g-map canvas')!;
+    this.big = d.querySelector('.g-bigmap canvas')!;
+    // tapping the minimap opens the full map
+    this.mini.style.pointerEvents = 'auto';
+    this.mini.addEventListener('click', () => (this.mapOpen = true));
     this.el.clist.innerHTML = CLUBS.map((c) => `<span>${c.id}</span>`).join('');
     this.el.menubtn.addEventListener('click', () => (this.paused = !this.paused));
     d.addEventListener('click', (e) => {
@@ -1319,6 +1402,8 @@ export class GolfClient {
     else if (a === 'away') g.exitAddress();
     else if (a === 'cart') g.player.inCart ? g.leaveCart() : g.enterCart();
     else if (a === 'ball') g.goToBall();
+    else if (a === 'bump') g.greet();
+    else if (a === 'map') this.mapOpen = !this.mapOpen;
     else if (a === 'club+') g.changeClub(1);
     else if (a === 'club-') g.changeClub(-1);
     else if (a === 'putt+') g.changePutt(1);
@@ -1383,12 +1468,14 @@ export class GolfClient {
     this.drawMinimap();
     this.el.sc.style.display = this.card || g.mode === 'final' ? 'grid' : 'none';
     if (this.card || g.mode === 'final') this.set('sc', this.scorecard());
+    this.el.bigmap.style.display = this.mapOpen ? 'grid' : 'none';
+    if (this.mapOpen) this.drawBigMap();
     this.el.pause.style.display = this.paused ? 'grid' : 'none';
     if (this.paused)
       this.set(
         'pause',
         `<div class="g-sheet"><h2>Paused</h2><button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
-        <p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab</p></div>`,
+        <p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p></div>`,
       );
   }
 
@@ -1406,7 +1493,8 @@ export class GolfClient {
     if (g.player.inCart) return touch ? 'Drag to drive' : '<b>WASD</b> drive · <b>E</b> get out';
     if (g.canAddress()) return touch ? 'Tap <b>Address</b>' : '<b>F</b> address the ball';
     if (g.nearCart()) return touch ? 'Tap <b>Cart</b> to drive' : '<b>E</b> get in the cart';
-    return touch ? 'Drag to walk · <b>Ball</b> jumps to your ball' : '<b>WASD</b> walk · <b>Shift</b> run · <b>T</b> go to your ball · <b>Esc</b> menu';
+    if (g.fanNear(g.player.x, g.player.y, 1.8) >= 0) return touch ? 'Tap 👊 for a fist bump' : '<b>E</b> fist bump';
+    return touch ? 'Drag to walk · <b>Ball</b> jumps to your ball' : '<b>WASD</b> walk · <b>Shift</b> run · <b>T</b> go to your ball · <b>M</b> map · <b>Esc</b> menu';
   }
 
   private touchButtons() {
@@ -1420,6 +1508,7 @@ export class GolfClient {
     } else if (g.mode === 'free') {
       if (g.canAddress()) html += `<button data-act="address" class="wide hot">Address</button>`;
       if (g.player.inCart || g.nearCart()) html += `<button data-act="cart" class="wide">${g.player.inCart ? 'Get out' : 'Cart'}</button>`;
+      if (!g.player.inCart && !g.nearCart() && g.fanNear(g.player.x, g.player.y, 1.8) >= 0) html += `<button data-act="bump">👊</button>`;
       html += `<button data-act="ball" class="wide">Ball</button>`;
     }
     this.set('touch', html);
@@ -1502,6 +1591,85 @@ export class GolfClient {
     x.fill();
     x.stroke();
     x.restore();
+    x.restore();
+  }
+
+  /** The whole course: every hole numbered, the one you're on picked out, you, your cart and your ball. */
+  private drawBigMap() {
+    const g = this.game;
+    const c = this.course;
+    const m = this.big;
+    const x = m.getContext('2d')!;
+    const k = Math.min(m.width / c.w, m.height / c.h);
+    const ox = (m.width - c.w * k) / 2;
+    const oy = (m.height - c.h * k) / 2;
+    const P = (wx: number, wy: number): [number, number] => [ox + wx * k, oy + wy * k];
+    x.clearRect(0, 0, m.width, m.height);
+    x.imageSmoothingEnabled = true;
+    x.drawImage(this.overview, ox, oy, c.w * k, c.h * k);
+    // each hole's line of play, numbered at the tee, flagged at the green
+    c.holes.forEach((h, i) => {
+      const on = i === g.hole;
+      x.strokeStyle = on ? 'rgba(244,208,63,0.95)' : 'rgba(255,255,255,0.55)';
+      x.lineWidth = on ? 3 : 2;
+      x.setLineDash([8, 6]);
+      x.beginPath();
+      h.path.forEach(([px, py], j) => (j ? x.lineTo(...P(px, py)) : x.moveTo(...P(px, py))));
+      x.stroke();
+      x.setLineDash([]);
+      const [tx, ty] = P(h.tee.x, h.tee.y);
+      x.fillStyle = on ? '#f4d03f' : g.scores[i] !== null ? '#9aa39a' : '#ffffff';
+      x.strokeStyle = '#1b2a12';
+      x.lineWidth = 2;
+      x.beginPath();
+      x.arc(tx, ty, 13, 0, Math.PI * 2);
+      x.fill();
+      x.stroke();
+      x.fillStyle = '#1b2a12';
+      x.font = 'bold 15px system-ui, sans-serif';
+      x.textAlign = 'center';
+      x.textBaseline = 'middle';
+      x.fillText(String(h.num), tx, ty + 1);
+      const [fx, fy] = P(h.pinPos.x, h.pinPos.y);
+      x.strokeStyle = '#fff';
+      x.beginPath();
+      x.moveTo(fx, fy);
+      x.lineTo(fx, fy - 18);
+      x.stroke();
+      x.fillStyle = on ? '#f4d03f' : '#e9e9e9';
+      x.fillRect(fx, fy - 18, 10, 7);
+    });
+    // the clubhouse
+    const ch = c.clubhouse;
+    const [cx, cy] = P(ch.x - ch.w / 2, ch.y - ch.h / 2);
+    x.fillStyle = '#8c3b2a';
+    x.fillRect(cx, cy, ch.w * k, ch.h * k);
+    // cart, ball, you
+    const [kx, ky] = P(g.cart.x, g.cart.y);
+    x.fillStyle = '#efece2';
+    x.strokeStyle = '#000';
+    x.lineWidth = 1.5;
+    x.fillRect(kx - 5, ky - 5, 10, 10);
+    x.strokeRect(kx - 5, ky - 5, 10, 10);
+    const [bx, by] = P(g.ball.x, g.ball.y);
+    x.fillStyle = '#fff';
+    x.beginPath();
+    x.arc(bx, by, 5, 0, Math.PI * 2);
+    x.fill();
+    x.stroke();
+    const [ux, uy] = P(g.player.x, g.player.y);
+    x.save();
+    x.translate(ux, uy);
+    x.rotate(g.player.face + Math.PI / 2);
+    x.fillStyle = '#4dabf7';
+    x.beginPath();
+    x.moveTo(0, -11);
+    x.lineTo(8, 8);
+    x.lineTo(0, 3);
+    x.lineTo(-8, 8);
+    x.closePath();
+    x.fill();
+    x.stroke();
     x.restore();
   }
 

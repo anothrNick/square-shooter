@@ -134,8 +134,9 @@ export interface Ball {
   lipCD: number;
   bounces: number;
   hitTree: boolean;
-  /** hit a spectator (FORE!) */
+  /** hit a spectator (FORE!), and which one (index into the course's fans) */
   hitFan: boolean;
+  fanHit?: number;
   lipped: boolean;
   /** highest point of this flight, above where it started */
   apex: number;
@@ -154,11 +155,13 @@ export interface StepOpts {
   trees?: boolean;
   /** randomness for lip-outs and tree deflections */
   rng: () => number;
+  /** spectators to ignore (knocked over, or off their spot) */
+  skipFan?: (i: number) => boolean;
 }
 
 const _n = { x: 0, y: 0, z: 1 };
 
-function treeCollide(c: Course, s: Ball, dt: number, rng: () => number) {
+function treeCollide(c: Course, s: Ball, dt: number, rng: () => number, skipFan?: (i: number) => boolean) {
   if (s.treeCD > 0) {
     s.treeCD -= dt;
     return;
@@ -205,7 +208,7 @@ function treeCollide(c: Course, s: Ball, dt: number, rng: () => number) {
   // spectators: a person-sized post the ball bounces off
   if (s.treeCD > 0) return;
   nearFans(c, s.x, s.y, (f) => {
-    if (s.treeCD > 0) return;
+    if (s.treeCD > 0 || skipFan?.(f.i)) return;
     const dx = s.x - f.x;
     const dy = s.y - f.y;
     const d = Math.hypot(dx, dy);
@@ -223,6 +226,7 @@ function treeCollide(c: Course, s: Ball, dt: number, rng: () => number) {
     s.sb = s.ss = 0;
     s.treeCD = 0.2;
     s.hitFan = true;
+    s.fanHit = f.i;
   });
 }
 
@@ -248,7 +252,7 @@ export function stepBall(c: Course, s: Ball, dt: number, o: StepOpts) {
     s.y += s.vy * dt;
     s.z += s.vz * dt;
     s.t += dt;
-    if (o.trees) treeCollide(c, s, dt, o.rng);
+    if (o.trees) treeCollide(c, s, dt, o.rng, o.skipFan);
     if (outOfBounds(c, s.x, s.y)) {
       s.mode = 'ob';
       return;
@@ -374,7 +378,7 @@ export function stepBall(c: Course, s: Ball, dt: number, o: StepOpts) {
       s.mode = 'ob';
       return;
     }
-    if (o.trees) treeCollide(c, s, dt, o.rng);
+    if (o.trees) treeCollide(c, s, dt, o.rng, o.skipFan);
     s.t += dt;
     const gm = Math.hypot(gx, gy, gz);
     if ((sp < 0.04 && gm < mu * 1.02) || s.t > 45) {

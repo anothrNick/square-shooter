@@ -11,9 +11,9 @@ function flyFrom(g: GolfGame, steps = 240 * 30) {
 }
 
 describe('golf: course', () => {
-  it('has nine holes, par 35, with tees, fairways and greens where they should be', () => {
+  it('has nine holes, par 36, with tees, fairways and greens where they should be', () => {
     expect(course.holes.length).toBe(9);
-    expect(course.holes.reduce((s, h) => s + h.par, 0)).toBe(35);
+    expect(course.holes.reduce((s, h) => s + h.par, 0)).toBe(36);
     for (const h of course.holes) {
       expect(surfAt(course, h.tee.x + h.tdx, h.tee.y + h.tdy)).toBe(TEE);
       expect(surfAt(course, h.green.x, h.green.y)).toBe(GREEN);
@@ -61,6 +61,42 @@ describe('golf: spectators', () => {
     expect(b.hitFan).toBe(true);
     const g = new GolfGame(course, 1);
     expect(g.blocked(f.x, f.y, 0.3)).toBe(true);
+  });
+
+  it('the cart runs spectators over (they get back up), a crawl just bumps them', () => {
+    const g = new GolfGame(course, 4);
+    const f = course.fans[10];
+    // drive straight at them, fast
+    g.player.inCart = true;
+    g.cart = { x: f.x - 12, y: f.y, a: 0, v: 14 };
+    for (let i = 0; i < 90 && !g.knocked.has(f.i); i++) g.step(1 / 60, { moveX: 0, moveY: -1, run: false });
+    expect(g.knocked.has(f.i)).toBe(true);
+    expect(g.events.some((e) => e.type === 'bonk' && e.i === f.i && e.how === 'cart')).toBe(true);
+    // knocked aside: no longer in the way
+    expect(g.fanNear(f.x, f.y, 0.5)).not.toBe(f.i);
+    // they get up and walk back
+    for (let i = 0; i < 60 * 12; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+    expect(g.knocked.has(f.i)).toBe(false);
+    // at a crawl: a bump, nobody falls
+    const f2 = course.fans[40];
+    g.cart = { x: f2.x - 3, y: f2.y, a: 0, v: 1.5 };
+    for (let i = 0; i < 120; i++) g.step(1 / 60, { moveX: 0, moveY: -0.2, run: false });
+    expect(g.knocked.has(f2.i)).toBe(false);
+  });
+
+  it('a practice swing next to someone bonks them; E gives a fist bump', () => {
+    const g = new GolfGame(course, 6);
+    const f = course.fans[20];
+    g.player.x = f.x - 1;
+    g.player.y = f.y;
+    const nearest = g.fanNear(g.player.x, g.player.y, 1.8);
+    expect(nearest).toBeGreaterThanOrEqual(0);
+    expect(g.greet()).toBe(true);
+    expect(g.events.some((e) => e.type === 'bump' && e.i === nearest)).toBe(true);
+    g.player.face = 0; // facing them
+    g.practiceSwing(1);
+    expect(g.knocked.has(f.i)).toBe(true);
+    expect(g.events.some((e) => e.type === 'bonk' && e.how === 'club')).toBe(true);
   });
 
   it('the gallery cheers a holed shot and claps a good one', () => {
@@ -185,12 +221,12 @@ describe('golf: a round', () => {
       expect(s!).toBeLessThanOrEqual(10);
     }
     // a decent round, not a string of pick-ups
-    expect(g.scores.reduce<number>((a, s) => a + (s ?? 0), 0)).toBeLessThan(35 + 30);
+    expect(g.scores.reduce<number>((a, s) => a + (s ?? 0), 0)).toBeLessThan(36 + 30);
   });
 
   it('water costs a stroke and drops the ball on dry land', () => {
     const g = new GolfGame(course, 7);
-    g.setupHole(1); // the par 3 over the pond
+    g.setupHole(6); // the par 3 over the water
     g.wind = { x: 0, y: 0 };
     g.goToBall();
     g.enterAddress();
@@ -221,7 +257,7 @@ describe('golf: a round', () => {
     g.leaveCart();
     expect(g.player.inCart).toBe(false);
     // you can't walk into a pond
-    const p = course.holes[1].pondPos[0];
+    const p = course.holes[6].pondPos[0];
     g.player.x = p.x - p.r - 3;
     g.player.y = p.y;
     for (let i = 0; i < 300; i++) g.step(1 / 60, { moveX: 1, moveY: 0, run: true });

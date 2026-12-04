@@ -28,7 +28,7 @@ export class Landing {
           <button class="l-card golf" data-game="golf">
             <div class="l-art">${GOLF_ART}</div>
             <h2>Hollow Pines Golf</h2>
-            <p>Nine holes, par 35. Walk or drive the cart anywhere, find your ball and play it where it lies. Wind, slopes, sand and water.</p>
+            <p>Nine holes, par 36. Walk or drive the cart anywhere, find your ball and play it where it lies. Wind, slopes, sand and water.</p>
             <span class="l-go">Tee off</span>
           </button>
           <div class="l-card soon">
