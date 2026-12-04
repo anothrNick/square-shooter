@@ -62,7 +62,7 @@ export interface DrawOpts {
    * hanging at the sides, raised in a cheer, clapping, or both hands on a grip at (x, y)
    * relative to the feet (a golf club).
    */
-  arms?: 'hang' | 'cheer' | 'clap' | { x: number; y: number };
+  arms?: 'hang' | 'cheer' | 'clap' | { x: number; y: number; oneHand?: boolean };
   /** seconds into a cheer or clap, for the motion */
   armsT?: number;
 }
@@ -616,7 +616,9 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
   }
   if (o.arms) {
     const t = o.armsT ?? 0;
-    if (o.arms === 'hang') hands = { rear: { x: cx + 7 * side, y: top + 19 }, fore: { x: cx - 6 * side, y: top + 18 } };
+    // hanging: straight down from each shoulder, just outside the body (not in front of it)
+    const hang = { rear: { x: cx + 10 * side, y: top + 20 }, fore: { x: cx - 10 * side, y: top + 19 } };
+    if (o.arms === 'hang') hands = hang;
     else if (o.arms === 'cheer') {
       // both arms up, pumping
       const pump = Math.abs(Math.sin(t * 9)) * 3;
@@ -624,7 +626,8 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     } else if (o.arms === 'clap') {
       const apart = 1 + Math.abs(Math.sin(t * 14)) * 4;
       hands = { rear: { x: cx + side * apart, y: top + 11 }, fore: { x: cx - side * (apart - 1), y: top + 12 } };
-    } else hands = { rear: { x: cx + o.arms.x, y: ground + o.arms.y }, fore: { x: cx + o.arms.x - side, y: ground + o.arms.y + 2 } };
+    } else if (o.arms.oneHand) hands = { rear: { x: cx + o.arms.x, y: ground + o.arms.y }, fore: hang.fore };
+    else hands = { rear: { x: cx + o.arms.x, y: ground + o.arms.y }, fore: { x: cx + o.arms.x - side, y: ground + o.arms.y + 2 } };
   }
   const nearShoulder = { x: cx + 5 * side, y: top + 4 };
   const farShoulder = { x: cx - 5 * side, y: top + 3 };

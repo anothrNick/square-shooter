@@ -70,6 +70,8 @@ export interface Knocked {
 }
 /** how long a knocked spectator takes to get up and walk back */
 export const GET_UP = 0.6;
+/** spectators clear a circle this wide (metres) round a ball that's come to rest among them */
+export const MAKE_WAY = 4.5;
 export const WALK_BACK = 2;
 
 export interface Cart {
@@ -126,6 +128,8 @@ export class GolfGame {
   events: GolfEvent[] = [];
   /** spectators knocked over, by index */
   knocked = new Map<number, Knocked>();
+  /** spectators who've stepped back to give your ball room: where they are and where they're going, from their spot */
+  aside = new Map<number, { dx: number; dy: number; tx: number; ty: number }>();
   private timer = 0;
   private rng: () => number;
   time = 0;
@@ -545,8 +549,10 @@ export class GolfGame {
     let found = -1;
     let best = r;
     nearFans(this.course, x, y, (f) => {
-      const d = Math.hypot(f.x - x, f.y - y);
-      if (d < best && !this.knocked.has(f.i)) [found, best] = [f.i, d];
+      if (this.knocked.has(f.i)) return;
+      const at = this.fanPos(f.i);
+      const d = Math.hypot(at.x - x, at.y - y);
+      if (d < best) [found, best] = [f.i, d];
     });
     return found;
   }
@@ -560,11 +566,47 @@ export class GolfGame {
     this.emit({ type: 'crowd', mood: 'aww', x: f.x, y: f.y, radius: 25, dur: 1.5 });
   }
 
-  /** Where a spectator is right now (they may have been sent flying). */
+  /** Where a spectator is right now (they may have been sent flying, or stepped aside for your ball). */
   fanPos(i: number) {
     const f = this.course.fans[i];
     const k = this.knocked.get(i);
-    return k ? { x: f.x + k.dx, y: f.y + k.dy } : { x: f.x, y: f.y };
+    const a = this.aside.get(i);
+    return { x: f.x + (k?.dx ?? 0) + (a?.dx ?? 0), y: f.y + (k?.dy ?? 0) + (a?.dy ?? 0) };
+  }
+
+  /**
+   * A ball at rest in the crowd: everyone within MAKE_WAY of it steps back to the edge of a clear
+   * circle (room to stand and swing), and walks back to their spot once the ball's gone.
+   */
+  private makeWay(dt: number) {
+    const b = this.ball;
+    const want = new Set<number>();
+    if (b.mode === 'rest' && this.mode !== 'holed' && this.mode !== 'final') {
+      nearFans(this.course, b.x, b.y, (f) => {
+        const d = Math.hypot(f.x - b.x, f.y - b.y);
+        if (d >= MAKE_WAY) return;
+        want.add(f.i);
+        const ux = d > 0.01 ? (f.x - b.x) / d : 1;
+        const uy = d > 0.01 ? (f.y - b.y) / d : 0;
+        const a = this.aside.get(f.i) ?? { dx: 0, dy: 0, tx: 0, ty: 0 };
+        a.tx = b.x + ux * (MAKE_WAY + 0.6) - f.x;
+        a.ty = b.y + uy * (MAKE_WAY + 0.6) - f.y;
+        this.aside.set(f.i, a);
+      });
+    }
+    for (const [i, a] of this.aside) {
+      if (!want.has(i)) a.tx = a.ty = 0;
+      // a brisk walk
+      const ex = a.tx - a.dx;
+      const ey = a.ty - a.dy;
+      const d = Math.hypot(ex, ey);
+      const step = Math.min(d, 1.8 * dt);
+      if (d > 0) {
+        a.dx += (ex / d) * step;
+        a.dy += (ey / d) * step;
+      }
+      if (!want.has(i) && Math.hypot(a.dx, a.dy) < 0.02) this.aside.delete(i);
+    }
   }
 
   /** A practice swing: anyone standing within reach in front of you gets bonked. */
@@ -621,6 +663,7 @@ export class GolfGame {
   step(dt: number, ctl: Controls) {
     this.time += dt;
     this.stepKnocked(dt);
+    this.makeWay(dt);
     const p = this.player;
     if (this.mode === 'free') {
       if (p.inCart) this.drive(dt, ctl);
@@ -630,7 +673,8 @@ export class GolfGame {
       this.cart.v *= Math.max(0, 1 - 3 * dt);
     }
     if (this.mode === 'follow') {
-      const opts = { pin: this.pin, wind: this.wind, trees: true, rng: this.rng, skipFan: (i: number) => this.knocked.has(i) };
+      // (anyone knocked over or stood aside isn't where the course says they are: the ball passes them by)
+      const opts = { pin: this.pin, wind: this.wind, trees: true, rng: this.rng, skipFan: (i: number) => this.knocked.has(i) || this.aside.has(i) };
       const was = this.ball.mode;
       const hitTree = this.ball.hitTree;
       const fanBefore = this.ball.fanHit;

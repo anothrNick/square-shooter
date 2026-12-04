@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BALL_DT, carryAt, CLUBS, M2YD, moving, newBall, PUTTER, stepBall, YD2M } from '../src/golf/ball';
 import { buildCourse, FAIRWAY, GREEN, heightAt, outOfBounds, ROUGH, surfAt, TEE, WATER } from '../src/golf/course';
-import { GolfGame } from '../src/golf/game';
+import { GolfGame, MAKE_WAY } from '../src/golf/game';
 import { SwingTracker } from '../src/golf/swing';
 
 const course = buildCourse();
@@ -97,6 +97,27 @@ describe('golf: spectators', () => {
     g.practiceSwing(1);
     expect(g.knocked.has(f.i)).toBe(true);
     expect(g.events.some((e) => e.type === 'bonk' && e.how === 'club')).toBe(true);
+  });
+
+  it('a ball that comes to rest in the crowd gets room: they step back, then return when it is gone', () => {
+    const g = new GolfGame(course, 8);
+    const f = course.fans[60];
+    g.placeBall(f.x + 0.5, f.y, false);
+    const near = course.fans.filter((x) => Math.hypot(x.x - g.ball.x, x.y - g.ball.y) < MAKE_WAY);
+    expect(near.length).toBeGreaterThan(0);
+    for (let i = 0; i < 60 * 4; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+    for (const x of near) {
+      const at = g.fanPos(x.i);
+      expect(Math.hypot(at.x - g.ball.x, at.y - g.ball.y)).toBeGreaterThan(MAKE_WAY);
+    }
+    // room to stand and address it
+    g.goToBall();
+    expect(g.enterAddress()).toBe(true);
+    g.exitAddress();
+    // the ball moves on: everyone goes back to their spot
+    g.placeBall(g.current.tee.x, g.current.tee.y, true);
+    for (let i = 0; i < 60 * 6; i++) g.step(1 / 60, { moveX: 0, moveY: 0, run: false });
+    expect(g.aside.size).toBe(0);
   });
 
   it('the gallery cheers a holed shot and claps a good one', () => {

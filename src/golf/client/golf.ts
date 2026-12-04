@@ -527,7 +527,7 @@ export class GolfClient {
     if (S > 3)
       c.fans.forEach((f, i) => {
         if (!inView(f.x, f.y)) return;
-        const at = g.knocked.has(i) ? g.fanPos(i) : f;
+        const at = g.knocked.has(i) || g.aside.has(i) ? g.fanPos(i) : f;
         items.push({ y: at.y, draw: () => this.fan(f, i) });
       });
     if (!p.inCart) items.push({ y: p.y, draw: () => this.golfer() });
@@ -751,7 +751,8 @@ export class GolfClient {
     if (back && !carrying) drawClub();
     // the arms follow the hands: round the swing, or down at your side carrying the club
     const bob = p.moving ? Math.sin(p.anim * 13) * 1.2 : 0;
-    const arms = pose ? { x: pose.hx, y: pose.hy } : carrying ? { x: (fx >= 0 ? 1 : -1) * 7, y: -26 + bob } : 'hang';
+    // (carrying: one hand on the club at your side, the other arm hanging)
+    const arms = pose ? { x: pose.hx, y: pose.hy } : carrying ? { x: (fx >= 0 ? 1 : -1) * 9, y: -26 + bob, oneHand: true } : 'hang';
     drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time, arms });
     if (!back || carrying) drawClub();
     ctx.restore();
@@ -774,9 +775,9 @@ export class GolfClient {
     const ctx = this.ctx;
     const side = fx >= 0 ? 1 : -1;
     const bob = this.game.player.moving ? Math.sin(this.game.player.anim * 13) * 1.2 : 0;
-    const hx = side * 7;
+    const hx = side * 9;
     const hy = -26 + bob;
-    const ex = side * 15;
+    const ex = side * 16;
     const ey = -1 + bob * 0.5;
     ctx.strokeStyle = '#7d838c';
     ctx.lineWidth = 2;
@@ -860,6 +861,7 @@ export class GolfClient {
     const dy = ty - f.y;
     h.facing = `${dx >= 0 ? 'r' : 'l'}${dy >= -0.5 ? 'f' : 'b'}` as Human['facing'];
     h.animTime = 0;
+    h.moving = false;
     h.input.moveX = h.input.moveY = 0;
     // cheering: jumping up and down; applause: a little bounce
     const r = this.reacts.get(f.group);
@@ -867,10 +869,20 @@ export class GolfClient {
     let arms: 'hang' | 'cheer' | 'clap' = 'hang';
     let armsT = (r?.t ?? 0) + f.phase * 3;
     const kn = g.knocked.get(i);
-    const at = kn ? g.fanPos(i) : f;
+    const aside = g.aside.get(i);
+    const at = kn || aside ? g.fanPos(i) : f;
+    // stepping aside for the ball (or back again): walking
+    if (aside && !kn && Math.hypot(aside.tx - aside.dx, aside.ty - aside.dy) > 0.05) {
+      const mx = aside.tx - aside.dx;
+      const my = aside.ty - aside.dy;
+      h.moving = true;
+      h.animTime = g.time;
+      h.input.moveX = mx;
+      h.input.moveY = my;
+      h.facing = `${mx >= 0 ? 'r' : 'l'}${my >= -0.3 ? 'f' : 'b'}` as Human['facing'];
+    }
     // knocked flat: they topple sideways, lie there, get up, and walk back to their spot
     let tilt = 0;
-    h.moving = false;
     if (kn) {
       if (kn.t < kn.dur) tilt = kn.dir * (Math.PI / 2) * Math.min(1, kn.t / 0.2);
       else if (kn.t < kn.dur + GET_UP) tilt = kn.dir * (Math.PI / 2) * (1 - (kn.t - kn.dur) / GET_UP);
