@@ -1,0 +1,537 @@
+/**
+ * A golf course: rolling terrain, the holes laid over it (tees, fairways, greens, bunkers, water),
+ * trees, cart paths and the clubhouse. Everything is built from fixed data and a fixed seed, so
+ * every player's browser builds the identical course (the same as the shooter's stages).
+ *
+ * Units are metres. x runs east, y runs south (screen down), z is height.
+ */
+
+export const ROUGH = 0;
+export const FAIRWAY = 1;
+export const GREEN = 2;
+export const TEE = 3;
+export const BUNKER = 4;
+export const WATER = 5;
+export const FRINGE = 6;
+export const PATH = 7;
+export type Surface = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+/**
+ * How each surface treats the ball: `rest` bounce kept, `fric` speed lost along the ground on a
+ * bounce, `roll` rolling deceleration (m/s²), `lie` how much of a full shot you get out of it.
+ */
+export const SURF: { name: string; rest: number; fric: number; roll: number; lie: number }[] = [
+  { name: 'Rough', rest: 0.2, fric: 0.5, roll: 4.8, lie: 0.84 },
+  { name: 'Fairway', rest: 0.3, fric: 0.3, roll: 2.3, lie: 1 },
+  { name: 'Green', rest: 0.24, fric: 0.18, roll: 0.55, lie: 1 },
+  { name: 'Tee box', rest: 0.3, fric: 0.3, roll: 2.3, lie: 1 },
+  { name: 'Bunker', rest: 0.04, fric: 0.85, roll: 7, lie: 0.62 },
+  { name: 'Water', rest: 0, fric: 1, roll: 9, lie: 0 },
+  { name: 'Fringe', rest: 0.26, fric: 0.28, roll: 1.2, lie: 0.97 },
+  { name: 'Cart path', rest: 0.45, fric: 0.2, roll: 1.6, lie: 0.95 },
+];
+
+/**
+ * A hole as designed. Features are placed along the hole: `[along, side, radius]`, where `along`
+ * is metres from the tee along the hole's line and `side` is metres to the right of it.
+ */
+export interface HoleDef {
+  par: number;
+  /** the hole's line: tee, bends, green centre */
+  path: [number, number][];
+  /** fairway half-width */
+  hw: number;
+  /** green radius */
+  gr: number;
+  /** pin, from the green's centre: [along, side] */
+  pin: [number, number];
+  /** green tilt (rise per metre, x and y) */
+  slope: [number, number];
+  /** where the fairway starts (metres from the tee): carry the rough first */
+  fairStart: number;
+  bunkers: [number, number, number][];
+  ponds: [number, number, number][];
+  /** which side the cart path runs on (1 right, -1 left) */
+  pathSide: 1 | -1;
+}
+
+export interface Seg {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  len: number;
+  cum: number;
+  dx: number;
+  dy: number;
+}
+
+export interface Hole extends HoleDef {
+  num: number;
+  segs: Seg[];
+  length: number;
+  tee: { x: number; y: number };
+  /** tee direction (unit) */
+  tdx: number;
+  tdy: number;
+  green: { x: number; y: number };
+  pinPos: { x: number; y: number };
+  bunkerPos: { x: number; y: number; r: number }[];
+  pondPos: { x: number; y: number; r: number; level: number }[];
+  /** for quick "could this point be on this hole?" checks */
+  box: { x0: number; y0: number; x1: number; y1: number };
+  teeH: number;
+  greenH: number;
+}
+
+export interface Tree {
+  x: number;
+  y: number;
+  /** canopy radius */
+  r: number;
+  /** canopy top height */
+  h: number;
+  /** trunk radius */
+  trunk: number;
+  pine: boolean;
+  /** 0..1 for colour variety */
+  tint: number;
+}
+
+export interface CourseDef {
+  name: string;
+  w: number;
+  h: number;
+  seed: number;
+  holes: HoleDef[];
+  clubhouse: { x: number; y: number; w: number; h: number };
+}
+
+export interface Course {
+  def: CourseDef;
+  name: string;
+  w: number;
+  h: number;
+  holes: Hole[];
+  /** height grid */
+  cell: number;
+  cols: number;
+  rows: number;
+  height: Float32Array;
+  trees: Tree[];
+  treeGrid: Map<number, Tree[]>;
+  /** cart paths as polylines */
+  paths: { x: number; y: number }[][];
+  clubhouse: { x: number; y: number; w: number; h: number };
+  /** out of bounds: further than this from the edge of the map */
+  margin: number;
+}
+
+// --- noise ------------------------------------------------------------------------------------
+
+export function mulberry32(a: number) {
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function hash(ix: number, iy: number) {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+export function vnoise(x: number, y: number) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash(ix, iy);
+  const b = hash(ix + 1, iy);
+  const c = hash(ix, iy + 1);
+  const d = hash(ix + 1, iy + 1);
+  return (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * 2 - 1;
+}
+function fbm(x: number, y: number, o: number) {
+  let s = 0;
+  let a = 1;
+  let f = 1;
+  let n = 0;
+  for (let i = 0; i < o; i++) {
+    s += a * vnoise(x * f, y * f);
+    n += a;
+    a *= 0.5;
+    f *= 2.03;
+  }
+  return s / n;
+}
+export const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+export const smooth = (e0: number, e1: number, x: number) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+const bigH = (x: number, y: number) => 11 * fbm(x * 0.0032 + 3.1, y * 0.0032 - 7.2, 4);
+const detH = (x: number, y: number) => 2 * fbm(x * 0.02 + 11, y * 0.02 + 5, 3);
+
+// --- the course ------------------------------------------------------------------------------
+
+/** The first course: nine holes, par 35, around a clubhouse at the south edge. */
+export const HOLLOW_PINES: CourseDef = {
+  name: 'Hollow Pines',
+  w: 1260,
+  h: 1010,
+  seed: 20261204,
+  clubhouse: { x: 640, y: 978, w: 34, h: 14 },
+  holes: [
+    { par: 4, path: [[620, 930], [575, 760], [480, 630]], hw: 16, gr: 14, pin: [3, -3], slope: [0.01, -0.006], fairStart: 40, pathSide: 1,
+      bunkers: [[225, -19, 7], [244, 18, 6], [345, 13, 5], [352, -12, 5]], ponds: [] },
+    { par: 3, path: [[430, 590], [285, 545]], hw: 13, gr: 13, pin: [-2, 3], slope: [-0.008, 0.007], fairStart: 100, pathSide: -1,
+      bunkers: [[160, 14, 5.5], [150, -14, 5]], ponds: [[70, 2, 24]] },
+    { par: 5, path: [[250, 610], [180, 450], [175, 280], [215, 120]], hw: 17, gr: 15, pin: [2, 4], slope: [0.006, 0.009], fairStart: 40, pathSide: 1,
+      bunkers: [[240, 21, 7], [270, -20, 6], [400, 16, 6], [515, -14, 5], [512, 14, 5]], ponds: [[330, -30, 18]] },
+    { par: 4, path: [[290, 70], [450, 60], [610, 110]], hw: 15, gr: 14, pin: [-3, -2], slope: [-0.007, -0.008], fairStart: 40, pathSide: 1,
+      bunkers: [[215, -18, 7], [228, 19, 6], [338, -13, 5]], ponds: [] },
+    { par: 3, path: [[660, 170], [680, 325]], hw: 13, gr: 14, pin: [3, 2], slope: [0.009, 0.004], fairStart: 105, pathSide: -1,
+      bunkers: [[145, -15, 5], [160, 14, 5.5], [170, -3, 4.5]], ponds: [] },
+    { par: 4, path: [[760, 330], [900, 250], [1030, 215]], hw: 15, gr: 13, pin: [2, -2], slope: [-0.006, 0.01], fairStart: 40, pathSide: -1,
+      bunkers: [[160, 22, 7], [298, -13, 5], [292, 14, 5]], ponds: [[205, -38, 20]] },
+    { par: 5, path: [[1110, 250], [1165, 420], [1150, 600], [1100, 700]], hw: 17, gr: 16, pin: [-3, -3], slope: [0.008, -0.007], fairStart: 40, pathSide: -1,
+      bunkers: [[250, -21, 7], [255, 21, 7], [380, -18, 6], [475, 15, 5], [470, -15, 5]], ponds: [[430, 34, 20]] },
+    { par: 3, path: [[1030, 740], [890, 780]], hw: 13, gr: 13, pin: [1, -3], slope: [-0.009, -0.005], fairStart: 95, pathSide: 1,
+      bunkers: [[150, 14, 5], [140, -15, 5.5]], ponds: [[60, -4, 22]] },
+    { par: 4, path: [[1000, 900], [850, 920], [720, 935]], hw: 15, gr: 14, pin: [-2, 2], slope: [0.007, 0.008], fairStart: 40, pathSide: -1,
+      bunkers: [[200, 19, 6], [290, -13, 5], [292, 13, 5]], ponds: [] },
+  ],
+};
+
+/** A point `along` metres down a hole's line, plus the line's direction there. */
+export function alongHole(h: { segs: Seg[] }, along: number) {
+  for (const s of h.segs) {
+    if (along <= s.cum + s.len) {
+      const t = Math.max(0, along - s.cum);
+      return { x: s.ax + s.dx * t, y: s.ay + s.dy * t, dx: s.dx, dy: s.dy };
+    }
+  }
+  const s = h.segs[h.segs.length - 1];
+  const t = along - s.cum;
+  return { x: s.ax + s.dx * t, y: s.ay + s.dy * t, dx: s.dx, dy: s.dy };
+}
+/** Hole-relative [along, side] to the map. */
+function place(h: { segs: Seg[] }, along: number, side: number) {
+  const p = alongHole(h, along);
+  return { x: p.x - p.dy * side, y: p.y + p.dx * side };
+}
+
+function makeHole(def: HoleDef, num: number): Hole {
+  const segs: Seg[] = [];
+  let cum = 0;
+  for (let i = 0; i < def.path.length - 1; i++) {
+    const [ax, ay] = def.path[i];
+    const [bx, by] = def.path[i + 1];
+    const len = Math.hypot(bx - ax, by - ay);
+    segs.push({ ax, ay, bx, by, len, cum, dx: (bx - ax) / len, dy: (by - ay) / len });
+    cum += len;
+  }
+  const g = def.path[def.path.length - 1];
+  const hole: Hole = {
+    ...def,
+    num,
+    segs,
+    length: cum,
+    tee: { x: def.path[0][0], y: def.path[0][1] },
+    tdx: segs[0].dx,
+    tdy: segs[0].dy,
+    green: { x: g[0], y: g[1] },
+    pinPos: { x: 0, y: 0 },
+    bunkerPos: [],
+    pondPos: [],
+    box: { x0: 0, y0: 0, x1: 0, y1: 0 },
+    teeH: 0,
+    greenH: 0,
+  };
+  hole.pinPos = place(hole, cum + def.pin[0], def.pin[1]);
+  hole.bunkerPos = def.bunkers.map(([a, s, r]) => ({ ...place(hole, a, s), r }));
+  hole.pondPos = def.ponds.map(([a, s, r]) => {
+    const p = place(hole, a, s);
+    return { ...p, r, level: bigH(p.x, p.y) - 0.5 };
+  });
+  hole.teeH = bigH(hole.tee.x, hole.tee.y) + 0.35;
+  hole.greenH = bigH(g[0], g[1]) + 0.3;
+  const xs = def.path.map((p) => p[0]);
+  const ys = def.path.map((p) => p[1]);
+  const pad = 70;
+  hole.box = { x0: Math.min(...xs) - pad, y0: Math.min(...ys) - pad, x1: Math.max(...xs) + pad, y1: Math.max(...ys) + pad };
+  return hole;
+}
+
+/** Distance to a hole's line, and how far along it the nearest point is. */
+function corridor(h: Hole, x: number, y: number) {
+  let best = 1e9;
+  let along = 0;
+  let dx = h.tdx;
+  let dy = h.tdy;
+  for (const s of h.segs) {
+    let t = (x - s.ax) * s.dx + (y - s.ay) * s.dy;
+    t = clamp(t, 0, s.len);
+    const d = Math.hypot(x - (s.ax + s.dx * t), y - (s.ay + s.dy * t));
+    if (d < best) {
+      best = d;
+      along = s.cum + t;
+      dx = s.dx;
+      dy = s.dy;
+    }
+  }
+  return { d: best, along, dx, dy };
+}
+
+const inBox = (h: Hole, x: number, y: number) => x >= h.box.x0 && x <= h.box.x1 && y >= h.box.y0 && y <= h.box.y1;
+
+/** The tee box: a 12 × 8 m rectangle at the tee, lined up with the hole. */
+function teeDist(h: Hole, x: number, y: number) {
+  const u = (x - h.tee.x) * h.tdx + (y - h.tee.y) * h.tdy;
+  const v = -(x - h.tee.x) * h.tdy + (y - h.tee.y) * h.tdx;
+  return Math.hypot(Math.max(Math.abs(u + 1) - 6, 0), Math.max(Math.abs(v) - 4, 0));
+}
+
+/** The ground's height, from the terrain and the holes shaped into it (builds the grid). */
+function shapeHeight(c: { holes: Hole[]; w: number; h: number; margin: number }, x: number, y: number): number {
+  let near = 1e9;
+  for (const hl of c.holes) if (inBox(hl, x, y)) near = Math.min(near, corridor(hl, x, y).d);
+  // fairways are smoother than the land around them
+  const wF = smooth(45, 10, near);
+  let h = bigH(x, y) + detH(x, y) * (1 - 0.8 * wF);
+  // hills rise around the edge of the property
+  const edge = Math.min(x, y, c.w - x, c.h - y);
+  h += Math.pow(smooth(c.margin + 10, c.margin - 60, edge), 1.5) * 30;
+  for (const hl of c.holes) {
+    if (!inBox(hl, x, y)) continue;
+    const dt = teeDist(hl, x, y);
+    if (dt < 6) h = lerp(h, hl.teeH, smooth(5, 0, dt));
+    const dg = Math.hypot(x - hl.green.x, y - hl.green.y);
+    if (dg < hl.gr + 14) {
+      const gh = hl.greenH + hl.slope[0] * (x - hl.green.x) + hl.slope[1] * (y - hl.green.y) + 0.12 * Math.sin((x - hl.green.x) * 0.22 + hl.par) * Math.cos((y - hl.green.y) * 0.19);
+      h = lerp(h, gh, smooth(hl.gr + 12, hl.gr + 1, dg));
+    }
+    for (const b of hl.bunkerPos) {
+      const d = Math.hypot(x - b.x, y - b.y);
+      if (d < b.r + 3) h -= 0.65 * smooth(b.r + 1.2, b.r - 1.8, d);
+    }
+    for (const p of hl.pondPos) {
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < p.r + 10) h = lerp(h, p.level - 1.6, smooth(p.r + 9, p.r - 4, d));
+    }
+  }
+  return h;
+}
+
+/** What's underfoot at (x, y). */
+export function surfAt(c: Course, x: number, y: number): Surface {
+  let fair = false;
+  for (const hl of c.holes) {
+    if (!inBox(hl, x, y)) continue;
+    for (const p of hl.pondPos) {
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < p.r + 1.5 * vnoise(x * 0.09, y * 0.09)) return WATER;
+    }
+    for (const b of hl.bunkerPos) {
+      const d = Math.hypot(x - b.x, y - b.y);
+      if (d < b.r + 0.8 * vnoise(x * 0.25 + b.r, y * 0.25)) return BUNKER;
+    }
+    const dg = Math.hypot(x - hl.green.x, y - hl.green.y);
+    const re = hl.gr + 1.2 * vnoise(x * 0.12 + hl.par * 7, y * 0.12);
+    if (dg < re) return GREEN;
+    if (dg < re + 1.8) return FRINGE;
+    if (teeDist(hl, x, y) < 0.01) return TEE;
+    if (!fair) {
+      const k = corridor(hl, x, y);
+      const df = k.d + Math.max(0, hl.fairStart - k.along) * 1.5;
+      if (k.along <= hl.length && df < hl.hw + 1.6 * vnoise(x * 0.05 + hl.num, y * 0.05)) fair = true;
+    }
+  }
+  if (onPath(c, x, y)) return PATH;
+  return fair ? FAIRWAY : ROUGH;
+}
+
+export function onPath(c: Course, x: number, y: number, width = 1.3): boolean {
+  for (const p of c.paths) {
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[i];
+      const b = p[i + 1];
+      const minx = Math.min(a.x, b.x) - width;
+      const maxx = Math.max(a.x, b.x) + width;
+      if (x < minx || x > maxx) continue;
+      const miny = Math.min(a.y, b.y) - width;
+      const maxy = Math.max(a.y, b.y) + width;
+      if (y < miny || y > maxy) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const L2 = dx * dx + dy * dy || 1;
+      const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / L2, 0, 1);
+      if (Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t)) < width) return true;
+    }
+  }
+  return false;
+}
+
+/** Ground height at (x, y): bilinear over the grid. */
+export function heightAt(c: Course, x: number, y: number): number {
+  const fx = clamp(x / c.cell, 0, c.cols - 1.001);
+  const fy = clamp(y / c.cell, 0, c.rows - 1.001);
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const i = iy * c.cols + ix;
+  const a = c.height[i];
+  const b = c.height[i + 1];
+  const d = c.height[i + c.cols];
+  const e = c.height[i + c.cols + 1];
+  return a + (b - a) * tx + (d - a) * ty + (a - b - d + e) * tx * ty;
+}
+
+/** The ground's unit normal at (x, y). */
+export function normalAt(c: Course, x: number, y: number, out = { x: 0, y: 0, z: 1 }) {
+  const e = 0.6;
+  const hx = (heightAt(c, x + e, y) - heightAt(c, x - e, y)) / (2 * e);
+  const hy = (heightAt(c, x, y + e) - heightAt(c, x, y - e)) / (2 * e);
+  const l = Math.hypot(hx, hy, 1);
+  out.x = -hx / l;
+  out.y = -hy / l;
+  out.z = 1 / l;
+  return out;
+}
+
+export const outOfBounds = (c: Course, x: number, y: number) => x < c.margin || y < c.margin || x > c.w - c.margin || y > c.h - c.margin;
+
+const TG = 16;
+const tkey = (ix: number, iy: number) => iy * 4096 + ix;
+/** Trees within reach of (x, y). */
+export function nearTrees(c: Course, x: number, y: number, fn: (t: Tree) => void) {
+  const ix = Math.floor(x / TG);
+  const iy = Math.floor(y / TG);
+  for (let gy = iy - 1; gy <= iy + 1; gy++)
+    for (let gx = ix - 1; gx <= ix + 1; gx++) {
+      const list = c.treeGrid.get(tkey(gx, gy));
+      if (list) for (const t of list) fn(t);
+    }
+}
+
+/** Builds the course: terrain grid, cart paths, trees. Takes a few hundred milliseconds. */
+export function buildCourse(def: CourseDef = HOLLOW_PINES): Course {
+  const holes = def.holes.map((h, i) => makeHole(h, i + 1));
+  const cell = 2;
+  const cols = Math.ceil(def.w / cell) + 1;
+  const rows = Math.ceil(def.h / cell) + 1;
+  const c: Course = {
+    def,
+    name: def.name,
+    w: def.w,
+    h: def.h,
+    holes,
+    cell,
+    cols,
+    rows,
+    height: new Float32Array(cols * rows),
+    trees: [],
+    treeGrid: new Map(),
+    paths: [],
+    clubhouse: def.clubhouse,
+    margin: 30,
+  };
+  for (let iy = 0; iy < rows; iy++) for (let ix = 0; ix < cols; ix++) c.height[iy * cols + ix] = shapeHeight(c, ix * cell, iy * cell);
+  c.paths = cartPaths(c);
+  plantTrees(c, mulberry32(def.seed));
+  return c;
+}
+
+/** A cart path down the side of every hole, then on to the next tee; one from the clubhouse to the first. */
+function cartPaths(c: Course): { x: number; y: number }[][] {
+  const out: { x: number; y: number }[][] = [];
+  const ch = c.clubhouse;
+  let prev: { x: number; y: number } | null = { x: ch.x + ch.w / 2 + 4, y: ch.y - 2 };
+  for (const h of c.holes) {
+    const off = (h.hw + 10) * h.pathSide;
+    const pts: { x: number; y: number }[] = [];
+    if (prev) pts.push(prev);
+    const steps = Math.ceil(h.length / 20);
+    for (let i = 0; i <= steps; i++) {
+      const along = Math.min(h.length - h.gr - 6, -4 + (i / steps) * h.length);
+      const p = alongHole(h, along);
+      // tuck in near the tee box, swing wide around the green
+      pts.push({ x: p.x - p.dy * off, y: p.y + p.dx * off });
+    }
+    const end = alongHole(h, h.length);
+    pts.push({ x: end.x - end.dy * (h.gr + 8) * h.pathSide, y: end.y + end.dx * (h.gr + 8) * h.pathSide });
+    out.push(pts);
+    prev = pts[pts.length - 1];
+  }
+  // last green back to the clubhouse
+  if (prev) out.push([prev, { x: ch.x - ch.w / 2 - 4, y: ch.y - 2 }]);
+  return out;
+}
+
+function plantTrees(c: Course, rng: () => number) {
+  const area = c.w * c.h;
+  const tries = Math.round(area / 60);
+  for (let i = 0; i < tries; i++) {
+    const x = rng() * c.w;
+    const y = rng() * c.h;
+    const pine = rng() < 0.55;
+    const s = 0.75 + rng() * 0.65;
+    const tint = rng();
+    const keep = rng();
+    // keep clear of play: fairways and their rough, greens, tees, water, paths, the clubhouse
+    let near = 1e9;
+    let bad = false;
+    for (const h of c.holes) {
+      if (!inBox(h, x, y)) continue;
+      const k = corridor(h, x, y);
+      near = Math.min(near, k.d - h.hw);
+      if (Math.hypot(x - h.green.x, y - h.green.y) < h.gr + 16) bad = true;
+      if (teeDist(h, x, y) < 10) bad = true;
+      for (const p of h.pondPos) if (Math.hypot(x - p.x, y - p.y) < p.r + 6) bad = true;
+      for (const b of h.bunkerPos) if (Math.hypot(x - b.x, y - b.y) < b.r + 4) bad = true;
+    }
+    if (bad || near < 9) continue;
+    const ch = c.clubhouse;
+    if (Math.abs(x - ch.x) < ch.w / 2 + 30 && Math.abs(y - ch.y) < ch.h / 2 + 22) continue;
+    if (onPath(c, x, y, 4)) continue;
+    // woods between holes, a few lone trees closer in, thick forest past the boundary
+    const dens = vnoise(x * 0.018 + 40, y * 0.018) * 0.6 + smooth(12, 45, near) * 0.75 + (outOfBounds(c, x, y) ? 1 : 0) - 0.35;
+    if (keep > dens) continue;
+    let crowded = false;
+    nearTrees(c, x, y, (t) => {
+      if (Math.hypot(t.x - x, t.y - y) < (t.r + 2.2 * s) * 0.75) crowded = true;
+    });
+    if (crowded) continue;
+    const t: Tree = { x, y, r: (pine ? 1.9 : 2.6) * s, h: (pine ? 9 : 7.5) * s, trunk: 0.3 * s, pine, tint };
+    c.trees.push(t);
+    const k = tkey(Math.floor(x / TG), Math.floor(y / TG));
+    let list = c.treeGrid.get(k);
+    if (!list) c.treeGrid.set(k, (list = []));
+    list.push(t);
+  }
+  c.trees.sort((a, b) => a.y - b.y);
+}
+
+/** The nearest hole's direction of play at (x, y) (for mowing stripes). */
+export function holeDirAt(c: Course, x: number, y: number): { dx: number; dy: number } {
+  let best = 1e9;
+  let out = { dx: 0, dy: -1 };
+  for (const h of c.holes) {
+    if (!inBox(h, x, y)) continue;
+    const k = corridor(h, x, y);
+    if (k.d < best) {
+      best = k.d;
+      out = { dx: k.dx, dy: k.dy };
+    }
+  }
+  return out;
+}

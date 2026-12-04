@@ -1,0 +1,1204 @@
+import { CLUBS, M2YD, PUTT_RANGES, carryAt } from '../ball';
+import { buildCourse, BUNKER, heightAt, ROUGH, SURF, type Course, type Tree } from '../course';
+import { ADDRESS_RANGE, fmtPar, GolfGame, type Controls } from '../game';
+import { SwingTracker } from '../swing';
+import { Terrain } from './terrain';
+import { GolfSound } from './sound';
+import { drawHuman } from '../../client/render/human';
+import { emptyInput, type Human } from '../../shared/types';
+import { OPERATORS } from '../../shared/operators';
+import type { GunId } from '../../shared/guns';
+import { typing } from '../../client/input';
+
+/**
+ * Golf on screen: the camera, drawing the course and everyone on it, your controls, the HUD.
+ * The rules and physics live in ../game.ts and ../ball.ts.
+ */
+
+/** screen pixels per metre at zoom 1 (on a big screen) */
+const PPM = 24;
+/** the shooter's character art is drawn at about 31 pixels a metre */
+const ART_PPM = 31;
+/** how much height lifts things up the screen (the 3/4 view) */
+const ZF = 0.8;
+
+export interface GolfHost {
+  /** back to the game picker */
+  exit(): void;
+  /** the operator whose face you wear */
+  lead(): GunId;
+}
+
+type Listener = [EventTarget, string, EventListener, AddEventListenerOptions?];
+
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+const isTouch = () => 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+
+export class GolfClient {
+  readonly course: Course;
+  game: GolfGame;
+  private terrain: Terrain;
+  private overview: HTMLCanvasElement;
+  private cam = { x: 0, y: 0, zoom: 1 };
+  private userZoom = 1;
+  private keys = new Set<string>();
+  private pressed = new Set<string>();
+  private swing = new SwingTracker();
+  private aimDrag: number | null = null;
+  private stick: { id: number; x0: number; y0: number; x: number; y: number } | null = null;
+  private swingTouch: number | null = null;
+  private listeners: Listener[] = [];
+  private sound = new GolfSound();
+  private man: Human;
+  private trail: { x: number; y: number; z: number }[] = [];
+  private follow = 0;
+  private preview: { key: string; data: ReturnType<GolfGame['preview']> } | null = null;
+  private paused = false;
+  private card = false;
+  private last = 0;
+  private acc = 0;
+  private birdT = 6;
+  private vw = 0;
+  private vh = 0;
+  private base = PPM;
+  // HUD
+  private hud!: HTMLDivElement;
+  private el: Record<string, HTMLElement> = {};
+  private mini!: HTMLCanvasElement;
+  private shown: Record<string, string> = {};
+  private bigT = 0;
+  private fbT = 0;
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private ctx: CanvasRenderingContext2D,
+    private host: GolfHost,
+  ) {
+    this.course = buildCourse();
+    this.terrain = new Terrain(this.course);
+    this.overview = Terrain.overview(this.course, 3);
+    this.game = new GolfGame(this.course, (Date.now() & 0xffff) + 1);
+    this.man = golferFor(host.lead());
+    this.cam.x = this.game.player.x;
+    this.cam.y = this.game.player.y;
+  }
+
+  // --- lifecycle ---------------------------------------------------------------------------
+
+  start() {
+    this.buildHud();
+    const on = (t: EventTarget, type: string, fn: EventListener, o?: AddEventListenerOptions) => {
+      t.addEventListener(type, fn, o);
+      this.listeners.push([t, type, fn, o]);
+    };
+    on(window, 'keydown', (e) => this.onKey(e as KeyboardEvent, true));
+    on(window, 'keyup', (e) => this.onKey(e as KeyboardEvent, false));
+    on(window, 'blur', () => {
+      this.keys.clear();
+      this.swing.cancel();
+      this.aimDrag = null;
+    });
+    on(this.canvas, 'mousedown', (e) => this.onMouseDown(e as MouseEvent));
+    on(window, 'mousemove', (e) => this.onMouseMove(e as MouseEvent));
+    on(window, 'mouseup', (e) => this.onMouseUp(e as MouseEvent));
+    on(this.canvas, 'wheel', (e) => this.onWheel(e as WheelEvent), { passive: false });
+    on(this.canvas, 'contextmenu', (e) => e.preventDefault());
+    on(this.canvas, 'touchstart', (e) => this.onTouch(e as TouchEvent, 'start'), { passive: false });
+    on(this.canvas, 'touchmove', (e) => this.onTouch(e as TouchEvent, 'move'), { passive: false });
+    on(this.canvas, 'touchend', (e) => this.onTouch(e as TouchEvent, 'end'));
+    on(this.canvas, 'touchcancel', (e) => this.onTouch(e as TouchEvent, 'end'));
+    this.last = performance.now();
+  }
+
+  stop() {
+    for (const [t, type, fn, o] of this.listeners) t.removeEventListener(type, fn, o);
+    this.listeners = [];
+    this.hud?.remove();
+    this.sound.close();
+  }
+
+  private restart() {
+    this.game = new GolfGame(this.course, (Date.now() & 0xffff) + 1);
+    this.paused = false;
+    this.card = false;
+    this.trail = [];
+    this.preview = null;
+  }
+
+  // --- input -------------------------------------------------------------------------------
+
+  private onKey(e: KeyboardEvent, down: boolean) {
+    if (typing(e)) return;
+    if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+    this.sound.unlock();
+    if (down) {
+      if (!this.keys.has(e.code)) this.pressed.add(e.code);
+      this.keys.add(e.code);
+    } else this.keys.delete(e.code);
+  }
+
+  private onMouseDown(e: MouseEvent) {
+    this.sound.unlock();
+    if (this.paused) return;
+    const g = this.game;
+    if (e.button === 0 && g.mode === 'address') this.swing.start(e.clientX, e.clientY);
+    if (e.button === 2 && g.mode === 'address') this.aimDrag = e.clientX;
+  }
+  private onMouseMove(e: MouseEvent) {
+    if (this.aimDrag !== null) {
+      this.game.aimBy((e.clientX - this.aimDrag) * 0.003);
+      this.aimDrag = e.clientX;
+    }
+    this.swingMove(e.clientX, e.clientY);
+  }
+  private onMouseUp(e: MouseEvent) {
+    if (e.button === 0 && this.swing.state !== 'idle') this.swing.cancel();
+    if (e.button === 2) this.aimDrag = null;
+  }
+  private swingMove(x: number, y: number) {
+    const r = this.swing.move(x, y, performance.now());
+    if (r) this.game.swing(r);
+  }
+  private onWheel(e: WheelEvent) {
+    e.preventDefault();
+    const g = this.game;
+    if (g.mode === 'address') {
+      const d = e.deltaY > 0 ? 1 : -1;
+      if (g.currentClub.putter) g.changePutt(-d);
+      else g.changeClub(d);
+    } else this.userZoom = Math.min(2.2, Math.max(0.35, this.userZoom * Math.exp(-e.deltaY * 0.0012)));
+  }
+  private onTouch(e: TouchEvent, phase: 'start' | 'move' | 'end') {
+    this.sound.unlock();
+    if (this.paused) return;
+    e.preventDefault();
+    const g = this.game;
+    for (const t of Array.from(e.changedTouches)) {
+      if (phase === 'start') {
+        if (g.mode === 'address' && this.swingTouch === null) {
+          this.swingTouch = t.identifier;
+          this.swing.start(t.clientX, t.clientY);
+        } else if (g.mode === 'free' && !this.stick) this.stick = { id: t.identifier, x0: t.clientX, y0: t.clientY, x: t.clientX, y: t.clientY };
+      } else if (phase === 'move') {
+        if (t.identifier === this.swingTouch) this.swingMove(t.clientX, t.clientY);
+        if (this.stick && t.identifier === this.stick.id) {
+          this.stick.x = t.clientX;
+          this.stick.y = t.clientY;
+        }
+      } else {
+        if (t.identifier === this.swingTouch) {
+          this.swingTouch = null;
+          if (this.swing.state !== 'idle') this.swing.cancel();
+        }
+        if (this.stick && t.identifier === this.stick.id) this.stick = null;
+      }
+    }
+  }
+
+  private take(code: string) {
+    const had = this.pressed.has(code);
+    this.pressed.delete(code);
+    return had;
+  }
+
+  private controls(): Controls {
+    const k = this.keys;
+    let mx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    let my = (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0);
+    let run = k.has('ShiftLeft') || k.has('ShiftRight');
+    let stick = false;
+    if (this.stick) {
+      const dx = (this.stick.x - this.stick.x0) / 60;
+      const dy = (this.stick.y - this.stick.y0) / 60;
+      const l = Math.hypot(dx, dy);
+      if (l > 0.15) {
+        mx = dx / Math.max(1, l);
+        my = dy / Math.max(1, l);
+        run = l > 1.4;
+        stick = true;
+      }
+    }
+    return { moveX: mx, moveY: my, run, stick };
+  }
+
+  /** Key presses that do things (once per press). */
+  private actions(dt: number) {
+    const g = this.game;
+    if (this.take('Escape')) {
+      if (g.mode === 'address' && !this.paused) g.exitAddress();
+      else this.paused = !this.paused;
+    }
+    if (this.take('Tab')) this.card = !this.card;
+    if (this.take('KeyM')) this.sound.on = !this.sound.on;
+    if (this.paused) return;
+    if (g.mode === 'free') {
+      if (this.take('KeyF') || this.take('Space')) {
+        if (g.player.inCart) g.leaveCart();
+        else g.enterAddress();
+      }
+      if (this.take('KeyE')) {
+        if (g.player.inCart) g.leaveCart();
+        else g.enterCart();
+      }
+      if (this.take('KeyT')) g.goToBall();
+    } else if (g.mode === 'address') {
+      if (this.take('KeyF') || this.take('Space')) g.exitAddress();
+      if (this.take('KeyE')) g.changeClub(1);
+      if (this.take('KeyQ')) g.changeClub(-1);
+      if (g.currentClub.putter) {
+        if (this.take('KeyW') || this.take('ArrowUp')) g.changePutt(1);
+        if (this.take('KeyS') || this.take('ArrowDown')) g.changePutt(-1);
+      }
+      if (this.swing.state === 'idle') {
+        const fine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.2 : 1;
+        const turn = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        if (turn) g.aimBy(turn * 0.7 * fine * dt);
+      }
+    } else if (g.mode === 'final') {
+      if (this.take('Enter')) this.restart();
+    }
+    this.pressed.clear();
+  }
+
+  // --- the frame ---------------------------------------------------------------------------
+
+  frame(now: number, vw: number, vh: number) {
+    this.vw = vw;
+    this.vh = vh;
+    this.base = PPM * Math.min(1, Math.max(0.55, Math.min(vw, vh) / 720));
+    this.swing.scale = Math.min(280, Math.max(150, vh * 0.26));
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    this.actions(dt);
+    const g = this.game;
+    if (!this.paused) {
+      this.acc += dt;
+      const ctl = this.controls();
+      while (this.acc >= 1 / 60) {
+        this.acc -= 1 / 60;
+        g.step(1 / 60, ctl);
+      }
+      this.handleEvents();
+      if (g.mode === 'follow') {
+        this.follow += dt;
+        const b = g.ball;
+        if (b.mode === 'flight' || this.trail.length) this.trail.push({ x: b.x, y: b.y, z: b.z });
+        if (this.trail.length > 90) this.trail.shift();
+      } else {
+        this.follow = 0;
+        if (g.mode !== 'result') this.trail = [];
+      }
+      this.birdT -= dt;
+      if (this.birdT < 0) {
+        this.birdT = 7 + Math.random() * 14;
+        if (g.mode === 'free') this.sound.bird();
+      }
+    }
+    this.updateCamera(dt);
+    this.render();
+    this.updateHud(dt);
+  }
+
+  private handleEvents() {
+    const g = this.game;
+    for (const e of g.events) {
+      if (e.type === 'hit') this.sound.hit(e.club, e.power);
+      else if (e.type === 'cup') this.sound.cup();
+      else if (e.type === 'splash') this.sound.splash();
+      else if (e.type === 'tree') this.sound.thud();
+      else if (e.type === 'land') this.sound.thud(true);
+      else if (e.type === 'big') {
+        this.el.big.innerHTML = `${esc(e.text)}${e.sub ? `<small>${esc(e.sub)}</small>` : ''}`;
+        this.el.big.classList.add('show');
+        this.bigT = e.dur;
+      } else if (e.type === 'feedback') {
+        this.el.fb.textContent = e.text;
+        this.el.fb.style.opacity = '1';
+        this.fbT = e.dur;
+      } else if (e.type === 'hole') this.preview = null;
+    }
+    g.events = [];
+  }
+
+  private previewData() {
+    const g = this.game;
+    const key = `${g.club}|${g.aim.toFixed(4)}|${g.puttIdx}|${g.ball.x.toFixed(2)}|${g.ball.y.toFixed(2)}`;
+    if (!this.preview || this.preview.key !== key) this.preview = { key, data: g.preview() };
+    return this.preview.data;
+  }
+
+  private updateCamera(dt: number) {
+    const g = this.game;
+    const p = g.player;
+    let tx = p.x;
+    let ty = p.y;
+    let tz = 1 * this.userZoom;
+    const fit = (d: number, f = 0.8) => Math.min(this.vw * f, this.vh * f) / (Math.max(d, 1) * this.base);
+    if (g.mode === 'free' && p.inCart) {
+      tx = g.cart.x + Math.cos(g.cart.a) * g.cart.v * 1.4;
+      ty = g.cart.y + Math.sin(g.cart.a) * g.cart.v * 1.4;
+      tz = 0.6 * this.userZoom;
+    } else if (g.mode === 'address') {
+      const pv = this.previewData();
+      const d = Math.hypot(pv.end.x - g.ball.x, pv.end.y - g.ball.y);
+      if (this.keys.has('KeyV')) {
+        // look at where it'll land
+        tx = pv.end.x;
+        ty = pv.end.y;
+        tz = Math.min(1, Math.max(0.3, fit(d * 0.5)));
+      } else {
+        // you and your swing up close, leaning toward the target
+        tz = Math.min(1.05, Math.max(0.8, fit(d)));
+        const lean = Math.min(d, (this.vw * 0.3) / (tz * this.base));
+        tx = g.ball.x + Math.cos(g.aim) * lean;
+        ty = g.ball.y + Math.sin(g.aim) * lean;
+      }
+    } else if (g.mode === 'follow' || g.mode === 'result') {
+      const b = g.ball;
+      tx = b.x;
+      ty = b.y;
+      const sp = Math.hypot(b.vx, b.vy);
+      const putt = g.shot?.club.putter;
+      tz = putt ? 0.95 : b.mode === 'flight' ? 0.42 : Math.min(0.9, 0.42 + Math.max(0, 1 - sp / 12) * 0.48);
+    } else if (g.mode === 'holed') {
+      tx = g.pin.x;
+      ty = g.pin.y;
+      tz = 0.9;
+    }
+    const k = Math.min(1, dt * (g.mode === 'follow' ? 4 : 3));
+    this.cam.x += (tx - this.cam.x) * k;
+    this.cam.y += (ty - this.cam.y) * k;
+    this.cam.zoom += (tz - this.cam.zoom) * Math.min(1, dt * 2.5);
+  }
+
+  // --- drawing -----------------------------------------------------------------------------
+
+  private get S() {
+    return this.base * this.cam.zoom;
+  }
+  private sx(x: number) {
+    return (x - this.cam.x) * this.S + this.vw / 2;
+  }
+  private sy(y: number, lift = 0) {
+    return (y - this.cam.y) * this.S + this.vh / 2 - lift * this.S * ZF;
+  }
+
+  private render() {
+    const ctx = this.ctx;
+    const g = this.game;
+    const c = this.course;
+    const S = this.S;
+    ctx.save();
+    ctx.fillStyle = '#244a1c';
+    ctx.fillRect(0, 0, this.vw, this.vh);
+    this.terrain.draw(ctx, { ...this.cam, zoom: this.cam.zoom }, this.base, this.vw, this.vh);
+    const x0 = this.cam.x - this.vw / 2 / S - 15;
+    const x1 = this.cam.x + this.vw / 2 / S + 15;
+    const y0 = this.cam.y - this.vh / 2 / S - 4;
+    const y1 = this.cam.y + this.vh / 2 / S + 16;
+    const inView = (x: number, y: number) => x > x0 && x < x1 && y > y0 && y < y1;
+
+    // things on the ground: tee markers, the cup, out-of-bounds stakes, the aim line
+    const h = g.current;
+    for (const side of [-1, 1]) {
+      const mx = h.tee.x - h.tdy * 3.2 * side;
+      const my = h.tee.y + h.tdx * 3.2 * side;
+      if (inView(mx, my)) this.dot(mx, my, Math.max(2, 0.18 * S), '#f4f4f0', '#2a2a2a');
+    }
+    this.cup(g.pin.x, g.pin.y);
+    this.stakes(inView);
+    if (g.mode === 'address') this.aimLine();
+
+    // shadows
+    const trees: Tree[] = [];
+    for (const t of c.trees) if (inView(t.x, t.y)) trees.push(t);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    for (const t of trees) {
+      ctx.beginPath();
+      ctx.ellipse(this.sx(t.x + t.h * 0.18), this.sy(t.y + t.h * 0.1), t.r * S * 1.05, t.r * S * 0.62, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // the ball's shadow (on the ground under it)
+    const b = g.ball;
+    const bg = heightAt(c, b.x, b.y);
+    const lift = Math.max(0, b.z - bg);
+    if (b.mode !== 'holed' && g.mode !== 'holed') {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath();
+      ctx.ellipse(this.sx(b.x), this.sy(b.y), Math.max(1.5, 0.05 * S) * (1 + lift * 0.02), Math.max(1, 0.035 * S), 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // everything standing, back to front
+    type Item = { y: number; draw: () => void };
+    const items: Item[] = [];
+    const p = g.player;
+    const fadeNear = (t: Tree) => {
+      // a tree in front of you (or your ball) goes see-through
+      for (const q of [p, b]) if (t.y > q.y && t.y - q.y < t.h * 0.75 && Math.abs(t.x - q.x) < t.r + 0.6) return true;
+      return false;
+    };
+    for (const t of trees) items.push({ y: t.y, draw: () => this.tree(t, fadeNear(t)) });
+    if (!p.inCart) items.push({ y: p.y, draw: () => this.golfer() });
+    if (inView(g.cart.x, g.cart.y)) items.push({ y: g.cart.y, draw: () => this.cart() });
+    if (inView(g.pin.x, g.pin.y)) items.push({ y: g.pin.y + 0.01, draw: () => this.flag() });
+    const ch = c.clubhouse;
+    if (inView(ch.x, ch.y)) items.push({ y: ch.y + ch.h / 2, draw: () => this.clubhouse() });
+    const ballUp = lift > 0.4;
+    if (!ballUp && g.mode !== 'holed' && b.mode !== 'holed') items.push({ y: b.y, draw: () => this.ball(b.x, b.y, 0) });
+    items.sort((a, z) => a.y - z.y);
+    for (const it of items) it.draw();
+
+    // the ball in the air, and its trail
+    if (this.trail.length > 1) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = Math.max(1, 0.05 * S);
+      ctx.beginPath();
+      this.trail.forEach((q, i) => {
+        const X = this.sx(q.x);
+        const Y = this.sy(q.y, q.z - heightAt(c, q.x, q.y));
+        if (i) ctx.lineTo(X, Y);
+        else ctx.moveTo(X, Y);
+      });
+      ctx.stroke();
+    }
+    if (ballUp) this.ball(b.x, b.y, lift);
+    ctx.restore();
+  }
+
+  private dot(x: number, y: number, r: number, fill: string, stroke?: string) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.arc(this.sx(x), this.sy(y), r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  private cup(x: number, y: number) {
+    const ctx = this.ctx;
+    const r = Math.max(2.5, 0.12 * this.S);
+    ctx.fillStyle = '#1b2414';
+    ctx.beginPath();
+    ctx.ellipse(this.sx(x), this.sy(y), r, r * 0.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  private stakes(inView: (x: number, y: number) => boolean) {
+    const c = this.course;
+    const m = c.margin;
+    const S = this.S;
+    if (S < 4) return;
+    const ctx = this.ctx;
+    ctx.lineWidth = Math.max(1.5, 0.08 * S);
+    for (let a = 0; a < (c.w + c.h) * 2; a += 12) {
+      let x: number;
+      let y: number;
+      const W = c.w - 2 * m;
+      const H = c.h - 2 * m;
+      if (a < W) [x, y] = [m + a, m];
+      else if (a < W + H) [x, y] = [c.w - m, m + a - W];
+      else if (a < 2 * W + H) [x, y] = [c.w - m - (a - W - H), c.h - m];
+      else if (a < 2 * W + 2 * H) [x, y] = [m, c.h - m - (a - 2 * W - H)];
+      else break;
+      if (!inView(x, y)) continue;
+      ctx.strokeStyle = '#f2f2f2';
+      ctx.beginPath();
+      ctx.moveTo(this.sx(x), this.sy(y));
+      ctx.lineTo(this.sx(x), this.sy(y, 0.9));
+      ctx.stroke();
+    }
+  }
+
+  private aimLine() {
+    const g = this.game;
+    const c = this.course;
+    const ctx = this.ctx;
+    const S = this.S;
+    const pv = this.previewData();
+    const putt = g.currentClub.putter;
+    ctx.save();
+    ctx.setLineDash(putt ? [Math.max(2, 0.08 * S), Math.max(2, 0.06 * S)] : [Math.max(4, 0.9 * S), Math.max(3, 0.5 * S)]);
+    ctx.lineWidth = Math.max(1.5, (putt ? 0.05 : 0.12) * S);
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.beginPath();
+    pv.pts.forEach((q, i) => {
+      const X = this.sx(q.x);
+      const Y = this.sy(q.y, putt ? 0 : q.z - heightAt(c, q.x, q.y));
+      if (i) ctx.lineTo(X, Y);
+      else ctx.moveTo(this.sx(g.ball.x), this.sy(g.ball.y));
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // where it lands
+    const carry = Math.hypot(pv.end.x - g.ball.x, pv.end.y - g.ball.y);
+    const rr = putt ? 0.15 : Math.min(4.5, Math.max(0.8, carry * 0.022));
+    ctx.strokeStyle = pv.mode === 'water' ? '#5ab4ff' : pv.mode === 'ob' ? '#ff6b6b' : '#f4d03f';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(this.sx(pv.end.x), this.sy(pv.end.y), rr * S, rr * S * 0.75, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private tree(t: Tree, fade: boolean) {
+    const ctx = this.ctx;
+    const S = this.S;
+    const X = this.sx(t.x);
+    const Y = this.sy(t.y);
+    if (fade) ctx.globalAlpha = 0.4;
+    const shade = (r: number, g: number, b: number, k: number) => `rgb(${Math.round(r * k)},${Math.round(g * k)},${Math.round(b * k)})`;
+    const v = 0.85 + t.tint * 0.3;
+    // trunk
+    ctx.fillStyle = '#6b4a2f';
+    const tw = Math.max(1, t.trunk * 2 * S);
+    ctx.fillRect(X - tw / 2, Y - t.h * 0.45 * S * ZF, tw, t.h * 0.45 * S * ZF);
+    if (S < 4) {
+      ctx.fillStyle = t.pine ? shade(47, 93, 50, v) : shade(74, 125, 52, v);
+      ctx.beginPath();
+      ctx.arc(X, Y - t.h * 0.6 * S * ZF, t.r * S, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      return;
+    }
+    if (t.pine) {
+      // stacked tiers, light from the left
+      for (let i = 0; i < 3; i++) {
+        const base = t.h * (0.22 + i * 0.22);
+        const top = t.h * (0.62 + i * 0.19);
+        const w = t.r * (1 - i * 0.25);
+        const yb = Y - base * S * ZF;
+        const yt = Y - top * S * ZF;
+        ctx.fillStyle = shade(40, 84, 44, v * (0.95 + i * 0.07));
+        ctx.beginPath();
+        ctx.moveTo(X - w * S, yb);
+        ctx.lineTo(X, yt);
+        ctx.lineTo(X + w * S, yb);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = shade(62, 112, 60, v * (0.95 + i * 0.07));
+        ctx.beginPath();
+        ctx.moveTo(X - w * S, yb);
+        ctx.lineTo(X, yt);
+        ctx.lineTo(X - w * 0.15 * S, yb);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else {
+      const cy = Y - t.h * 0.62 * S * ZF;
+      const R = t.r * S;
+      ctx.fillStyle = shade(58, 100, 40, v);
+      ctx.beginPath();
+      ctx.arc(X + R * 0.25, cy + R * 0.1, R * 0.8, 0, Math.PI * 2);
+      ctx.arc(X - R * 0.3, cy + R * 0.15, R * 0.75, 0, Math.PI * 2);
+      ctx.arc(X, cy - R * 0.3, R * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = shade(88, 140, 60, v);
+      ctx.beginPath();
+      ctx.arc(X - R * 0.3, cy - R * 0.38, R * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private golfer() {
+    const g = this.game;
+    const p = g.player;
+    const ctx = this.ctx;
+    const k = this.S / ART_PPM;
+    const h = this.man;
+    const fx = Math.cos(p.face);
+    const fy = Math.sin(p.face);
+    h.facing = `${fx >= 0 ? 'r' : 'l'}${fy >= -0.2 ? 'f' : 'b'}` as Human['facing'];
+    h.moving = p.moving;
+    h.sprinting = p.running;
+    h.animTime = p.anim;
+    h.speed = 1;
+    h.input.moveX = p.moving ? fx : 0;
+    h.input.moveY = p.moving ? fy : 0;
+    h.x = -8;
+    h.y = -53;
+    ctx.save();
+    ctx.translate(this.sx(p.x), this.sy(p.y));
+    ctx.scale(k, k);
+    const club = g.mode === 'address' || g.mode === 'follow' || g.mode === 'result';
+    const back = h.facing[1] === 'b';
+    if (club && back) this.club(p);
+    drawHuman(ctx, h, { flash: 0, recoil: 0, time: g.time });
+    if (club && !back) this.club(p);
+    ctx.restore();
+  }
+
+  /** The club, in the golfer's art space (31 units a metre, feet at 0,0). */
+  private club(p: { x: number; y: number }) {
+    const g = this.game;
+    const ctx = this.ctx;
+    const c = g.shot && g.mode !== 'address' ? g.shot.club : g.currentClub;
+    const hx = 0;
+    const hy = -27;
+    // at address the club head sits behind the ball
+    const bx = (g.ball.x - p.x) * ART_PPM;
+    const by = (g.ball.y - p.y) * ART_PPM;
+    const vx = bx - hx;
+    const vy = by - hy;
+    const len = Math.hypot(vx, vy) * (c.putter ? 0.96 : 1);
+    const a0 = Math.atan2(vy, vx);
+    const tx = Math.cos(g.aim);
+    const ty = Math.sin(g.aim);
+    // which way round takes the head away from the target
+    const s = vy * tx - vx * ty > 0 ? 1 : -1;
+    const top = c.putter ? 0.5 : 2.4;
+    const fin = c.putter ? 0.55 : 2.75;
+    let th = 0;
+    if (g.mode === 'address') th = this.swing.b * top;
+    else {
+      const t = Math.min(1, this.follow / 0.3);
+      const e = 1 - Math.pow(1 - t, 3);
+      th = -fin * e * Math.min(1, (g.shot?.power ?? 1) + 0.3);
+      if (g.mode === 'result') th = -fin * 0.9;
+    }
+    const a = a0 + s * th;
+    ctx.strokeStyle = '#7d838c';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    const ex = hx + Math.cos(a) * len;
+    const ey = hy + Math.sin(a) * len;
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    // grip and head
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(hx + Math.cos(a) * 6, hy + Math.sin(a) * 6);
+    ctx.stroke();
+    ctx.fillStyle = c.head === 'wood' ? '#2a2a2e' : '#d8dadf';
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, c.head === 'wood' ? 3.4 : c.putter ? 3 : 2.4, c.head === 'wood' ? 2.6 : 1.6, a + Math.PI / 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private cart() {
+    const g = this.game;
+    const k = g.cart;
+    const ctx = this.ctx;
+    const S = this.S;
+    const X = this.sx(k.x);
+    const Y = this.sy(k.y);
+    ctx.save();
+    ctx.translate(X, Y);
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.save();
+    ctx.translate(0.3 * S, 0.25 * S);
+    ctx.rotate(k.a);
+    ctx.fillRect(-1.3 * S, -0.7 * S, 2.6 * S, 1.4 * S);
+    ctx.restore();
+    ctx.rotate(k.a);
+    ctx.scale(S, S);
+    // wheels
+    ctx.fillStyle = '#1e1e1e';
+    for (const [wx, wy] of [[0.8, -0.66], [0.8, 0.66], [-0.8, -0.66], [-0.8, 0.66]]) ctx.fillRect(wx - 0.24, wy - 0.12, 0.48, 0.24);
+    // body
+    ctx.fillStyle = '#efece2';
+    roundRect(ctx, -1.2, -0.62, 2.4, 1.24, 0.25);
+    ctx.fill();
+    ctx.fillStyle = '#d9d5c6';
+    roundRect(ctx, 0.55, -0.56, 0.6, 1.12, 0.2);
+    ctx.fill();
+    // seat and the bag on the back
+    ctx.fillStyle = '#2b2b2b';
+    ctx.fillRect(-0.45, -0.55, 0.62, 1.1);
+    ctx.fillStyle = '#1d5fa8';
+    ctx.fillRect(-1.15, -0.32, 0.42, 0.64);
+    ctx.fillStyle = '#c9ccd1';
+    ctx.fillRect(-1.1, -0.22, 0.12, 0.12);
+    ctx.fillRect(-1.0, 0.04, 0.12, 0.12);
+    ctx.restore();
+    // the driver
+    if (g.player.inCart) {
+      const hx = k.x + Math.cos(k.a) * -0.1 + Math.cos(k.a - Math.PI / 2) * 0.28;
+      const hy = k.y + Math.sin(k.a) * -0.1 + Math.sin(k.a - Math.PI / 2) * 0.28;
+      ctx.fillStyle = this.man.colors.shirt;
+      ctx.beginPath();
+      ctx.arc(this.sx(hx), this.sy(hy, 0.9), 0.26 * S, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = this.man.colors.skin;
+      ctx.beginPath();
+      ctx.arc(this.sx(hx), this.sy(hy, 1.35), 0.17 * S, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f4f4f0';
+      ctx.beginPath();
+      ctx.arc(this.sx(hx), this.sy(hy, 1.45), 0.17 * S, Math.PI, 0);
+      ctx.fill();
+    }
+    // the roof, up on its posts
+    ctx.save();
+    ctx.translate(X, this.sy(k.y, 1.75));
+    ctx.rotate(k.a);
+    ctx.scale(S, S);
+    ctx.fillStyle = 'rgba(38,98,58,0.92)';
+    roundRect(ctx, -0.75, -0.7, 1.75, 1.4, 0.15);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(-0.7, -0.65, 1.65, 0.3);
+    ctx.restore();
+    ctx.strokeStyle = '#555';
+    ctx.lineWidth = Math.max(1, 0.06 * S);
+    for (const [ox, oy] of [[0.95, -0.6], [0.95, 0.6], [-0.7, -0.6], [-0.7, 0.6]]) {
+      const px = k.x + Math.cos(k.a) * ox - Math.sin(k.a) * oy;
+      const py = k.y + Math.sin(k.a) * ox + Math.cos(k.a) * oy;
+      ctx.beginPath();
+      ctx.moveTo(this.sx(px), this.sy(py, 0.5));
+      ctx.lineTo(this.sx(px), this.sy(py, 1.75));
+      ctx.stroke();
+    }
+  }
+
+  private flag() {
+    const g = this.game;
+    const ctx = this.ctx;
+    const S = this.S;
+    const X = this.sx(g.pin.x);
+    const Y = this.sy(g.pin.y);
+    const top = this.sy(g.pin.y, 2.2);
+    ctx.strokeStyle = '#eeeeee';
+    ctx.lineWidth = Math.max(1.5, 0.05 * S);
+    ctx.beginPath();
+    ctx.moveTo(X, Y);
+    ctx.lineTo(X, top);
+    ctx.stroke();
+    // the flag streams downwind
+    const wl = Math.hypot(g.wind.x, g.wind.y);
+    const dir = wl > 0.3 ? Math.sign(g.wind.x || 1) : 1;
+    const fl = Math.max(8, 0.7 * S) * (0.6 + Math.min(1, wl / 6) * 0.4);
+    const wave = Math.sin(g.time * (3 + wl)) * 0.12 * fl;
+    ctx.fillStyle = '#f4d03f';
+    ctx.beginPath();
+    ctx.moveTo(X, top);
+    ctx.quadraticCurveTo(X + dir * fl * 0.5, top + wave, X + dir * fl, top + Math.max(3, 0.25 * S) + wave);
+    ctx.lineTo(X, top + Math.max(6, 0.5 * S));
+    ctx.closePath();
+    ctx.fill();
+    if (S > 10) {
+      ctx.fillStyle = '#1b2a12';
+      ctx.font = `bold ${Math.round(0.28 * S)}px system-ui, sans-serif`;
+      ctx.fillText(String(g.hole + 1), X + dir * fl * 0.22 - (dir < 0 ? 0.2 * S : 0), top + 0.32 * S);
+    }
+  }
+
+  private clubhouse() {
+    const ch = this.course.clubhouse;
+    const ctx = this.ctx;
+    const S = this.S;
+    const x0 = this.sx(ch.x - ch.w / 2);
+    const x1 = this.sx(ch.x + ch.w / 2);
+    const W = x1 - x0;
+    const yb = this.sy(ch.y + ch.h / 2);
+    const yt = this.sy(ch.y - ch.h / 2);
+    const wall = 3.6 * S * ZF;
+    const ridge = 3 * S * ZF;
+    const eave = 0.7 * S;
+    // front wall (south face): siding, windows, a door under a porch roof
+    ctx.fillStyle = '#efe6cf';
+    ctx.fillRect(x0, yb - wall, W, wall);
+    ctx.fillStyle = 'rgba(0,0,0,0.06)';
+    for (let y = yb - wall + 0.45 * S; y < yb; y += 0.45 * S) ctx.fillRect(x0, y, W, Math.max(1, 0.05 * S));
+    ctx.fillStyle = '#6b5a44';
+    ctx.fillRect(x0, yb - Math.max(2, 0.25 * S), W, Math.max(2, 0.25 * S));
+    for (let i = 0; i < 8; i++) {
+      if (i === 3 || i === 4) continue;
+      const wx = x0 + ((i + 0.5) / 8) * W;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(wx - 1.05 * S, yb - wall * 0.78, 2.1 * S, wall * 0.48);
+      ctx.fillStyle = '#4a6d8c';
+      ctx.fillRect(wx - 0.9 * S, yb - wall * 0.75, 1.8 * S, wall * 0.42);
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(wx - 0.9 * S, yb - wall * 0.75, 0.5 * S, wall * 0.42);
+    }
+    ctx.fillStyle = '#5a3a22';
+    ctx.fillRect(this.sx(ch.x) - 1.4 * S, yb - wall * 0.72, 2.8 * S, wall * 0.72);
+    ctx.fillStyle = '#d4b26a';
+    ctx.fillRect(this.sx(ch.x) + 0.8 * S, yb - wall * 0.38, 0.25 * S, 0.25 * S);
+    // the roof: two slopes up to a ridge (the north one catches the light)
+    const top = yt - wall - ridge;
+    const mid = (yt + yb) / 2 - wall - ridge;
+    ctx.fillStyle = '#6e2f22';
+    ctx.beginPath();
+    ctx.moveTo(x0 - eave, yb - wall + eave * 0.4);
+    ctx.lineTo(x1 + eave, yb - wall + eave * 0.4);
+    ctx.lineTo(x1 + eave * 0.6, mid);
+    ctx.lineTo(x0 - eave * 0.6, mid);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#9c4634';
+    ctx.beginPath();
+    ctx.moveTo(x0 - eave * 0.6, mid);
+    ctx.lineTo(x1 + eave * 0.6, mid);
+    ctx.lineTo(x1 + eave, top + ridge * 0.3);
+    ctx.lineTo(x0 - eave, top + ridge * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    // shingle rows
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+    ctx.lineWidth = 1;
+    for (let k = 1; k < 6; k++) {
+      const y = mid + ((yb - wall + eave * 0.4 - mid) * k) / 6;
+      ctx.beginPath();
+      ctx.moveTo(x0 - eave, y);
+      ctx.lineTo(x1 + eave, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#4a1f17';
+    ctx.lineWidth = Math.max(1.5, 0.12 * S);
+    ctx.beginPath();
+    ctx.moveTo(x0 - eave * 0.6, mid);
+    ctx.lineTo(x1 + eave * 0.6, mid);
+    ctx.stroke();
+    // chimney and a sign over the door
+    ctx.fillStyle = '#8a7a6a';
+    ctx.fillRect(x0 + W * 0.78, mid - 1.6 * S * ZF, 1.2 * S, 1.8 * S * ZF);
+    if (S > 6) {
+      const sw = 8 * S;
+      ctx.fillStyle = '#1f4d2b';
+      ctx.fillRect(this.sx(ch.x) - sw / 2, yb - wall - 0.2 * S, sw, 1.1 * S);
+      ctx.fillStyle = '#f4d03f';
+      ctx.font = `bold ${Math.round(0.75 * S)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(this.course.name.toUpperCase(), this.sx(ch.x), yb - wall + 0.68 * S);
+      ctx.textAlign = 'start';
+    }
+  }
+
+  private ball(x: number, y: number, lift: number) {
+    const ctx = this.ctx;
+    const r = Math.max(2.2, 0.06 * this.S) * (1 + Math.min(lift, 30) * 0.02);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(this.sx(x), this.sy(y, lift), r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // --- the HUD -----------------------------------------------------------------------------
+
+  private buildHud() {
+    const d = document.createElement('div');
+    d.id = 'golf-hud';
+    d.innerHTML = `
+      <div class="g-panel g-card"><div class="g-top"><span data-g="hole"></span><span data-g="par"></span><span data-g="len"></span></div>
+        <div class="g-row"><span>Stroke</span><b data-g="stroke"></b></div>
+        <div class="g-row"><span>Score</span><b data-g="score"></b></div>
+        <div class="g-row"><span>Ball → pin</span><b data-g="pin"></b></div>
+        <div class="g-row"><span>You → ball</span><b data-g="you"></b></div></div>
+      <div class="g-panel g-map"><canvas width="200" height="200"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
+      <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div data-g="clist" class="g-clist"></div></div>
+      <div class="g-meter" data-g="meter"><div data-g="fill"></div><i></i></div>
+      <div class="g-prompt" data-g="prompt"></div>
+      <div class="g-fb" data-g="fb"></div>
+      <div class="g-big" data-g="big"></div>
+      <div class="g-touch" data-g="touch"></div>
+      <button class="g-menu-btn" data-g="menubtn" aria-label="Menu">☰</button>
+      <div class="g-overlay" data-g="sc"></div>
+      <div class="g-overlay" data-g="pause"></div>`;
+    document.body.appendChild(d);
+    this.hud = d;
+    d.querySelectorAll<HTMLElement>('[data-g]').forEach((e) => (this.el[e.dataset.g!] = e));
+    this.mini = d.querySelector('.g-map canvas')!;
+    this.el.clist.innerHTML = CLUBS.map((c) => `<span>${c.id}</span>`).join('');
+    this.el.menubtn.addEventListener('click', () => (this.paused = !this.paused));
+    d.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+      if (!b) return;
+      this.sound.unlock();
+      this.act(b.dataset.act!);
+    });
+  }
+
+  private act(a: string) {
+    const g = this.game;
+    if (a === 'resume') this.paused = false;
+    else if (a === 'restart') this.restart();
+    else if (a === 'exit') this.host.exit();
+    else if (a === 'sound') this.sound.on = !this.sound.on;
+    else if (a === 'card') this.card = !this.card;
+    else if (a === 'address') g.enterAddress();
+    else if (a === 'away') g.exitAddress();
+    else if (a === 'cart') g.player.inCart ? g.leaveCart() : g.enterCart();
+    else if (a === 'ball') g.goToBall();
+    else if (a === 'club+') g.changeClub(1);
+    else if (a === 'club-') g.changeClub(-1);
+    else if (a === 'putt+') g.changePutt(1);
+    else if (a === 'putt-') g.changePutt(-1);
+    else if (a === 'left') g.aimBy(-0.03);
+    else if (a === 'right') g.aimBy(0.03);
+  }
+
+  /** Sets an element's HTML only when it changed. */
+  private set(k: string, html: string) {
+    if (this.shown[k] === html) return;
+    this.shown[k] = html;
+    this.el[k].innerHTML = html;
+  }
+
+  private updateHud(dt: number) {
+    const g = this.game;
+    const h = g.current;
+    const c = g.currentClub;
+    this.set('hole', `HOLE ${h.num}`);
+    this.set('par', `PAR ${h.par}`);
+    this.set('len', `${Math.round(h.length * M2YD)} YD`);
+    this.set('stroke', String(g.strokes + (g.mode === 'holed' || g.mode === 'final' ? 0 : 1)));
+    this.set('score', fmtPar(g.toPar()));
+    this.set('pin', g.fmtDist(g.pinDist()));
+    const you = Math.hypot(g.player.x - g.ball.x, g.player.y - g.ball.y);
+    this.set('you', you < ADDRESS_RANGE ? 'here' : `${Math.round(you * M2YD)} yd`);
+    // wind: the arrow points where it's blowing
+    const ws = Math.hypot(g.wind.x, g.wind.y);
+    this.el.warrow.style.transform = `rotate(${Math.atan2(g.wind.y, g.wind.x) + Math.PI / 2}rad)`;
+    this.set('wind', `${Math.round(ws * 2.237)} mph`);
+    // the club panel
+    const addr = g.mode === 'address';
+    this.el.clubp.style.display = addr ? 'block' : 'none';
+    if (addr) {
+      this.set('club', esc(c.name));
+      if (c.putter) this.set('csub', `${PUTT_RANGES[g.puttIdx]} ft stroke · W/S`);
+      else this.set('csub', `${Math.round(carryAt(c, g.lieFactor(c)) * M2YD)} yd carry`);
+      const lie = g.lie();
+      const pen = lie === ROUGH || lie === BUNKER ? ` <i>(${Math.round(g.lieFactor(c) * 100)}%)</i>` : '';
+      this.set('lie', `Lie: ${SURF[lie].name}${pen}`);
+      const kids = this.el.clist.children;
+      for (let i = 0; i < kids.length; i++) kids[i].classList.toggle('on', i === g.club);
+    }
+    // the swing meter
+    const swinging = addr && this.swing.state !== 'idle';
+    this.el.meter.style.display = addr ? 'block' : 'none';
+    (this.el.fill as HTMLElement).style.height = `${Math.min(1.15, this.swing.b) * (100 / 1.15)}%`;
+    this.el.meter.classList.toggle('active', swinging);
+    // what to do now
+    this.set('prompt', this.prompt());
+    this.touchButtons();
+    // big text and feedback fade out
+    if (this.bigT > 0) {
+      this.bigT -= dt;
+      if (this.bigT <= 0) this.el.big.classList.remove('show');
+    }
+    if (this.fbT > 0) {
+      this.fbT -= dt;
+      if (this.fbT <= 0) this.el.fb.style.opacity = '0';
+    }
+    this.drawMinimap();
+    this.el.sc.style.display = this.card || g.mode === 'final' ? 'grid' : 'none';
+    if (this.card || g.mode === 'final') this.set('sc', this.scorecard());
+    this.el.pause.style.display = this.paused ? 'grid' : 'none';
+    if (this.paused)
+      this.set(
+        'pause',
+        `<div class="g-sheet"><h2>Paused</h2><button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
+        <p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab</p></div>`,
+      );
+  }
+
+  private prompt(): string {
+    const g = this.game;
+    const touch = isTouch();
+    if (this.paused) return '';
+    if (g.mode === 'address') {
+      if (this.swing.state !== 'idle') return 'Push UP through the ball to strike';
+      return touch
+        ? 'Drag DOWN to take it back, then UP to strike · ◀ ▶ aim'
+        : `Drag DOWN to take it back, push UP to strike · <b>A/D</b> aim · <b>Q/E</b> club${g.currentClub.putter ? ' · <b>W/S</b> putt length' : ''} · hold <b>V</b> to look · <b>F</b> step away`;
+    }
+    if (g.mode !== 'free') return '';
+    if (g.player.inCart) return touch ? 'Drag to drive' : '<b>WASD</b> drive · <b>E</b> get out';
+    if (g.canAddress()) return touch ? 'Tap <b>Address</b>' : '<b>F</b> address the ball';
+    if (g.nearCart()) return touch ? 'Tap <b>Cart</b> to drive' : '<b>E</b> get in the cart';
+    return touch ? 'Drag to walk · <b>Ball</b> jumps to your ball' : '<b>WASD</b> walk · <b>Shift</b> run · <b>T</b> go to your ball · <b>Esc</b> menu';
+  }
+
+  private touchButtons() {
+    if (!isTouch()) return;
+    const g = this.game;
+    let html = '';
+    if (g.mode === 'address') {
+      html = `<button data-act="left">◀</button><button data-act="right">▶</button><button data-act="club-">−</button><button data-act="club+">+</button>`;
+      if (g.currentClub.putter) html += `<button data-act="putt-">ft−</button><button data-act="putt+">ft+</button>`;
+      html += `<button data-act="away" class="wide">Step away</button>`;
+    } else if (g.mode === 'free') {
+      if (g.canAddress()) html += `<button data-act="address" class="wide hot">Address</button>`;
+      if (g.player.inCart || g.nearCart()) html += `<button data-act="cart" class="wide">${g.player.inCart ? 'Get out' : 'Cart'}</button>`;
+      html += `<button data-act="ball" class="wide">Ball</button>`;
+    }
+    this.set('touch', html);
+  }
+
+  private drawMinimap() {
+    const g = this.game;
+    const h = g.current;
+    const m = this.mini;
+    const x = m.getContext('2d')!;
+    // fit the current hole (tee to green, plus your ball and you)
+    const pts = [...h.path.map(([px, py]) => ({ x: px, y: py })), { x: g.ball.x, y: g.ball.y }];
+    let x0 = Math.min(...pts.map((q) => q.x)) - 30;
+    let x1 = Math.max(...pts.map((q) => q.x)) + 30;
+    let y0 = Math.min(...pts.map((q) => q.y)) - 30;
+    let y1 = Math.max(...pts.map((q) => q.y)) + 30;
+    const span = Math.max(x1 - x0, y1 - y0);
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    x0 = cx - span / 2;
+    x1 = cx + span / 2;
+    y0 = cy - span / 2;
+    y1 = cy + span / 2;
+    const k = m.width / span;
+    const mpp = this.course.w / this.overview.width;
+    x.clearRect(0, 0, m.width, m.height);
+    x.imageSmoothingEnabled = true;
+    x.drawImage(this.overview, x0 / mpp, y0 / mpp, span / mpp, span / mpp, 0, 0, m.width, m.height);
+    const P = (wx: number, wy: number): [number, number] => [(wx - x0) * k, (wy - y0) * k];
+    if (g.mode === 'address') {
+      const pv = this.previewData();
+      x.strokeStyle = 'rgba(255,255,255,0.85)';
+      x.setLineDash([4, 3]);
+      x.beginPath();
+      x.moveTo(...P(g.ball.x, g.ball.y));
+      x.lineTo(...P(pv.end.x, pv.end.y));
+      x.stroke();
+      x.setLineDash([]);
+      x.strokeStyle = '#f4d03f';
+      x.beginPath();
+      x.arc(...P(pv.end.x, pv.end.y), 4, 0, Math.PI * 2);
+      x.stroke();
+    }
+    // the flag
+    const [fx, fy] = P(g.pin.x, g.pin.y);
+    x.strokeStyle = '#fff';
+    x.beginPath();
+    x.moveTo(fx, fy);
+    x.lineTo(fx, fy - 10);
+    x.stroke();
+    x.fillStyle = '#f4d03f';
+    x.fillRect(fx, fy - 10, 6, 4);
+    // cart, ball, you
+    const [kx, ky] = P(g.cart.x, g.cart.y);
+    x.fillStyle = '#efece2';
+    x.fillRect(kx - 2.5, ky - 2.5, 5, 5);
+    const [bx, by] = P(g.ball.x, g.ball.y);
+    x.fillStyle = '#fff';
+    x.strokeStyle = '#000';
+    x.beginPath();
+    x.arc(bx, by, 3, 0, Math.PI * 2);
+    x.fill();
+    x.stroke();
+    const [ux, uy] = P(g.player.x, g.player.y);
+    x.save();
+    x.translate(ux, uy);
+    x.rotate(g.player.face + Math.PI / 2);
+    x.fillStyle = '#4dabf7';
+    x.strokeStyle = '#000';
+    x.beginPath();
+    x.moveTo(0, -6);
+    x.lineTo(4.5, 4.5);
+    x.lineTo(0, 2);
+    x.lineTo(-4.5, 4.5);
+    x.closePath();
+    x.fill();
+    x.stroke();
+    x.restore();
+  }
+
+  private scorecard(): string {
+    const g = this.game;
+    const holes = this.course.holes;
+    const total = (a: (number | null)[]) => a.reduce<number>((s, v) => s + (v ?? 0), 0);
+    let t = '<table><tr><th>Hole</th>' + holes.map((h) => `<th>${h.num}</th>`).join('') + '<th>Tot</th></tr>';
+    t += '<tr><td><b>Yards</b></td>' + holes.map((h) => `<td class="dim">${Math.round(h.length * M2YD)}</td>`).join('') + `<td class="dim">${Math.round(holes.reduce((s, h) => s + h.length, 0) * M2YD)}</td></tr>`;
+    t += '<tr><td><b>Par</b></td>' + holes.map((h) => `<td>${h.par}</td>`).join('') + `<td>${holes.reduce((s, h) => s + h.par, 0)}</td></tr>`;
+    t +=
+      '<tr><td><b>Score</b></td>' +
+      holes
+        .map((h, i) => {
+          const s = g.scores[i];
+          if (s === null) return `<td>${i === g.hole && g.mode !== 'final' ? `<i>${g.strokes}</i>` : '–'}</td>`;
+          const d = s - h.par;
+          return `<td class="${d < 0 ? 'under' : d > 0 ? 'over' : ''}">${s}</td>`;
+        })
+        .join('') +
+      `<td><b>${total(g.scores)}</b></td></tr></table>`;
+    const done = g.mode === 'final';
+    return `<div class="g-sheet wide"><h2>${done ? 'Round complete' : this.course.name}</h2>${t}<p class="g-sub">${fmtPar(g.toPar())} to par</p>
+      ${done ? '<button data-act="restart">Play again</button><button data-act="exit">← All games</button>' : '<p class="g-help">Tab to close</p>'}</div>`;
+  }
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** Your golfer: your operator's face and skin in a polo, khakis and a cap. */
+function golferFor(lead: GunId): Human {
+  const op = OPERATORS[lead];
+  const polos = ['#1d5fa8', '#c0392b', '#2e8b57', '#6c4ab6', '#e67e22', '#f2f2f2'];
+  const shirt = polos[Math.abs([...lead].reduce((s, ch) => s + ch.charCodeAt(0), 0)) % polos.length];
+  return {
+    id: 7,
+    team: 'player',
+    kind: 'player',
+    name: op.callsign,
+    look: 'golfer',
+    x: 0,
+    y: 0,
+    facing: 'rf',
+    moving: false,
+    animTime: 0,
+    aimX: 0,
+    aimY: 0,
+    hp: 1,
+    maxHp: 1,
+    armor: 0,
+    maxArmor: 0,
+    alive: true,
+    speed: 1,
+    touchDamage: 0,
+    touchCooldown: 0,
+    xpValue: 0,
+    kx: 0,
+    ky: 0,
+    knockResist: 0,
+    ghost: false,
+    invulnerable: false,
+    elite: false,
+    stamina: 100,
+    winded: false,
+    staminaDelay: 0,
+    sprinting: false,
+    dodgeTime: 0,
+    dodgeX: 0,
+    dodgeY: 0,
+    dodgeCooldown: 0,
+    guns: [],
+    pinned: 0,
+    stunned: 0,
+    suppressed: 0,
+    still: 0,
+    box: null,
+    colors: { shirt, pants: '#c9b68a', skin: op.skin },
+    input: emptyInput(),
+  } as Human;
+}

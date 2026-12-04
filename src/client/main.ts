@@ -31,6 +31,8 @@ import { drawTank, drawWreck } from './render/tank';
 import { debrisColor, drawCanopies, drawGround, drawObstacle, visible } from './render/level';
 import { drawPickups } from './render/pickups';
 import { clock, Overlay, type OverlayMode } from './ui';
+import { Landing, type GameId } from './landing';
+import { GolfClient } from '../golf/client/golf';
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
@@ -163,6 +165,7 @@ const overlay = new Overlay({
     audio.click();
     newGame(area);
   },
+  games: () => go('landing'),
   coop: () => coopInfo(),
   hostCoop: () => hostCoop(),
   joinCoop: (code) => joinCoop(code),
@@ -425,6 +428,19 @@ function frame(now: number, manual = false) {
   if (!manual) requestAnimationFrame((t) => frame(t));
   const elapsed = Math.min(0.25, (now - last) / 1000); // clamp after tab switches
   last = now;
+  if (app !== 'shooter') {
+    // another game (or the picker) has the screen
+    overlay.sync('none', null, null);
+    chat.show(false, false);
+    audio.music(null, 0, 1);
+    if (app === 'golf' && golf) golf.frame(now, viewW, viewH);
+    else {
+      ctx.fillStyle = '#0f1a0e';
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
+    input.endFrame();
+    return;
+  }
 
   if (!world || onTitle) input.takeDodge();
   // M / N toggle music / sound anywhere (checked before the sim loop, which clears key presses)
@@ -1785,6 +1801,9 @@ if (import.meta.env.DEV) {
     get net() {
       return net;
     },
+    get golf() {
+      return golf;
+    },
     start: (area = stage, as?: GunId) => newGame(area, as),
     addBot,
     choose: (i: number) => world && chooseUpgrade(world, me, i),
@@ -1807,4 +1826,36 @@ if (import.meta.env.DEV) {
     },
   };
 }
+// --- which game is on screen ---------------------------------------------------------------
+type App = 'landing' | GameId;
+const appFromHash = (): App => (location.hash === '#golf' ? 'golf' : location.hash === '#shooter' ? 'shooter' : 'landing');
+let app: App = 'landing';
+let golf: GolfClient | null = null;
+const landing = new Landing((id) => go(id));
+/** Switches games (and keeps the address bar in step, so Back works). */
+function go(next: App) {
+  if (next === app) return;
+  if (app === 'golf') {
+    golf?.stop();
+    golf = null;
+  }
+  if (app === 'shooter') {
+    if (net) leaveCoop();
+    paused = false;
+    onTitle = true;
+  }
+  app = next;
+  if (app === 'golf') {
+    golf = new GolfClient(canvas, ctx, { exit: () => go('landing'), lead: () => lead });
+    golf.start();
+  }
+  canvas.style.cursor = app === 'golf' ? 'crosshair' : '';
+  landing.show(app === 'landing');
+  const hash = app === 'landing' ? '' : `#${app}`;
+  if (location.hash !== hash) history.pushState(null, '', hash || location.pathname + location.search);
+}
+window.addEventListener('popstate', () => go(appFromHash()));
+go(appFromHash());
+if (app === 'landing') landing.show(true);
+
 requestAnimationFrame((t) => frame(t));

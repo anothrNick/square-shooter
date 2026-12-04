@@ -40,6 +40,8 @@ export interface OverlayActions {
   banish(i: number): void;
   resume(): void;
   toTitle(): void;
+  /** back to the game picker */
+  games(): void;
   /** co-op host: end the run for everyone (instead of handing it over and leaving) */
   endRun(): void;
   audio(): { music: boolean; sfx: boolean };
@@ -354,6 +356,8 @@ export class Overlay {
         return a.resume();
       case 'title':
         return a.toTitle();
+      case 'games':
+        return a.games();
       case 'endrun':
         return a.endRun();
       case 'music':
@@ -447,6 +451,7 @@ export class Overlay {
         ? `<span><b>Move</b> drag anywhere</span><span><b>Sprint</b> push past the ring</span><span><b>Roll</b> tap</span><span><b>Aim</b> automatic</span>`
         : `<span><b>Move</b> left thumb</span><span><b>Aim</b> right thumb</span><span><b>Roll</b> tap right side</span><span><b>Sprint</b> push past the ring</span>`;
     this.root.innerHTML = `<div class="panel title">
+      <button class="btn games-back" data-act="games">← All games</button>
       <h1>Square Shooter</h1>
       <p class="tag">Lead your squad through ${RUN_LENGTH / 60} minutes of firefights, then hold out against the final assault.</p>
       <h3 class="section">Choose a stage</h3>

@@ -1,0 +1,218 @@
+import { BUNKER, FAIRWAY, FRINGE, GREEN, holeDirAt, normalAt, outOfBounds, PATH, ROUGH, surfAt, TEE, vnoise, WATER, type Course, type Surface } from '../course';
+
+/**
+ * The course's ground, painted into image tiles once and then just copied to the screen:
+ * surfaces (with mowing stripes on fairways and greens), sand lips and shorelines, and hill
+ * shading from the height map. Two levels of detail: close-up tiles at 8 pixels a metre, and
+ * coarse ones at 2 pixels a metre for when the camera pulls back to follow a shot.
+ */
+
+const HI = { ppm: 8, size: 32 }; // 32 m tiles, 256 px
+const LO = { ppm: 2, size: 128 }; // 128 m tiles, 256 px
+
+type RGB = [number, number, number];
+const BASE: Record<Surface, RGB> = {
+  [ROUGH]: [60, 122, 42],
+  [FAIRWAY]: [91, 171, 63],
+  [GREEN]: [114, 197, 86],
+  [TEE]: [96, 178, 68],
+  [BUNKER]: [230, 213, 161],
+  [WATER]: [44, 116, 176],
+  [FRINGE]: [98, 182, 72],
+  [PATH]: [189, 179, 154],
+};
+const ALT: Partial<Record<Surface, RGB>> = {
+  [FAIRWAY]: [104, 184, 75],
+  [GREEN]: [122, 205, 94],
+  [TEE]: [106, 188, 78],
+};
+
+/** light from the north-west, a little above the horizon's middle */
+const LX = -0.5;
+const LY = -0.55;
+const LZ = 0.67;
+
+export class Terrain {
+  private hi = new Map<number, HTMLCanvasElement>();
+  private lo = new Map<number, HTMLCanvasElement>();
+  /** how many close-up tiles to keep (oldest dropped first) */
+  private maxHi = 90;
+
+  constructor(private c: Course) {}
+
+  private key(ix: number, iy: number) {
+    return iy * 1000 + ix;
+  }
+
+  /** Paints the visible ground. `budget`: milliseconds to spend painting new tiles this frame. */
+  draw(ctx: CanvasRenderingContext2D, cam: { x: number; y: number; zoom: number }, ppm: number, vw: number, vh: number, budget = 6) {
+    const s = ppm * cam.zoom;
+    const x0 = cam.x - vw / 2 / s;
+    const y0 = cam.y - vh / 2 / s;
+    const x1 = cam.x + vw / 2 / s;
+    const y1 = cam.y + vh / 2 / s;
+    const t0 = performance.now();
+    const useHi = s >= 5;
+    // the coarse tiles always go down first (they fill any close-up tile not painted yet)
+    ctx.imageSmoothingEnabled = true;
+    this.layer(ctx, LO, this.lo, x0, y0, x1, y1, cam, s, vw, vh, t0, useHi ? budget * 0.4 : budget, true);
+    if (useHi) {
+      ctx.imageSmoothingEnabled = s < 12;
+      this.layer(ctx, HI, this.hi, x0, y0, x1, y1, cam, s, vw, vh, t0, budget, false);
+      ctx.imageSmoothingEnabled = true;
+      while (this.hi.size > this.maxHi) this.hi.delete(this.hi.keys().next().value!);
+    }
+  }
+
+  private layer(
+    ctx: CanvasRenderingContext2D,
+    L: { ppm: number; size: number },
+    cache: Map<number, HTMLCanvasElement>,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    cam: { x: number; y: number },
+    s: number,
+    vw: number,
+    vh: number,
+    t0: number,
+    budget: number,
+    always: boolean,
+  ) {
+    const ix0 = Math.max(0, Math.floor(x0 / L.size));
+    const iy0 = Math.max(0, Math.floor(y0 / L.size));
+    const ix1 = Math.min(Math.ceil(this.c.w / L.size) - 1, Math.floor(x1 / L.size));
+    const iy1 = Math.min(Math.ceil(this.c.h / L.size) - 1, Math.floor(y1 / L.size));
+    // nearest the middle first
+    const todo: [number, number, number][] = [];
+    for (let iy = iy0; iy <= iy1; iy++) for (let ix = ix0; ix <= ix1; ix++) todo.push([ix, iy, Math.hypot((ix + 0.5) * L.size - cam.x, (iy + 0.5) * L.size - cam.y)]);
+    todo.sort((a, b) => a[2] - b[2]);
+    for (const [ix, iy] of todo) {
+      const k = this.key(ix, iy);
+      let tile = cache.get(k);
+      if (!tile) {
+        // out of time: the coarse layer still paints its first tile so there's never a hole
+        if (performance.now() - t0 > budget && !(always && cache.size === 0)) continue;
+        tile = this.paint(L, ix, iy);
+        cache.set(k, tile);
+      } else if (!always) {
+        // keep recently used tiles
+        cache.delete(k);
+        cache.set(k, tile);
+      }
+      const sx = (ix * L.size - cam.x) * s + vw / 2;
+      const sy = (iy * L.size - cam.y) * s + vh / 2;
+      const sz = L.size * s;
+      // (a hair of overlap hides seams between tiles)
+      ctx.drawImage(tile, Math.floor(sx), Math.floor(sy), Math.ceil(sz) + 1, Math.ceil(sz) + 1);
+    }
+  }
+
+  /** Paints one tile. */
+  private paint(L: { ppm: number; size: number }, ix: number, iy: number): HTMLCanvasElement {
+    const c = this.c;
+    const px = L.size * L.ppm;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = px;
+    const g = cv.getContext('2d')!;
+    const img = g.createImageData(px, px);
+    const d = img.data;
+    // surfaces on a grid (every other pixel close up), with a ring around for edge checks
+    const step = L.ppm >= 8 ? 2 : 1;
+    const n = px / step;
+    const ox = ix * L.size;
+    const oy = iy * L.size;
+    const m = 1 / L.ppm;
+    const grid = new Uint8Array((n + 2) * (n + 2));
+    const dirs = new Float32Array((n + 2) * (n + 2) * 2);
+    for (let gy = -1; gy <= n; gy++)
+      for (let gx = -1; gx <= n; gx++) {
+        const wx = ox + (gx + 0.5) * step * m;
+        const wy = oy + (gy + 0.5) * step * m;
+        const sIdx = (gy + 1) * (n + 2) + gx + 1;
+        const sf = surfAt(c, wx, wy);
+        grid[sIdx] = sf;
+        if (sf === FAIRWAY || sf === GREEN || sf === TEE || sf === FRINGE) {
+          const hd = holeDirAt(c, wx, wy);
+          dirs[sIdx * 2] = hd.dx;
+          dirs[sIdx * 2 + 1] = hd.dy;
+        }
+      }
+    const nrm = { x: 0, y: 0, z: 1 };
+    for (let py = 0; py < px; py++) {
+      const wy = oy + (py + 0.5) * m;
+      for (let pxi = 0; pxi < px; pxi++) {
+        const wx = ox + (pxi + 0.5) * m;
+        const gx = Math.floor(pxi / step);
+        const gy = Math.floor(py / step);
+        const sIdx = (gy + 1) * (n + 2) + gx + 1;
+        const sf = grid[sIdx] as Surface;
+        let [r, gg, b] = BASE[sf];
+        // edges: a darker lip round the sand, lighter shallows at the shore, a fringe line on greens
+        const edge = grid[sIdx - 1] !== sf || grid[sIdx + 1] !== sf || grid[sIdx - (n + 2)] !== sf || grid[sIdx + (n + 2)] !== sf;
+        if (sf === FAIRWAY || sf === GREEN || sf === TEE) {
+          const dx = dirs[sIdx * 2];
+          const dy = dirs[sIdx * 2 + 1];
+          const lane = sf === GREEN ? 2.2 : 5;
+          const across = -wx * dy + wy * dx;
+          if (Math.floor(across / lane) % 2 === 0) [r, gg, b] = ALT[sf]!;
+        }
+        let k = 1 + vnoise(wx * 0.35, wy * 0.35) * 0.05 + vnoise(wx * 2.2, wy * 2.2) * (sf === ROUGH ? 0.07 : 0.025);
+        if (sf === ROUGH) k += vnoise(wx * 0.08 + 9, wy * 0.08) * 0.08;
+        if (edge) {
+          if (sf === BUNKER) k *= 0.84;
+          else if (sf === WATER) {
+            r = 92;
+            gg = 160;
+            b = 200;
+          } else if (sf === GREEN) k *= 0.96;
+        }
+        if (sf === WATER) k = 1 + vnoise(wx * 0.6 + 3, wy * 0.15) * 0.06;
+        // hill shading (water stays flat)
+        if (sf !== WATER) {
+          normalAt(c, wx, wy, nrm);
+          const lit = nrm.x * LX + nrm.y * LY + nrm.z * LZ;
+          k *= 1 + (lit - LZ) * 2.4;
+        }
+        if (outOfBounds(c, wx, wy)) k *= 0.8;
+        const i = (py * px + pxi) * 4;
+        d[i] = r * k;
+        d[i + 1] = gg * k;
+        d[i + 2] = b * k;
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    return cv;
+  }
+
+  /** A whole-course picture for the minimap (1 pixel = `mpp` metres). */
+  static overview(c: Course, mpp = 4): HTMLCanvasElement {
+    const w = Math.ceil(c.w / mpp);
+    const h = Math.ceil(c.h / mpp);
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    const g = cv.getContext('2d')!;
+    const img = g.createImageData(w, h);
+    const nrm = { x: 0, y: 0, z: 1 };
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const wx = (x + 0.5) * mpp;
+        const wy = (y + 0.5) * mpp;
+        const sf = surfAt(c, wx, wy);
+        const [r, gg, b] = BASE[sf];
+        normalAt(c, wx, wy, nrm);
+        let k = sf === WATER ? 1 : 1 + (nrm.x * LX + nrm.y * LY + nrm.z * LZ - LZ) * 2.4;
+        if (outOfBounds(c, wx, wy)) k *= 0.75;
+        const i = (y * w + x) * 4;
+        img.data[i] = r * k;
+        img.data[i + 1] = gg * k;
+        img.data[i + 2] = b * k;
+        img.data[i + 3] = 255;
+      }
+    g.putImageData(img, 0, 0);
+    return cv;
+  }
+}
