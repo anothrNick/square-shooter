@@ -410,7 +410,7 @@ export function clapSounds(a: BaseAudioContext): AudioBuffer[] {
 export function applause(a: BaseAudioContext, out: AudioNode, claps: AudioBuffer[], vol: number, dur: number, clappers: number) {
   const t0 = a.currentTime;
   // more people: each one quieter (the sum stays about as loud)
-  const each = (vol * 1.8) / Math.sqrt(clappers);
+  const each = (vol * 1.2) / Math.sqrt(clappers);
   for (let c = 0; c < clappers; c++) {
     const rate = 3.4 + Math.random() * 2.8;
     const start = t0 + Math.random() * 0.3 + (Math.random() < 0.25 ? Math.random() * 0.5 : 0);
