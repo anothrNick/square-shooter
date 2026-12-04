@@ -1244,6 +1244,9 @@
       #golf-hud .g-meter div { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(to top, #3ccf6a, #c9e84a 70%, #ffcc33 87%, #ff5533); }
       #golf-hud .g-meter i { position: absolute; left: -2px; right: -2px; height: 3px; background: #fff; bottom: 86.9%; }
       #golf-hud .g-meter.active { border-color: #fff; }
+      #golf-hud .g-trace { position: absolute; right: 66px; bottom: 96px; width: 110px; display: none; background: rgba(8, 22, 14, 0.6); border: 2px solid rgba(255, 255, 255, 0.25); border-radius: 12px; padding: 4px; box-sizing: content-box; }
+      #golf-hud .g-trace canvas { position: static; inset: auto; display: block; width: 110px; height: 260px; cursor: default; }
+      #golf-hud .g-trace-txt { font-size: 11.5px; font-weight: 700; text-align: center; line-height: 1.35; padding: 4px 0 2px; min-height: 3.9em; }
       #golf-hud .g-prompt { position: absolute; left: 50%; bottom: max(22px, env(safe-area-inset-bottom)); transform: translateX(-50%); font-size: 14px; background: rgba(8, 22, 14, 0.62); padding: 8px 16px; border-radius: 20px; white-space: nowrap; max-width: calc(100vw - 40px); overflow: hidden; text-overflow: ellipsis; }
       #golf-hud .g-prompt:empty { display: none; }
       #golf-hud .g-prompt b { background: rgba(255, 255, 255, 0.18); padding: 0 5px; border-radius: 4px; }
@@ -1277,13 +1280,15 @@
         #golf-hud .g-map canvas { width: 150px; height: 150px; }
         #golf-hud .g-card { min-width: 0; font-size: 12px; }
         #golf-hud .g-meter { right: 12px; height: 200px; bottom: auto; top: calc(max(12px, env(safe-area-inset-top)) + 200px); }
+        #golf-hud .g-trace { right: 46px; bottom: auto; top: calc(max(12px, env(safe-area-inset-top)) + 200px); width: 80px; }
+        #golf-hud .g-trace canvas { width: 80px; height: 190px; }
         #golf-hud .g-club { min-width: 0; max-width: 46vw; bottom: auto; top: calc(max(12px, env(safe-area-inset-top)) + 122px); padding: 8px 10px; }
         #golf-hud .g-cname { font-size: 16px; }
         #golf-hud .g-menu-btn { top: auto; left: max(12px, env(safe-area-inset-left)); bottom: max(20px, env(safe-area-inset-bottom)); transform: none; }
         #golf-hud .g-prompt { left: auto; right: max(12px, env(safe-area-inset-right)); transform: none; max-width: calc(100vw - 90px); white-space: normal; text-align: center; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/index-D7uRYNc_.js"></script>
+    <script type="module" crossorigin src="./assets/index-BiDALeAX.js"></script>
   </head>
   <body>
     <canvas id="canvas"></canvas>
