@@ -1,4 +1,5 @@
 import type { Ally } from '../../shared/types';
+import { pixelWorld } from './pixel';
 
 /**
  * The specialists' helpers: Rex's dogs (side view, galloping), Wrench's sentry turrets (a tripod
@@ -10,7 +11,12 @@ const COAT = '#b07a3a';
 const SADDLE = '#3a2a1c';
 const BELLY = '#d9b07a';
 
+/** Rex's dog, as pixel art. */
 export function drawDog(ctx: CanvasRenderingContext2D, a: Ally, time: number) {
+  pixelWorld(ctx, a.x - 24, a.y - 30, 48, 38, (b) => paintDog(b, a, time));
+}
+
+function paintDog(ctx: CanvasRenderingContext2D, a: Ally, time: number) {
   const right = a.face >= 0;
   const x = Math.round(a.x);
   const y = Math.round(a.y);
@@ -59,7 +65,12 @@ export function drawDog(ctx: CanvasRenderingContext2D, a: Ally, time: number) {
   ctx.restore();
 }
 
+/** A sentry turret, as pixel art. */
 export function drawTurret(ctx: CanvasRenderingContext2D, a: Ally, time: number, evolved: boolean) {
+  pixelWorld(ctx, a.x - 28, a.y - 44, 56, 52, (b) => paintTurret(b, a, time, evolved));
+}
+
+function paintTurret(ctx: CanvasRenderingContext2D, a: Ally, time: number, evolved: boolean) {
   const x = Math.round(a.x);
   const y = Math.round(a.y);
   ctx.fillStyle = 'rgba(0,0,0,.2)';
@@ -107,7 +118,12 @@ export function drawDroneShadow(ctx: CanvasRenderingContext2D, a: Ally) {
   ctx.fill();
 }
 
+/** Ghost's drone, as pixel art. */
 export function drawDrone(ctx: CanvasRenderingContext2D, a: Ally, time: number, evolved: boolean) {
+  pixelWorld(ctx, a.x - 18, a.y - a.z - 12, 36, 26, (b) => paintDrone(b, a, time, evolved));
+}
+
+function paintDrone(ctx: CanvasRenderingContext2D, a: Ally, time: number, evolved: boolean) {
   const bob = Math.sin(time * 5 + a.seed) * 2;
   const x = Math.round(a.x);
   const y = Math.round(a.y - a.z + bob);

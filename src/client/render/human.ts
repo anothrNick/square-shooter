@@ -3,6 +3,7 @@ import type { Vec } from '../../shared/math';
 import { OPERATORS } from '../../shared/operators';
 import type { Facing, Human, Operator } from '../../shared/types';
 import { DODGE_TIME, gunMount, isMelee } from '../../shared/world';
+import { cacheSprite, drawCached, pixelLimb, pixelRotated, pixelSprite, type CachedSprite, type PixelRect } from './pixel';
 
 /**
  * The rectangle people, now with joints. Everything is still flat-colored blocks, but limbs are
@@ -19,14 +20,10 @@ import { DODGE_TIME, gunMount, isMelee } from '../../shared/world';
  * it's upside-down at the midpoint (a plain rotation there would read as a cartwheel). The shadow
  * stays on the ground.
  */
-function drawRolling(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
+function drawRolling(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts, layer?: () => void) {
   const t = 1 - h.dodgeTime / DODGE_TIME; // 0 → 1 through the roll
   const cx = h.x + 8;
   const cy = h.y + 26; // roughly the body's middle
-  ctx.fillStyle = 'rgba(0,0,0,.16)';
-  ctx.beginPath();
-  ctx.ellipse(cx, h.y + 53, 13, 4, 0, 0, Math.PI * 2);
-  ctx.fill();
   ctx.save();
   const sideways = Math.abs(h.dodgeX) > 0.4;
   const arc = Math.sin(t * Math.PI);
@@ -44,7 +41,7 @@ function drawRolling(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
     ctx.scale(0.88 - 0.1 * arc, thick * (1 - 0.4 * arc));
   }
   ctx.translate(-cx, -cy);
-  drawHuman(ctx, { ...h, sprinting: true, moving: false }, { ...o, noShadow: true });
+  drawFigure(ctx, { ...h, sprinting: true, moving: false }, o, layer);
   ctx.restore();
 }
 
@@ -93,6 +90,38 @@ export function shade(hex: string, k: number, white = 0): string {
     };
     out = `rgb(${f(r)},${f(g)},${f(b)})`;
     shadeCache.set(key, out);
+  }
+  return out;
+}
+
+const toneCache = new Map<string, string>();
+/**
+ * Like `shade`, but the way a pixel artist ramps a colour: shadows drift cool (they keep a little
+ * more blue than red), highlights drift warm, toward a sunlit cream rather than pure white.
+ */
+export function tone(hex: string, k: number, white = 0): string {
+  const key = `${hex}|${k}|${white}`;
+  let out = toneCache.get(key);
+  if (!out) {
+    const [r, g, b] = rgb(hex);
+    let R: number, G: number, B: number;
+    if (k <= 1) {
+      const d = 1 - k;
+      R = r * (1 - d * 1.08);
+      G = g * (1 - d * 1.0);
+      B = b * (1 - d * 0.78) + 10 * d;
+    } else {
+      const l = k - 1;
+      R = r + (255 - r) * l;
+      G = g + (244 - g) * l;
+      B = b + (214 - b) * l * 0.9;
+    }
+    const f = (v: number) => {
+      const s = Math.max(0, Math.min(255, v));
+      return Math.round(s + (255 - s) * white);
+    };
+    out = `rgb(${f(R)},${f(G)},${f(B)})`;
+    toneCache.set(key, out);
   }
   return out;
 }
@@ -337,19 +366,6 @@ const GRIPS: Record<GunId, { rear: Vec; fore: Vec }> = {
 
 // --- drawing primitives -------------------------------------------------------------------------
 
-/** A limb segment: a rotated block from a to b. */
-function segment(ctx: CanvasRenderingContext2D, a: Vec, b: Vec, width: number, color: string) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len = Math.hypot(dx, dy);
-  ctx.save();
-  ctx.translate(a.x, a.y);
-  ctx.rotate(Math.atan2(dy, dx));
-  ctx.fillStyle = color;
-  ctx.fillRect(-1, -width / 2, len + 2, width);
-  ctx.restore();
-}
-
 /** Two-bone IK: elbow/knee position for a limb from `root` reaching `target`, bending toward `bendDown`. */
 function solveJoint(root: Vec, target: Vec, upper: number, lower: number, bendSign: number): { joint: Vec; end: Vec } {
   let dx = target.x - root.x;
@@ -393,6 +409,31 @@ export function drawGunAt(ctx: CanvasRenderingContext2D, def: GunDef, at: Vec, a
   ctx.fillStyle = shade(body, 1.35, white);
   for (const r of def.rects) if (r.w > r.h) ctx.fillRect(r.x, r.y + def.yOffset, r.w, 1);
   ctx.restore();
+}
+
+const gunRectCache = new Map<string, PixelRect[]>();
+/** The gun in a character's hands: same shapes as `drawGunAt`, turned pixel by pixel, with a lit top edge and a shaded underside. */
+function drawGunPixels(ctx: CanvasRenderingContext2D, def: GunDef, at: Vec, angle: number, evolved: boolean, white = 0) {
+  const key = `${def.id}|${evolved}|${white}`;
+  let rects = gunRectCache.get(key);
+  if (!rects) {
+    const base = evolved ? '#6a4a10' : def.color;
+    const body = base === '#000' ? '#161618' : base;
+    const mid = tone(body, 1, white);
+    const lit = tone(body, 1.32, white);
+    const dark = tone(body, 0.62, white);
+    rects = [];
+    for (const r of def.rects) {
+      const y = r.y + def.yOffset;
+      rects.push({ x: r.x, y, w: r.w, h: r.h, color: mid });
+      if (r.w > r.h) {
+        if (r.h >= 4) rects.push({ x: r.x, y: y + r.h - 1, w: r.w, h: 1, color: dark });
+        rects.push({ x: r.x, y, w: r.w, h: 1, color: lit });
+      }
+    }
+    gunRectCache.set(key, rects);
+  }
+  pixelRotated(ctx, rects, at, angle, Math.cos(angle) < 0);
 }
 
 /** Gun-local point → screen, for a gun at `at` rotated by `angle` (mirrored when aiming left). */
@@ -456,12 +497,137 @@ const SHIN = 13;
 const UPPER_ARM = 8;
 const FOREARM = 9;
 
+/**
+ * The sprite box a figure is drawn into, and where its anchor (h.x, h.y: the torso's top-left)
+ * sits in it. Someone holding a gun needs room for it pointing any way; empty hands need less (and
+ * the golf crowds are hundreds of people, so the smaller box matters).
+ */
+const BOX_GUN = { w: 108, h: 116, ox: 46, oy: 54 };
+const BOX_BARE = { w: 60, h: 92, ox: 22, oy: 32 };
+
+/**
+ * A person, as pixel art: drawn at one art pixel per world pixel into a small buffer, finished
+ * there (hard edges, a selective outline, rim light; see pixel.ts) and put down snapped to the
+ * world's pixel grid. The ground shadow and elite ring stay soft, under the sprite.
+ */
 export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) {
-  if (h.dodgeTime > 0 && !o.noShadow) return drawRolling(ctx, h, o);
+  const rolling = h.dodgeTime > 0 && !o.noShadow;
+  if (!o.noShadow) groundMarks(ctx, h, o, rolling);
+  const box = h.guns.length || h.kind === 'medic' ? BOX_GUN : BOX_BARE;
+  const ix = Math.round(h.x);
+  const iy = Math.round(h.y);
+  // the same person, moved so the anchor lands on a whole pixel of the buffer
+  const dx = box.ox - h.x;
+  const dy = box.oy - h.y;
+  const local: Human = { ...h, x: box.ox, y: box.oy, aimX: h.aimX + dx, aimY: h.aimY + dy, input: { ...h.input, aimX: h.input.aimX + dx, aimY: h.input.aimY + dy } };
+  const lo = { ...o, noShadow: true };
+  if (!rolling && cacheable(h, o)) {
+    const k = poseKey(local, lo);
+    let spr = spriteCache.get(k.key);
+    if (spr) {
+      // most recently used goes to the back
+      spriteCache.delete(k.key);
+      spriteCache.set(k.key, spr);
+    } else {
+      spr = cacheSprite(box.w, box.h, (b, layer) => drawFigure(b, k.h, k.o, layer));
+      spriteCache.set(k.key, spr);
+      if (spriteCache.size > SPRITE_CACHE_MAX) spriteCache.delete(spriteCache.keys().next().value!);
+    }
+    drawCached(ctx, spr, ix - box.ox, iy - box.oy);
+    return;
+  }
+  pixelSprite(ctx, ix - box.ox, iy - box.oy, box.w, box.h, (b, layer) => (rolling ? drawRolling(b, local, lo, layer) : drawFigure(b, local, lo, layer)), { canvas: rolling });
+}
+
+/**
+ * Finished sprites of people with nothing in their hands (crowds, mostly), by pose. Their motion
+ * loops (a walk, a clap, a cheer) are snapped to 8 frames a cycle, so a crowd is drawn from a few
+ * cached frames per person instead of being finished afresh every frame.
+ */
+const spriteCache = new Map<string, CachedSprite>();
+const SPRITE_CACHE_MAX = 1500;
+const FRAMES = 8;
+
+// (a hit's flash and a shot's kick are brief: those frames are drawn fresh; the arms only when
+// they're a named motion, not reaching for a point; and a player's gun follows the mouse
+// smoothly, not in the cache's steps: there are only ever a few of them)
+const cacheable = (h: Human, o: DrawOpts) => (h.team !== 'player' || !h.guns.length) && !o.flash && !o.recoil && (o.arms === undefined || typeof o.arms === 'string');
+
+/** aim directions an armed figure is cached at (the gun turns in 5.6° steps, as a sprite would) */
+const AIM_STEPS = 64;
+
+/** periods of the arm motions in drawFigure, seconds */
+const ARM_PERIOD = { cheer: Math.PI / 9, clap: Math.PI / 14, boo: (2 * Math.PI) / 18 } as const;
+
+/** The pose snapped to its frame, and a key for it covering everything drawFigure reads. */
+function poseKey(h: Human, o: DrawOpts): { key: string; h: Human; o: DrawOpts } {
+  const frame = (t: number, period: number) => {
+    const f = Math.floor((((t / period) % 1) + 1) % 1 * FRAMES);
+    return { f, t: ((f + 0.5) / FRAMES) * period };
+  };
+  let walk = -1;
+  let animTime = h.animTime;
+  if (h.moving) {
+    const rate = 13 * Math.max(0.6, h.speed);
+    const w = frame(h.animTime * rate, Math.PI * 2);
+    walk = w.f;
+    animTime = w.t / rate;
+  }
+  let armF = -1;
+  let armsT = o.armsT;
+  if (o.arms && o.arms !== 'hang') {
+    const a = frame(o.armsT ?? 0, ARM_PERIOD[o.arms as keyof typeof ARM_PERIOD]);
+    armF = a.f;
+    armsT = a.t;
+  }
+  // (no breathing while the arms are busy: it wouldn't show, and it would triple the frames)
+  const breathe = h.moving || armF >= 0 ? 0 : Math.round(Math.sin(o.time * 2.4 + h.id) * 0.6);
+  const mx = Math.round(h.input.moveX * 4);
+  const my = Math.round(h.input.moveY * 4);
+  const ml = Math.hypot(h.input.moveX, h.input.moveY) || 1;
+  const c = h.colors;
+  // The aim, as a direction snapped to one of AIM_STEPS, set far off along it: everything that
+  // reads the aim only wants its angle, from wherever on the body it measures.
+  const ax = h.x + 8;
+  const ay = h.y + 20;
+  const step = Math.round((Math.atan2(h.aimY - ay, h.aimX - ax) / (Math.PI * 2)) * AIM_STEPS);
+  const qa = (step / AIM_STEPS) * Math.PI * 2;
+  const aimX = ax + Math.cos(qa) * 1e5;
+  const aimY = ay + Math.sin(qa) * 1e5;
+  const gun = h.guns[0];
+  const badge = h.team === 'player' && (gun?.evolved || (h as Partial<Operator>).supportEvolved) ? 1 : 0;
+  const key = `${h.look ?? h.kind}|${c.shirt}|${c.pants}|${c.skin}|${h.id % HAIR.length}|${h.facing}|${h.moving ? 1 : 0}${h.sprinting ? 1 : 0}|${walk}|${mx},${my}|${breathe}|${o.arms ?? ''}${armF}|${gun ? `${gun.id}${gun.evolved ? '+' : ''}` : ''}${badge}|${(step + AIM_STEPS) % AIM_STEPS}`;
+  // (the move direction only matters as a direction, rounded the same way as the key)
+  const input = { ...h.input, moveX: (mx / 4) * ml, moveY: (my / 4) * ml };
+  // a time with the same breath, so the cached frame matches its key
+  const time = breathe === 0 ? (Math.PI - h.id) / 2.4 : breathe > 0 ? (Math.PI / 2 - h.id) / 2.4 : (-Math.PI / 2 - h.id) / 2.4;
+  return { key, h: { ...h, animTime, input, aimX, aimY }, o: { ...o, armsT, time } };
+}
+
+/** The soft shadow on the ground under someone (and an elite's pulsing ring). */
+function groundMarks(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts, rolling: boolean) {
+  const cx = h.x + 8;
+  const ground = h.y + 53;
+  ctx.fillStyle = 'rgba(0,0,0,.16)';
+  ctx.beginPath();
+  ctx.ellipse(cx, ground, rolling ? 13 : 12, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (h.elite) {
+    const t = (o.time * 1.5) % 1;
+    ctx.strokeStyle = `rgba(255,213,74,${0.8 - t * 0.5})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, ground, 18 + t * 6, 7 + t * 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+/** The figure itself, drawn straight onto `ctx` (the pixel buffer); shadow and ring are the caller's. */
+function drawFigure(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts, layer: () => void = () => {}) {
   const side = h.facing[0] === 'l' ? -1 : 1;
   const back = h.facing[1] === 'b';
   const w = o.flash;
-  const c = (hex: string, k = 1) => shade(hex, k, w);
+  const c = (hex: string, k = 1) => tone(hex, k, w);
   const gear = GEAR[h.look ?? h.kind] ?? GEAR.grunt;
   const hair = HAIR[h.id % HAIR.length];
   const skin = h.colors.skin;
@@ -527,52 +693,41 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     ctx.fillRect(side > 0 ? ox + lx : ox + width - lx - rw, oy + ly, rw, rh);
   };
 
-  // shadow
-  if (!o.noShadow) {
-    ctx.fillStyle = 'rgba(0,0,0,.16)';
-    ctx.beginPath();
-    ctx.ellipse(cx, ground, 12, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // elite ring
-  if (h.elite) {
-    const t = (o.time * 1.5) % 1;
-    ctx.strokeStyle = `rgba(255,213,74,${0.8 - t * 0.5})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(cx, ground, 18 + t * 6, 7 + t * 2, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
   // --- legs (the one farther from the camera first, and darker)
   const legHipY = top + 24;
   const order = [...legs].sort((l1, l2) => l1.foot.y - l2.foot.y || l1.k - l2.k);
-  for (const leg of order) {
-    const hip = { x: leg.hipX, y: legHipY };
-    const ankle = leg.foot;
-    let knee: Vec;
-    if (Math.hypot(ankle.x - hip.x, ankle.y - hip.y) >= THIGH + SHIN - 0.5) {
-      // stretched toward the camera: a straight leg that simply looks longer on screen
-      const t = THIGH / (THIGH + SHIN);
-      knee = { x: hip.x + (ankle.x - hip.x) * t, y: hip.y + (ankle.y - hip.y) * t };
-    } else {
-      const ik = solveKnee(hip, ankle, THIGH, SHIN, side);
-      // A knee bending toward/away from the camera barely moves sideways on screen: the leg just
-      // looks shorter. So the more the motion is up/down the screen, the more the knee stays in line.
-      const sideways = 0.25 + 0.75 * Math.abs(mvx);
-      const midX = (hip.x + ankle.x) / 2;
-      knee = { x: midX + (ik.joint.x - midX) * (h.moving ? sideways : 1), y: ik.joint.y };
+  const drawLegs = () => {
+    for (const leg of order) {
+      const hip = { x: leg.hipX, y: legHipY };
+      const ankle = leg.foot;
+      let knee: Vec;
+      if (Math.hypot(ankle.x - hip.x, ankle.y - hip.y) >= THIGH + SHIN - 0.5) {
+        // stretched toward the camera: a straight leg that simply looks longer on screen
+        const t = THIGH / (THIGH + SHIN);
+        knee = { x: hip.x + (ankle.x - hip.x) * t, y: hip.y + (ankle.y - hip.y) * t };
+      } else {
+        const ik = solveKnee(hip, ankle, THIGH, SHIN, side);
+        // A knee bending toward/away from the camera barely moves sideways on screen: the leg just
+        // looks shorter. So the more the motion is up/down the screen, the more the knee stays in line.
+        const sideways = 0.25 + 0.75 * Math.abs(mvx);
+        const midX = (hip.x + ankle.x) / 2;
+        knee = { x: midX + (ik.joint.x - midX) * (h.moving ? sideways : 1), y: ik.joint.y };
+      }
+      pixelLimb(ctx, hip, knee, 5, c(h.colors.pants, leg.k), c(h.colors.pants, leg.k * 1.14));
+      pixelLimb(ctx, knee, ankle, 4, c(h.colors.pants, leg.k * 0.94), c(h.colors.pants, leg.k * 1.08));
+      // boot: upper with a lit cuff, a dark sole, a scuffed highlight on the toe
+      const bx = Math.round(ankle.x - (side > 0 ? 2 : 5));
+      const by = Math.round(ankle.y - 1);
+      ctx.fillStyle = c(BOOTS, leg.k);
+      ctx.fillRect(bx, by, 7, 4);
+      ctx.fillStyle = c('#4a3f36', leg.k);
+      ctx.fillRect(bx, by, 7, 1);
+      ctx.fillStyle = c('#110d0b', leg.k);
+      ctx.fillRect(bx, by + 3, 7, 1);
+      ctx.fillStyle = c('#6a5c50', leg.k);
+      ctx.fillRect(side > 0 ? bx + 5 : bx + 1, by + 1, 1, 1);
     }
-    const pants = c(h.colors.pants, leg.k);
-    segment(ctx, hip, knee, 5, pants);
-    segment(ctx, knee, ankle, 4, pants);
-    const bx = Math.round(ankle.x - (side > 0 ? 2 : 5));
-    ctx.fillStyle = c(BOOTS, leg.k);
-    ctx.fillRect(bx, Math.round(ankle.y - 1), 7, 4);
-    ctx.fillStyle = c('#4a3f36', leg.k);
-    ctx.fillRect(bx, Math.round(ankle.y - 1), 7, 1);
-  }
+  };
 
   // sprinting: the upper body leans into the run
   const lean = h.sprinting ? Math.round(mvx * 2.5) : 0;
@@ -643,14 +798,20 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
   const glove = gear.gloves ?? skin;
   const arm = (shoulder: Vec, hand: Vec, k: number) => {
     const { joint, end } = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, 1);
-    segment(ctx, shoulder, joint, 5, c(sleeve, k * 0.92));
-    segment(ctx, joint, end, 4, c(skin, k));
+    pixelLimb(ctx, shoulder, joint, 5, c(sleeve, k * 0.9), c(sleeve, k * 1.08));
+    pixelLimb(ctx, joint, end, 4, c(skin, k * 0.94), c(skin, k * 1.08));
+    const gx = Math.round(end.x - 2);
+    const gy = Math.round(end.y - 2);
     ctx.fillStyle = c(glove, k);
-    ctx.fillRect(Math.round(end.x - 2), Math.round(end.y - 2), 4, 4);
+    ctx.fillRect(gx, gy, 4, 4);
+    ctx.fillStyle = c(glove, k * 1.25);
+    ctx.fillRect(gx + 1, gy, 2, 1);
+    ctx.fillStyle = c(glove, k * 0.7);
+    ctx.fillRect(gx, gy + 3, 4, 1);
   };
   const drawGunNow = () => {
     if (gun?.id === 'shield') drawRiotShield(ctx, h, cx, top, side, gun.evolved, c);
-    else if (def && gunAt) drawGunAt(ctx, def, gunAt, angle, 1, gun!.evolved, w);
+    else if (def && gunAt) drawGunPixels(ctx, def, gunAt, angle, gun!.evolved, w);
     else if (h.kind === 'medic') {
       const kx = Math.round(cx + (side > 0 ? 0 : -10));
       const ky = Math.round(top + 12);
@@ -678,16 +839,34 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     if (!hangNear) arm(nearShoulder, hands.rear, 0.9);
   }
 
+  // what's behind the body is its own layer, so the body's outline separates it
+  layer();
+  // legs go with the body (drawn without the sprint lean)
+  ctx.save();
+  ctx.translate(-lean, h.sprinting ? -1 : 0);
+  drawLegs();
+  ctx.restore();
+
   // things worn on the back peek out behind the torso
   if (gear.back) for (const r of gear.back.rects) R(back ? r[0] + 6 : r[0], r[1], r[2], r[3], c(gear.back.color));
 
   // --- torso
   const shirt = h.colors.shirt;
   R(0, 19, 16, 7, c(h.colors.pants)); // hips
-  R(0, 0, 16, 19, c(shirt));
-  R(0, 0, 3, 19, c(shirt, 0.78)); // back-side shading
-  R(12, 1, 3, 10, c(shirt, 1.15)); // chest highlight
-  if (!back) R(5, 0, 6, 2, c(shirt, 0.7)); // collar
+  R(0, 23, 16, 3, c(h.colors.pants, 0.82)); // crotch shadow
+  // shirt, shoulders rounded off, lit from the front-top: a three-step ramp across the body
+  R(1, 0, 14, 1, c(shirt, 1.12));
+  R(0, 1, 16, 18, c(shirt));
+  R(0, 1, 2, 18, c(shirt, 0.72)); // back-side shadow
+  R(2, 1, 2, 18, c(shirt, 0.86)); // core shadow
+  R(11, 2, 3, 9, c(shirt, 1.13)); // chest highlight
+  R(12, 3, 1, 5, c(shirt, 1.24)); // hot spot
+  R(4, 12, 7, 1, c(shirt, 0.86)); // a crease above the belt
+  R(1, 16, 14, 2, c(shirt, 0.82)); // bunched over the belt
+  if (!back) {
+    R(5, 0, 6, 2, c(shirt, 0.66)); // collar
+    R(6, 2, 4, 1, c(shirt, 0.8));
+  } else R(7, 3, 1, 12, c(shirt, 0.88)); // spine seam
   if (gear.torso) {
     for (const g of gear.torso) {
       if ((g.frontOnly && back) || (g.backOnly && !back)) continue;
@@ -697,26 +876,48 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
   // an evolved gun earns its carrier a gold shoulder patch
   if (h.team === 'player' && (gun?.evolved || (h as Partial<Operator>).supportEvolved)) R(11, 2, 4, 3, c('#ffd54a'));
   R(0, 18, 16, 3, c(BELT));
-  if (!back) R(9, 18, 3, 3, c('#b8a26a'));
+  R(0, 18, 16, 1, c(BELT, 1.3));
+  if (!back) {
+    R(9, 18, 3, 3, c('#b8a26a'));
+    R(9, 18, 1, 1, c('#b8a26a', 1.4)); // glint on the buckle
+  }
 
   // --- head
   const headX = h.x + 3 + side; // 10 wide, nudged toward the facing side
   const headY = top - 12;
   const H = (lx: number, ly: number, rw: number, rh: number, color: string) => R(lx, ly, rw, rh, color, headX, headY, 10);
-  R(6, -2, 4, 3, c(skin, 0.85)); // neck
-  H(0, 0, 10, 11, c(skin));
+  R(6, -2, 4, 3, c(skin, 0.78)); // neck, in the head's shadow
+  // a rounded head: the corners are knocked off
+  H(1, 0, 8, 11, c(skin));
+  H(0, 1, 10, 9, c(skin));
+  H(0, 2, 2, 7, c(skin, 0.84)); // the side away from us, turned from the light
+  H(1, 10, 8, 1, c(skin, 0.8)); // under the jaw
+  const hairLit = c(hair, 1.35);
   if (back) {
-    if (!gear.hideHair) H(0, 0, 10, 8, c(hair));
+    if (!gear.hideHair) {
+      H(1, 0, 8, 1, c(hair));
+      H(0, 1, 10, 7, c(hair));
+      H(1, 8, 8, 1, c(hair, 0.8));
+      H(3, 1, 4, 1, hairLit); // sheen on the crown
+      H(2, 2, 1, 2, hairLit);
+    }
   } else {
     if (!gear.hideHair) {
-      H(0, 0, 10, 3, c(hair));
-      H(0, 0, 3, 7, c(hair)); // hair down the back of the head
+      H(1, 0, 8, 1, c(hair));
+      H(0, 1, 10, 2, c(hair));
+      H(0, 3, 3, 4, c(hair)); // hair down the back of the head
+      H(3, 1, 4, 1, hairLit);
+      H(9, 3, 1, 1, c(hair)); // a fringe over the brow
     }
-    H(3, 5, 2, 3, c(skin, 0.8)); // ear
+    H(3, 5, 2, 3, c(skin, 0.78)); // ear
+    H(3, 6, 1, 1, c(skin, 0.62));
+    H(6, 4, 3, 1, c(hair, 0.9)); // brow
     H(6, 5, 2, 2, c('#1b1b1b')); // eyes
     H(9, 5, 1, 2, c('#1b1b1b'));
-    H(6, 4, 3, 1, c(hair, 0.9)); // brow
-    H(7, 9, 2, 1, c(skin, 0.75)); // mouth
+    H(6, 5, 1, 1, c('#e8e4da')); // a catchlight in the near eye
+    H(10, 6, 1, 2, c(skin, 0.9)); // the nose, just past the cheek in three-quarter view
+    H(8, 7, 2, 1, c(skin, 0.86)); // under the nose
+    H(7, 9, 2, 1, c(skin, 0.7)); // mouth
   }
   if (gear.head) {
     for (const g of gear.head) {
@@ -725,12 +926,15 @@ export function drawHuman(ctx: CanvasRenderingContext2D, h: Human, o: DrawOpts) 
     }
   }
 
+  // arms and gun in front of the body: a layer of their own, outlined over it
+  layer();
   if (back && hands && hangNear) arm(nearShoulder, hands.rear, 0.85);
 
   // --- facing us: far arm, gun, near arm on top of the body
   if (!back && hands) {
     if (!hangFar) arm(farShoulder, hands.fore, 0.8);
     if (h.kind !== 'medic') drawGunNow();
+    layer(); // the near arm gets its own line over the gun
     arm(nearShoulder, hands.rear, 1);
     if (h.kind === 'medic') drawGunNow(); // the kit is held out in front of both arms
   }
@@ -1045,54 +1249,88 @@ export function drawCorpse(ctx: CanvasRenderingContext2D, k: Corpse) {
     ctx.ellipse(fx, fy, 12, 4, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.translate(fx, fy - 2 - pose.up);
-  ctx.rotate(pose.angle);
-  // upright body relative to the feet; once rotated, local x is screen-vertical, so this flattens it
-  ctx.scale(pose.sx, pose.sy);
-  // fire and blasts blacken the body (in steps, so colors cache)
+  ctx.restore();
+
+  // the body, as pixel art: worked out upright relative to the feet, then turned and flattened by
+  // the pose (once rotated, local x is screen-vertical, so the x squash flattens it)
+  const by = fy - 2 - pose.up;
+  const bx0 = Math.round(fx);
+  const by0 = Math.round(by);
+  const pivot = { x: CORPSE_BOX / 2 + (fx - bx0), y: CORPSE_BOX / 2 + (by - by0) };
+  const ca = Math.cos(pose.angle);
+  const sa = Math.sin(pose.angle);
+  const toBox = (x: number, y: number): Vec => {
+    const lx = x * pose.sx;
+    const ly = y * pose.sy;
+    return { x: pivot.x + lx * ca - ly * sa, y: pivot.y + lx * sa + ly * ca };
+  };
+  // fire and blasts blacken the body (in steps, so colours cache)
   const ch = Math.round(pose.char * 8) / 8;
-  const c = (hex: string, k2 = 1) => shade(hex, k2 * (1 - 0.8 * ch));
-  const f = (x: number, y: number, w: number, h: number, color: string) => {
-    ctx.fillStyle = color;
-    ctx.fillRect(x, y, w, h);
-  };
-  /** a two-part limb hinged at (px,py): upper part at `a`, lower part bent a further `bend` */
-  const limb = (px: number, py: number, a: number, bend: number, l1: number, l2: number, w: number, upper: string, lower: string, end: string, endW: number, endH: number) => {
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(a);
-    ctx.fillStyle = upper;
-    ctx.fillRect(-w / 2, 0, w, l1 + 1);
-    ctx.translate(0, l1);
-    ctx.rotate(bend);
-    ctx.fillStyle = lower;
-    ctx.fillRect(-w / 2, 0, w, l2);
-    ctx.fillStyle = end;
-    ctx.fillRect(-endW / 2, l2 - 1, endW, endH);
-    ctx.restore();
-  };
+  const c = (hex: string, k2 = 1) => tone(hex, k2 * (1 - 0.8 * ch));
   const L = pose.limbs;
   const pants = c(k.colors.pants);
   const pantsD = c(k.colors.pants, 0.8);
   const sleeve = c(k.colors.shirt, 0.85);
   const sleeveD = c(k.colors.shirt, 0.72);
   const skin = c(k.colors.skin);
-  // the far-side limbs first, then the body, then the near-side limbs
-  limb(-3.5, -27, L.legL, L.kneeL, 13, 13, 5, pantsD, pantsD, BOOTS, 6, 3);
-  limb(-8, -49, L.armL, L.elbowL, 8, 8, 4, sleeveD, sleeveD, skin, 4, 3);
-  f(-8, -32, 16, 7, pants);
-  f(-8, -51, 16, 20, c(k.colors.shirt));
-  f(-8, -34, 16, 3, BELT);
-  f(-5, -63, 10, 11, skin);
-  if (!gear.hideHair) f(-5, -63, 10, 3, c(HAIR[k.id % HAIR.length]));
-  if (gear.head?.[0]) {
-    const g = gear.head[0];
-    for (const r of g.rects) f(-5 + r[0], -63 + r[1], r[2], r[3], c(g.color));
+  /** a two-part limb hinged at (px,py): upper part at `a` (0 = straight down the body), lower part bent a further `bend` */
+  const limb = (b: CanvasRenderingContext2D, px: number, py: number, a: number, bend: number, l1: number, l2: number, w: number, upper: string, lower: string, end: string, endW: number) => {
+    const j = { x: px - Math.sin(a) * l1, y: py + Math.cos(a) * l1 };
+    const e = { x: j.x - Math.sin(a + bend) * l2, y: j.y + Math.cos(a + bend) * l2 };
+    const A = toBox(px, py);
+    const J = toBox(j.x, j.y);
+    const E = toBox(e.x, e.y);
+    pixelLimb(b, A, J, w, upper);
+    pixelLimb(b, J, E, w - 1, lower);
+    b.fillStyle = end;
+    b.fillRect(Math.round(E.x - endW / 2), Math.round(E.y - endW / 2), endW, endW);
+  };
+  const torso: PixelRect[] = [
+    { x: -8, y: -32, w: 16, h: 7, color: pants },
+    { x: -8, y: -51, w: 16, h: 20, color: c(k.colors.shirt) },
+    { x: -8, y: -51, w: 3, h: 20, color: c(k.colors.shirt, 0.78) },
+    { x: -8, y: -34, w: 16, h: 3, color: c(BELT) },
+    { x: -3, y: -53, w: 6, h: 2, color: c(k.colors.skin, 0.8) },
+    { x: -5, y: -63, w: 10, h: 11, color: skin },
+  ];
+  if (!gear.hideHair) torso.push({ x: -5, y: -63, w: 10, h: 3, color: c(HAIR[k.id % HAIR.length]) });
+  if (gear.head?.[0]) for (const r of gear.head[0].rects) torso.push({ x: -5 + r[0], y: -63 + r[1], w: r[2], h: r[3], color: c(gear.head[0].color) });
+  // (pixelRotated scales x and y alike; the pose's squash goes on the rects themselves)
+  const squashed = torso.map((r) => ({ ...r, x: r.x * pose.sx, y: r.y * pose.sy, w: r.w * pose.sx, h: r.h * pose.sy }));
+  // Once the body has come to rest its sprite doesn't change (only the pool and the fade do), so
+  // it's finished once and reused: a battlefield of bodies costs next to nothing.
+  const bodyKey = `${bx0},${by0},${pivot.x.toFixed(2)},${pivot.y.toFixed(2)},${pose.angle.toFixed(3)},${pose.sx.toFixed(3)},${pose.sy.toFixed(3)},${ch},${L.legL.toFixed(3)},${L.kneeL.toFixed(3)},${L.legR.toFixed(3)},${L.kneeR.toFixed(3)},${L.armL.toFixed(3)},${L.elbowL.toFixed(3)},${L.armR.toFixed(3)},${L.elbowR.toFixed(3)}`;
+  const held = corpseSprites.get(k);
+  if (held?.spr && held.key === bodyKey) {
+    drawCached(ctx, held.spr, bx0 - CORPSE_BOX / 2, by0 - CORPSE_BOX / 2, alpha);
+    return;
   }
-  limb(3.5, -27, L.legR, L.kneeR, 13, 13, 5, pants, pants, BOOTS, 6, 3);
-  limb(8, -49, L.armR, L.elbowR, 8, 8, 4, sleeve, sleeve, skin, 4, 3);
-  ctx.restore();
+  const paintBody = (b: CanvasRenderingContext2D, layer: () => void) => {
+      // the far-side limbs first, then the body, then the near-side limbs, each outlined over the last
+      limb(b, -3.5, -27, L.legL, L.kneeL, 13, 13, 5, pantsD, pantsD, c(BOOTS), 5);
+      limb(b, -8, -49, L.armL, L.elbowL, 8, 8, 4, sleeveD, sleeveD, skin, 3);
+      layer();
+      pixelRotated(b, squashed, pivot, pose.angle, false);
+      layer();
+      limb(b, 3.5, -27, L.legR, L.kneeR, 13, 13, 5, pants, pants, c(BOOTS), 5);
+      limb(b, 8, -49, L.armR, L.elbowR, 8, 8, 4, sleeve, sleeve, skin, 3);
+  };
+  // the same pose two frames running: it's at rest, worth keeping
+  if (held && held.last === bodyKey) {
+    const spr = cacheSprite(CORPSE_BOX, CORPSE_BOX, paintBody);
+    corpseSprites.set(k, { key: bodyKey, last: bodyKey, spr });
+    drawCached(ctx, spr, bx0 - CORPSE_BOX / 2, by0 - CORPSE_BOX / 2, alpha);
+    return;
+  }
+  corpseSprites.set(k, { key: '', last: bodyKey, spr: null });
+  pixelSprite(ctx, bx0 - CORPSE_BOX / 2, by0 - CORPSE_BOX / 2, CORPSE_BOX, CORPSE_BOX, paintBody, { alpha });
 }
+
+/** each body's finished sprite once it lies still (`last`: last frame's pose, to spot that) */
+const corpseSprites = new WeakMap<Corpse, { key: string; last: string; spr: CachedSprite | null }>();
+
+/** the box a corpse's body is drawn in, with the feet at its middle (a body is ~65 px long, any way up) */
+const CORPSE_BOX = 150;
 
 // --- avatars (operator picker) -----------------------------------------------------------------
 

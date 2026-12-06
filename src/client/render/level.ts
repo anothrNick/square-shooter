@@ -1,6 +1,8 @@
 import type { BiomeId, Decor, Level, Obstacle, ObstacleKind } from '../../shared/level';
 import type { Rect } from '../../shared/math';
 import type { Human } from '../../shared/types';
+import { tone } from './human';
+import { cacheWorld, drawCached, type CachedSprite } from './pixel';
 
 interface Palette {
   ground: string;
@@ -412,7 +414,27 @@ function box(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: 
   ctx.fillRect(x, y - height, w, h);
 }
 
+/**
+ * Obstacles as pixel art (see pixel.ts): each one is drawn once into its own sprite, finished with
+ * hard edges and an outline, and reused until it changes (damage darkens it, so a hit redraws it).
+ */
+const obstacleSprites = new WeakMap<Obstacle, { key: string; spr: CachedSprite & { bx: number; by: number } }>();
+
 export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: BiomeId) {
+  const dmg = o.maxHp > 0 ? Math.round((10 * o.hp) / o.maxHp) : 0;
+  const key = `${biome}|${dmg}|${o.x},${o.y},${o.w},${o.h}`;
+  let c = obstacleSprites.get(o);
+  if (!c || c.key !== key) {
+    const H = styleOf(o, biome).height;
+    // room for everything that sticks out: arms, roofs, posts, the ground shadow
+    const spr = cacheWorld(o.x - 12, o.y - H - 34, o.w + 26, o.h + H + 46, (b) => paintObstacle(b, o, biome));
+    c = { key, spr };
+    obstacleSprites.set(o, c);
+  }
+  drawCached(ctx, c.spr, c.spr.bx, c.spr.by);
+}
+
+function paintObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: BiomeId) {
   const s = styleOf(o, biome);
   const { x, y, w, h } = o;
   const H = s.height;
@@ -436,9 +458,22 @@ export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: 
       break;
     }
     case 'tree':
-    case 'pine':
-      box(ctx, x, y, w, h, H, s.top, s.side);
+    case 'pine': {
+      // The trunk, all bark (no lid: it isn't a stump), running on up behind the canopy (drawn
+      // later, over everything) so the two always meet. One piece, so the outline has no seam.
+      const up = 24;
+      ctx.fillStyle = 'rgba(0,0,0,.14)';
+      ctx.fillRect(x + 3, y + h - 3, w, 6);
+      ctx.fillStyle = s.side;
+      ctx.fillRect(x, y - H - up, w, h + H + up);
+      ctx.fillStyle = tone(s.side, 0.8); // the shaded side of the trunk
+      ctx.fillRect(x, y - H - up, 3, h + H + up);
+      ctx.fillStyle = s.side; // a little root flare at the foot
+      ctx.fillRect(x - 2, y + h - 3, w + 4, 3);
+      ctx.fillStyle = tone(s.side, 0.8);
+      ctx.fillRect(x - 2, y + h - 3, 4, 3);
       break;
+    }
     case 'cactus':
       box(ctx, x, y, w, h, H, s.top, s.side);
       ctx.fillStyle = s.side;
@@ -623,6 +658,8 @@ export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: 
     ctx.fillRect(x, y - H, w, 2);
   }
 
+  texture(ctx, o, s);
+
   // damage darkens destructibles
   if (o.maxHp > 0 && o.hp < o.maxHp) {
     ctx.fillStyle = `rgba(0,0,0,${0.4 * (1 - o.hp / o.maxHp)})`;
@@ -630,9 +667,192 @@ export function drawObstacle(ctx: CanvasRenderingContext2D, o: Obstacle, biome: 
   }
 }
 
+// --- textures -----------------------------------------------------------------------------------
+
+/** A fixed 0..1 value per world pixel (and salt): texture noise that lines up across neighbours. */
+function hash(x: number, y: number, salt = 0): number {
+  let h = (Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(salt, 83492791)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Scatter single pixels of `color` over a rect, about `density` of them. */
+function speckle(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string, density: number, salt = 0) {
+  ctx.fillStyle = color;
+  const X = Math.round(x);
+  const Y = Math.round(y);
+  for (let j = 0; j < Math.round(h); j++) for (let i = 0; i < Math.round(w); i++) if (hash(X + i, Y + j, salt) < density) ctx.fillRect(X + i, Y + j, 1, 1);
+}
+
+/**
+ * The hand-placed surface detail a pixel artist gives each material, on the box's two faces: the
+ * top (x, y − H, w, h) and the front (x, y + h − H, w, H). Light comes from the upper left.
+ */
+function texture(ctx: CanvasRenderingContext2D, o: Obstacle, s: Style) {
+  const x = Math.round(o.x);
+  const y = Math.round(o.y);
+  const w = Math.round(o.w);
+  const h = Math.round(o.h);
+  const H = s.height;
+  const topY = y - H;
+  const frontY = y + h - H;
+  const R = (rx: number, ry: number, rw: number, rh: number, c: string) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(rx, ry, rw, rh);
+  };
+  /** the edge where the top meets the front catches the light; the foot of the front is in shadow */
+  const edges = () => {
+    R(x, topY, w, 1, tone(s.top, 1.15));
+    R(x, frontY, w, 1, tone(s.side, 1.12));
+    R(x, y + h - 2, w, 2, tone(s.side, 0.82));
+  };
+  switch (o.kind) {
+    case 'wall': {
+      // siding: overlapping boards, each with a lit lip and a shadow under it
+      for (let ry = frontY + 3; ry < y + h - 2; ry += 5) {
+        R(x, ry, w, 1, tone(s.side, 0.84));
+        R(x, ry + 1, w, 1, tone(s.side, 1.08));
+      }
+      // the wall's cap seen from above: a lit rim and a few weathered pixels
+      R(x, topY, w, 1, tone(s.top, 1.18));
+      R(x, topY + h - 1, w, 1, tone(s.top, 0.85));
+      speckle(ctx, x, topY + 1, w, h - 2, tone(s.top, 0.9), 0.05, 1);
+      edges();
+      break;
+    }
+    case 'crate': {
+      // planks down the front and across the top, a nail at each end
+      for (let px = x + 5; px < x + w - 2; px += 6) R(px, frontY + 2, 1, H - 4, tone(s.side, 0.78));
+      for (let py = topY + 4; py < topY + h - 2; py += 5) R(x + 1, py, w - 2, 1, tone(s.top, 0.82));
+      for (const nx of [x + 2, x + w - 3]) {
+        R(nx, frontY + 2, 1, 1, '#d8d0c0');
+        R(nx, y + h - 4, 1, 1, '#d8d0c0');
+      }
+      speckle(ctx, x + 1, frontY + 1, w - 2, H - 2, tone(s.side, 1.12), 0.04, 2);
+      break;
+    }
+    case 'hay': {
+      // loose straw: short strands in light and dark, and two bands of twine
+      speckle(ctx, x, frontY, w, H, tone(s.side, 1.25), 0.12, 3);
+      speckle(ctx, x, frontY, w, H, tone(s.side, 0.78), 0.08, 4);
+      speckle(ctx, x, topY, w, h, tone(s.top, 1.15), 0.1, 5);
+      speckle(ctx, x, topY, w, h, tone(s.top, 0.82), 0.07, 6);
+      R(x, frontY + 4, w, 1, '#8a6a2a');
+      R(x, y + h - 5, w, 1, '#8a6a2a');
+      edges();
+      break;
+    }
+    case 'sandbags': {
+      // two courses of bags, the seams staggered, each bag rounded: lit on top, shaded below
+      const half = Math.floor(H / 2);
+      for (let row = 0; row < 2; row++) {
+        const ry = frontY + row * half;
+        const off = row ? 6 : 0;
+        R(x, ry, w, 1, tone(s.side, 1.15));
+        R(x, ry + half - 1, w, 1, tone(s.side, 0.72));
+        for (let px = x + off; px < x + w; px += 12) R(px, ry, 1, half, tone(s.side, 0.7));
+      }
+      for (let py = topY + 3; py < topY + h; py += 6) R(x, py, w, 1, tone(s.top, 0.85));
+      speckle(ctx, x, topY, w, h, tone(s.top, 1.1), 0.05, 7);
+      break;
+    }
+    case 'rock': {
+      // grit, a crack or two, and a bright lip where the top turns down
+      speckle(ctx, x, topY, w, h, tone(s.top, 1.15), 0.08, 8);
+      speckle(ctx, x, topY, w, h, tone(s.top, 0.82), 0.08, 9);
+      speckle(ctx, x, frontY, w, H, tone(s.side, 0.8), 0.1, 10);
+      const cx = x + Math.floor(w * (0.3 + hash(x, y, 11) * 0.4));
+      R(cx, frontY + 2, 1, 3, tone(s.side, 0.6));
+      R(cx + 1, frontY + 5, 1, 3, tone(s.side, 0.6));
+      R(cx, topY + Math.floor(h / 2), 3, 1, tone(s.top, 0.7));
+      edges();
+      break;
+    }
+    case 'concrete':
+    case 'barrier':
+    case 'seawall': {
+      // poured concrete: aggregate in the surface, a hairline crack, form lines on the face
+      speckle(ctx, x, topY, w, h, tone(s.top, 0.86), 0.07, 12);
+      speckle(ctx, x, frontY, w, H, tone(s.side, 0.84), 0.07, 13);
+      speckle(ctx, x, frontY, w, H, tone(s.side, 1.12), 0.04, 14);
+      if (w > 30) {
+        const cx = x + Math.floor(w * (0.2 + hash(x, y, 15) * 0.6));
+        R(cx, frontY + 1, 1, 4, tone(s.side, 0.6));
+        R(cx - 1, frontY + 5, 1, 3, tone(s.side, 0.6));
+      }
+      edges();
+      break;
+    }
+    case 'snowwall': {
+      // packed snow blocks with blue shadows in the seams
+      for (let px = x; px < x + w; px += 12) R(px, frontY + Math.floor(H / 2), 12, 1, tone(s.side, 0.88));
+      for (let px = x + 6; px < x + w; px += 12) R(px, frontY + Math.floor(H / 2), 1, Math.ceil(H / 2), tone(s.side, 0.88));
+      speckle(ctx, x, topY, w, h, '#ffffff', 0.06, 16);
+      edges();
+      break;
+    }
+    case 'tree':
+    case 'pine':
+      // bark running the trunk's whole height (no lit top edge: it carries on up into the leaves)
+      for (let px = x + 4; px < x + w - 1; px += 3) if (hash(px, y, 17) < 0.6) R(px, topY - 22, 1, h + H + 18, tone(s.side, 0.84));
+      R(x, y + h - 2, w, 2, tone(s.side, 0.82));
+      break;
+    case 'fence':
+    case 'stump': {
+      // wood grain / bark running up the face
+      for (let px = x + 1; px < x + w - 1; px += 3) if (hash(px, y, 17) < 0.6) R(px, frontY + 1, 1, H - 2, tone(s.side, 0.8));
+      if (o.kind === 'stump') {
+        // growth rings on the cut
+        R(x + 2, topY + 2, w - 4, h - 4, tone(s.top, 1.12));
+        R(x + 4, topY + 3, w - 8, h - 6, s.top);
+        R(x + Math.floor(w / 2) - 1, topY + Math.floor(h / 2) - 1, 2, 2, tone(s.top, 0.8));
+      }
+      edges();
+      break;
+    }
+    case 'dumpster': {
+      // ribbed steel and a lid seam
+      for (let px = x + 4; px < x + w - 2; px += 6) {
+        R(px, frontY + 2, 1, H - 4, tone(s.side, 1.2));
+        R(px + 1, frontY + 2, 1, H - 4, tone(s.side, 0.75));
+      }
+      R(x, topY + Math.floor(h / 2), w, 1, tone(s.top, 0.75));
+      edges();
+      break;
+    }
+    case 'cactus':
+      // ribs: lit and shaded stripes down the trunk
+      for (let px = x + 2; px < x + w - 1; px += 4) {
+        R(px, frontY + 1, 1, H - 2, tone(s.side, 1.25));
+        R(px + 1, frontY + 1, 1, H - 2, tone(s.side, 0.8));
+      }
+      speckle(ctx, x, frontY, w, H, '#f4f0d8', 0.04, 18); // spines
+      break;
+    case 'well': {
+      // stones: staggered courses
+      for (let row = 0, ry = frontY + 1; ry < y + h - 1; row++, ry += 4) {
+        R(x, ry + 3, w, 1, tone(s.side, 0.72));
+        for (let px = x + (row % 2 ? 3 : 0); px < x + w; px += 6) R(px, ry, 1, 3, tone(s.side, 0.72));
+      }
+      break;
+    }
+    case 'car': {
+      // a door seam, a lit stripe along the body, a glint on the glass
+      R(x + Math.floor(w / 2), frontY + 2, 1, H - 8, tone(s.top, 0.7));
+      R(x + 2, frontY + 1, w - 4, 1, tone(s.top, 1.3));
+      R(x + 4, topY + 2, 3, 1, 'rgba(255,255,255,.6)');
+      break;
+    }
+    case 'cargo':
+    case 'boat':
+      speckle(ctx, x, frontY, w, H, tone(s.side, 0.82), 0.05, 19);
+      edges();
+      break;
+  }
+}
+
 /** Tree canopies sit above everything; they turn see-through when someone is underneath. */
 export function drawCanopies(ctx: CanvasRenderingContext2D, level: Level, humans: Human[], view: Rect) {
-  const p = PALETTES[level.biome];
   for (const o of level.obstacles) {
     if (o.kind !== 'tree' && o.kind !== 'pine') continue;
     if (!inView(o, view, 100)) continue;
@@ -640,28 +860,57 @@ export function drawCanopies(ctx: CanvasRenderingContext2D, level: Level, humans
     const base = o.y - 16;
     const area = { x: cx - 32, y: base - 64, w: 64, h: 70 };
     const under = humans.some((h) => h.x + 16 > area.x && h.x < area.x + area.w && h.y + 50 > area.y && h.y - 11 < area.y + area.h);
-    ctx.globalAlpha = under ? 0.35 : 1;
-    if (o.kind === 'tree') {
-      ctx.fillStyle = p.canopy[1];
-      ctx.fillRect(cx - 30, base - 44, 60, 36);
-      ctx.fillRect(cx - 22, base - 58, 44, 56);
-      ctx.fillStyle = p.canopy[0];
-      ctx.fillRect(cx - 24, base - 52, 40, 32);
-      ctx.fillRect(cx - 14, base - 60, 26, 14);
-    } else {
-      const snowy = level.biome === 'snow';
-      for (let i = 0; i < 4; i++) {
-        const wdt = 54 - i * 12;
-        const y = base - 14 - i * 14;
-        ctx.fillStyle = p.canopy[i % 2];
-        ctx.fillRect(cx - wdt / 2, y - 12, wdt, 14);
-        if (snowy) {
-          ctx.fillStyle = '#f4f8fb';
-          ctx.fillRect(cx - wdt / 2 + 3, y - 12, wdt - 6, 3);
-        }
+    let spr = canopySprites.get(o);
+    if (!spr || spr.biome !== level.biome) {
+      spr = { biome: level.biome, ...cacheWorld(cx - 34, base - 66, 68, 70, (b) => paintCanopy(b, o, cx, base, level.biome)) };
+      canopySprites.set(o, spr);
+    }
+    drawCached(ctx, spr, spr.bx, spr.by, under ? 0.35 : 1);
+  }
+}
+
+const canopySprites = new WeakMap<Obstacle, CachedSprite & { bx: number; by: number; biome: BiomeId }>();
+
+function paintCanopy(ctx: CanvasRenderingContext2D, o: Obstacle, cx: number, base: number, biome: BiomeId) {
+  const p = PALETTES[biome];
+  const [lit, dark] = p.canopy;
+  if (o.kind === 'tree') {
+    ctx.fillStyle = dark;
+    ctx.fillRect(cx - 30, base - 44, 60, 36);
+    ctx.fillRect(cx - 22, base - 58, 44, 56);
+    ctx.fillStyle = tone(dark, 0.8);
+    ctx.fillRect(cx - 28, base - 12, 56, 4); // the shade under the canopy
+    ctx.fillRect(cx - 20, base - 6, 40, 4);
+    ctx.fillStyle = lit;
+    ctx.fillRect(cx - 24, base - 52, 40, 32);
+    ctx.fillRect(cx - 14, base - 60, 26, 14);
+    // clumps of leaves catching the light, and a few dark gaps between them
+    ctx.fillStyle = tone(lit, 1.18);
+    ctx.fillRect(cx - 20, base - 50, 10, 4);
+    ctx.fillRect(cx - 10, base - 58, 12, 3);
+    ctx.fillRect(cx - 4, base - 40, 8, 3);
+    ctx.fillRect(cx + 4, base - 50, 6, 3);
+    ctx.fillStyle = tone(dark, 0.86);
+    ctx.fillRect(cx - 12, base - 30, 6, 3);
+    ctx.fillRect(cx + 8, base - 36, 5, 3);
+    ctx.fillRect(cx + 18, base - 24, 6, 3);
+  } else {
+    const snowy = biome === 'snow';
+    for (let i = 0; i < 4; i++) {
+      const wdt = 54 - i * 12;
+      const y = base - 14 - i * 14;
+      const col = p.canopy[i % 2];
+      ctx.fillStyle = col;
+      ctx.fillRect(cx - wdt / 2, y - 12, wdt, 14);
+      ctx.fillStyle = tone(col, 0.78); // each tier's underside, in its own shadow
+      ctx.fillRect(cx - wdt / 2, y, wdt, 2);
+      ctx.fillStyle = tone(col, 1.15); // and its top-left catching the light
+      ctx.fillRect(cx - wdt / 2 + 2, y - 12, Math.round(wdt * 0.4), 2);
+      if (snowy) {
+        ctx.fillStyle = '#f4f8fb';
+        ctx.fillRect(cx - wdt / 2 + 3, y - 12, wdt - 6, 3);
       }
     }
-    ctx.globalAlpha = 1;
   }
 }
 

@@ -8,7 +8,8 @@ import type { Chat } from '../../client/chat';
 import { canShare, invite } from '../../client/invite';
 import { ROOMS_URL } from '../../client/net';
 import { GolfSound } from './sound';
-import { drawHuman } from '../../client/render/human';
+import { drawHuman, tone } from '../../client/render/human';
+import { cacheSprite, drawCached, pixelSprite, type CachedSprite } from '../../client/render/pixel';
 import { emptyInput, type Human } from '../../shared/types';
 import { OPERATORS } from '../../shared/operators';
 import type { GunId } from '../../shared/guns';
@@ -25,6 +26,41 @@ const PPM = 24;
 const ART_PPM = 31;
 /** how much height lifts things up the screen (the 3/4 view) */
 const ZF = 0.8;
+
+/** One clump of leaves in a canopy: where it sits (art pixels from the canopy's base), how lit, how high up (0..1, it sways more), and its own rustle. */
+interface LeafClump {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** 0 back and shaded, 1 middle, 2 lit */
+  layer: number;
+  up: number;
+  phase: number;
+  rate: number;
+}
+
+/** the ball's pixels: o outline, w white, h highlight, s shade */
+const BALL_ART = ['..ooo..', '.ohwwo.', 'ohhwwso', 'owwwwso', 'owwwsso', '.ossso.', '..ooo..'];
+
+const outlineCache = new Map<string, string>();
+/** The selective outline colour for a fill (the same as pixel.ts gives the people: 30% of it, tinted cool). */
+function outlineOf(c: string): string {
+  let o = outlineCache.get(c);
+  if (!o) {
+    const m = c.match(/[\d.]+/g);
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (c[0] === '#') {
+      const n = parseInt(c.slice(1, 7), 16);
+      [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    } else if (m) [r, g, b] = m.map(Number);
+    o = `rgb(${Math.round(r * 0.3 + 14)},${Math.round(g * 0.3 + 10)},${Math.round(b * 0.3 + 24)})`;
+    outlineCache.set(c, o);
+  }
+  return o;
+}
 
 export interface GolfHost {
   /** back to the game picker */
@@ -109,6 +145,10 @@ export class GolfClient {
   private cartBraking = false;
   private lastCartV = 0;
   private dust: { x: number; y: number; t: number; c: string; r: number }[] = [];
+  /** leaves torn off by the wind: drifting down (z, metres up), then lying on the grass a moment */
+  private leaves: { x: number; y: number; z: number; vx: number; vy: number; t: number; ph: number; c: string; down: number }[] = [];
+  /** the trees on screen last frame (where leaves can blow from) */
+  private visTrees: Tree[] = [];
   private listeners: Listener[] = [];
   private sound = new GolfSound();
   private man: Human;
@@ -430,6 +470,7 @@ export class GolfClient {
       if (!this.practicing()) this.practice = this.swing.state !== 'idle' && this.practice;
       for (const [k, r] of this.reacts) if ((r.t += dt) > r.dur + 0.6) this.reacts.delete(k);
       this.stepJunk(dt);
+      this.stepLeaves(dt);
       this.stepGhosts(dt);
       for (const [id, b] of this.talk) if ((b.t += dt) > 5) this.talk.delete(id);
       this.autoSpectate();
@@ -610,6 +651,7 @@ export class GolfClient {
     this.grass(x0, y0, x1, y1);
     this.ropes(inView);
     for (const j of this.junk) if (j.landed && inView(j.x, j.y)) this.drawJunk(j, true);
+    for (const l of this.leaves) if (l.z <= 0) this.drawLeaf(l);
     for (const d of this.dust) {
       ctx.globalAlpha = Math.max(0, 0.6 * (1 - d.t / 0.9));
       ctx.fillStyle = d.c;
@@ -622,6 +664,7 @@ export class GolfClient {
     // shadows
     const trees: Tree[] = [];
     for (const t of c.trees) if (inView(t.x, t.y)) trees.push(t);
+    this.visTrees = trees;
     // blocky shadows, cast down and to the right (the light's from the upper left)
     ctx.fillStyle = 'rgba(0,0,0,0.1)';
     for (const t of trees) {
@@ -683,6 +726,7 @@ export class GolfClient {
     }
     if (ballUp) this.ball(b.x, b.y, lift);
     for (const j of this.junk) if (!j.landed) this.drawJunk(j, false);
+    for (const l of this.leaves) if (l.z > 0) this.drawLeaf(l);
     this.speech();
     this.pointer();
     ctx.restore();
@@ -770,6 +814,79 @@ export class GolfClient {
     ctx.restore();
   }
 
+  /**
+   * Draw something the pixel-art way (see pixel.ts). `draw` is one of the usual drawing methods,
+   * which work in screen space from the camera; while it runs, the camera is pointed at a small
+   * buffer, centred on (wx, wy) and at the characters' art scale (ART_PPM pixels a metre), so the
+   * thing comes out at the same pixel size as the people. The finished sprite is then scaled to
+   * the real camera. `cache`: keep the sprite and reuse it (for things that never change).
+   */
+  private pixelArt(wx: number, wy: number, bw: number, bh: number, draw: () => void, cache?: { get: () => CachedSprite | undefined; set: (s: CachedSprite) => void }, alpha = 1) {
+    const ctx = this.ctx;
+    const k = this.S / ART_PPM;
+    const X = this.sx(wx);
+    const Y = this.sy(wy);
+    const paint = (b: CanvasRenderingContext2D) => {
+      const saved = { ctx: this.ctx, base: this.base, cam: this.cam, vw: this.vw, vh: this.vh };
+      this.ctx = b;
+      this.base = ART_PPM;
+      this.cam = { x: wx, y: wy, zoom: 1 };
+      this.vw = bw;
+      this.vh = bh;
+      try {
+        draw();
+      } finally {
+        Object.assign(this, saved);
+      }
+    };
+    ctx.save();
+    ctx.translate(X, Y);
+    ctx.scale(k, k);
+    if (cache) {
+      let spr = cache.get();
+      if (!spr) {
+        spr = cacheSprite(bw, bh, paint, { canvas: true, keepSoft: true });
+        cache.set(spr);
+      }
+      drawCached(ctx, spr, -bw / 2, -bh / 2, alpha);
+    } else pixelSprite(ctx, -bw / 2, -bh / 2, bw, bh, paint, { canvas: true, keepSoft: true, alpha });
+    ctx.restore();
+  }
+
+  /**
+   * The clumps of leaves a canopy is built from, laid out once per tree from its position (so each
+   * tree has its own shape, the same every time): darker ones at the back and bottom, lit ones
+   * toward the top. A pine's four tiers are its "clumps", for the way they rustle.
+   */
+  private leafClumps(t: Tree): LeafClump[] {
+    let cs = this.clumpCache.get(t);
+    if (cs) return cs;
+    const rnd = mulberry32(Math.round(t.x * 131 + t.y * 977));
+    cs = [];
+    if (t.pine) {
+      for (let i = 0; i < 4; i++) cs.push({ x: 0, y: 0, w: 0, h: 0, layer: 0, up: 0.25 + i * 0.25, phase: rnd() * 6.28, rate: 0.8 + rnd() * 0.5 });
+    } else {
+      // three rings of clumps round the canopy's middle (about 60 wide and 56 tall, art pixels)
+      const ring = (n: number, rx: number, ry: number, cy: number, size: number, layer: number) => {
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2 + rnd() * 0.6;
+          const w = Math.round(size * (0.8 + rnd() * 0.5));
+          const h = Math.round(w * (0.7 + rnd() * 0.2));
+          const x = Math.round(Math.cos(a) * rx - w / 2);
+          const y = Math.round(cy + Math.sin(a) * ry - h / 2);
+          cs!.push({ x, y, w, h, layer, up: Math.max(0, Math.min(1, (-y - 8) / 52)), phase: rnd() * 6.28, rate: 0.8 + rnd() * 0.6 });
+        }
+      };
+      ring(9, 25, 19, -32, 16, 0);
+      ring(7, 16, 13, -38, 15, 1);
+      ring(4, 8, 7, -44, 13, 2);
+      cs.push({ x: -7, y: -60, w: 15, h: 10, layer: 2, up: 1, phase: rnd() * 6.28, rate: 1 });
+    }
+    this.clumpCache.set(t, cs);
+    return cs;
+  }
+  private clumpCache = new WeakMap<Tree, LeafClump[]>();
+
   /** Trees in the shooter's style: blocky two-tone canopies on a little trunk box, sized to the tree. */
   private tree(t: Tree, fade: boolean) {
     const ctx = this.ctx;
@@ -794,42 +911,97 @@ export class GolfClient {
     ctx.save();
     ctx.translate(X, Y);
     ctx.scale(k, k);
+    // Pixel-art finish without a buffer (a tree is big in art pixels, and they all sway): the
+    // blocks are collected, then drawn twice: each grown by a pixel in a dark shade of its own
+    // colour, then all of them on top. What's left of the first pass is an outline round the
+    // silhouette, the same selective outline the people get.
+    const blocks: [number, number, number, number, string][] = [];
+    const B = (x: number, y: number, w: number, h: number, c: string) => blocks.push([x, y, w, h, c]);
     // trunk box
     const th = t.pine ? 12 : 16;
     ctx.fillStyle = 'rgba(0,0,0,.14)';
     ctx.fillRect(-2, -3, 10, 6);
-    ctx.fillStyle = '#4f361f';
-    ctx.fillRect(-5, -th, 10, th);
-    ctx.fillStyle = '#6b4a2b';
-    ctx.fillRect(-5, -th - 4, 10, 5);
+    // The trunk runs on up behind the leaves (drawn first, so the canopy covers its top): however
+    // the canopy rocks, there's never a gap between them. A little root flare at the foot.
+    const up = t.pine ? 14 : 30;
+    B(-5, -th - up, 10, th + up, '#4f361f');
+    B(-5, -th - up, 3, th + up, '#3f2b18');
+    B(-7, -3, 14, 3, '#4f361f');
+    B(-7, -3, 4, 3, '#3f2b18');
     const base = -th;
-    // the wind: the canopy leans and rocks, the top more than the bottom
+    // The wind. The whole canopy leans and rocks with `sw` (the top more than the bottom), and on
+    // top of that every clump of leaves rustles on its own: a quick flutter, each out of step with
+    // its neighbours, stronger in a stronger wind. The highlights flicker as leaves flip over.
     const sw = this.sway(t.x, t.y) * 2.2;
+    const g = this.game;
+    const wind = Math.min(1, Math.hypot(g.wind.x, g.wind.y) / 6.5);
+    const time = g.time;
+    const clumps = this.leafClumps(t);
+    const rustle = (c: LeafClump) => {
+      const a = (0.15 + 0.75 * wind) * (0.4 + c.up);
+      return {
+        dx: Math.round(sw * (0.3 + 0.75 * c.up) + Math.sin(time * (1.4 + 1.2 * wind) * c.rate + c.phase) * a),
+        dy: Math.round(Math.sin(time * (1.1 + 0.9 * wind) * c.rate + c.phase * 1.7) * a * 0.3),
+      };
+    };
+    /** a clump: a block with its corners knocked off, so the canopy's edge reads as leaves */
+    const clump = (x: number, y: number, w: number, h: number, col: string) => {
+      B(x + 1, y, w - 2, h, col);
+      B(x, y + 1, w, h - 2, col);
+    };
     if (t.pine) {
       const c = [col(47, 122, 58), col(35, 95, 44)];
       for (let i = 0; i < 4; i++) {
         const w = 54 - i * 12;
         const y = base - 6 - i * 14;
-        ctx.save();
-        ctx.translate(Math.round(sw * (0.3 + i * 0.35)), 0);
-        ctx.fillStyle = c[i % 2];
-        ctx.fillRect(-w / 2, y - 12, w, 14);
-        // light catches the left edge
-        ctx.fillStyle = 'rgba(255,255,255,0.08)';
-        ctx.fillRect(-w / 2, y - 12, 4, 14);
-        ctx.restore();
+        const cl = clumps[i];
+        const r = rustle(cl);
+        const x0 = r.dx - w / 2;
+        const y0 = y + r.dy;
+        const col0 = c[i % 2];
+        // a stepped tier, narrower toward its top, with boughs drooping at the tips
+        B(x0, y0 - 6, w, 8, col0);
+        B(x0 + 4, y0 - 10, w - 8, 4, col0);
+        B(x0 + 9, y0 - 13, w - 18, 3, col0);
+        const tip = Math.round(Math.sin(time * (1.6 + 1.2 * wind) + cl.phase) * (0.3 + 0.6 * wind));
+        B(x0 - 2, y0 + 1 + Math.max(0, tip), 4, 2, col0);
+        B(x0 + w - 2, y0 + 1 + Math.max(0, -tip), 4, 2, col0);
+        B(x0, y0, w, 2, tone(col0, 0.78)); // the tier's underside, in its own shade
+        B(x0 + 1, y0 - 6, Math.round(w * 0.35), 2, tone(col0, 1.15)); // light on the top-left of each step
+        B(x0 + 5, y0 - 10, Math.round((w - 8) * 0.3), 1, tone(col0, 1.15));
+        if (wind > 0.25 && Math.sin(time * 2.2 * cl.rate + cl.phase * 3) > 0.75) B(x0 + Math.round(w * 0.55), y0 - 5, 3, 1, tone(col0, 1.25));
       }
     } else {
+      const dark = col(47, 115, 38);
+      const mid = col(55, 129, 44);
+      const lit = col(63, 143, 51);
       const lo = Math.round(sw * 0.5);
-      const hi = Math.round(sw);
-      ctx.fillStyle = col(47, 115, 38);
-      ctx.fillRect(-30 + lo, base - 44, 60, 36);
-      ctx.fillRect(-22 + hi, base - 58, 44, 56);
-      ctx.fillStyle = col(63, 143, 51);
-      ctx.fillRect(-24 + lo, base - 52, 40, 32);
-      ctx.fillRect(-14 + hi, base - 60, 26, 14);
-      ctx.fillStyle = 'rgba(255,255,255,0.1)';
-      ctx.fillRect(-20 + hi, base - 50, 12, 8);
+      // the canopy's core, a little inside the clumps so their edges make the outline
+      B(-25 + lo, base - 52, 50, 40, dark);
+      B(-26 + lo, base - 14, 52, 4, tone(dark, 0.8)); // shade under the canopy
+      const shades = [dark, mid, lit];
+      for (const cl of clumps) {
+        const r = rustle(cl);
+        const x = cl.x + r.dx;
+        const y = base + cl.y + r.dy;
+        const c0 = shades[cl.layer];
+        clump(x, y, cl.w, cl.h, c0);
+        if (cl.layer === 2) {
+          // the sunny top of the clump; in the wind, leaves flip and it flickers
+          const flip = wind > 0.15 && Math.sin(time * (1.8 + 1.4 * wind) * cl.rate + cl.phase * 2.3) < -0.8 + wind * 0.15;
+          if (!flip) B(x + 2, y + 1, Math.max(2, cl.w - 5), 2, tone(lit, 1.18));
+        } else if (cl.layer === 0) B(x + 1, y + cl.h - 2, cl.w - 2, 1, tone(dark, 0.86));
+      }
+    }
+    // (see-through, the outline would show through the blocks: faded trees go without)
+    if (!fade)
+      for (const [x, y, w, h, c] of blocks) {
+        ctx.fillStyle = outlineOf(c);
+        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+      }
+    for (const [x, y, w, h, c] of blocks) {
+      ctx.fillStyle = c;
+      ctx.fillRect(x, y, w, h);
     }
     ctx.restore();
     ctx.globalAlpha = 1;
@@ -1471,6 +1643,60 @@ export class GolfClient {
   }
 
   /** One thrown thing: a cup, a can, a popcorn box, a tomato (splats), a cap. */
+  /** A breeze strips the odd leaf off the trees on screen; a gale, lots. They flutter down, drift downwind and lie a moment. */
+  private stepLeaves(dt: number) {
+    const g = this.game;
+    const wind = Math.min(1, Math.hypot(g.wind.x, g.wind.y) / 6.5);
+    if (wind > 0.3 && this.leaves.length < 90) {
+      const rate = (wind - 0.3) * 0.6; // leaves a second, per tree
+      for (const t of this.visTrees) {
+        if (Math.random() > rate * dt * (t.pine ? 0.25 : 1)) continue;
+        const v = 0.9 + t.tint * 0.2;
+        const shade = [[63, 143, 51], [47, 115, 38], [120, 150, 50]][Math.floor(Math.random() * 3)];
+        this.leaves.push({
+          x: t.x + (Math.random() - 0.5) * t.r * 1.6,
+          y: t.y + (Math.random() - 0.5) * 0.6,
+          z: t.h * (0.45 + Math.random() * 0.4),
+          vx: g.wind.x * (0.3 + Math.random() * 0.25),
+          vy: g.wind.y * (0.3 + Math.random() * 0.25),
+          t: 0,
+          ph: Math.random() * 6.28,
+          c: `rgb(${Math.round(shade[0] * v)},${Math.round(shade[1] * v)},${Math.round(shade[2] * v)})`,
+          down: 0,
+        });
+      }
+    }
+    for (const l of this.leaves) {
+      l.t += dt;
+      if (l.z > 0) {
+        // falling slowly, swinging side to side like a leaf does
+        l.z -= (0.55 + Math.sin(l.t * 3 + l.ph) * 0.25) * dt;
+        l.x += (l.vx + Math.cos(l.t * 5 + l.ph) * 0.9) * dt;
+        l.y += l.vy * dt;
+        if (l.z <= 0) l.z = 0;
+      } else l.down += dt;
+    }
+    this.leaves = this.leaves.filter((l) => l.down < 2.5);
+  }
+
+  /** a leaf: a little pixel blob, turning over as it falls (wide, then end-on) */
+  private drawLeaf(l: { x: number; y: number; z: number; t: number; ph: number; c: string; down: number }) {
+    const ctx = this.ctx;
+    const px = this.S / ART_PPM;
+    if (px < 0.25) return;
+    const turn = l.z > 0 ? Math.sin(l.t * 7 + l.ph) : 1;
+    const w = (Math.abs(turn) > 0.4 ? 3 : 2) * px;
+    const h = (Math.abs(turn) > 0.4 ? 2 : 3) * px;
+    const X = this.sx(l.x) - w / 2;
+    const Y = this.sy(l.y, l.z) - h / 2;
+    ctx.globalAlpha = l.down > 1.5 ? Math.max(0, 1 - (l.down - 1.5)) : 1;
+    ctx.fillStyle = outlineOf(l.c);
+    ctx.fillRect(X - px, Y - px, w + 2 * px, h + 2 * px);
+    ctx.fillStyle = l.c;
+    ctx.fillRect(X, Y, w, h);
+    ctx.globalAlpha = 1;
+  }
+
   private drawJunk(j: Junk, ground: boolean) {
     const ctx = this.ctx;
     const S = this.S;
@@ -1487,51 +1713,73 @@ export class GolfClient {
       ctx.fillRect(this.sx(j.x) - u, this.sy(j.y) - u * 0.5, u * 2, u);
     }
     ctx.translate(X, Y);
+    // drawn the pixel-art way: the pieces are collected, then each is drawn a pixel larger in a
+    // dark shade of its colour before all of them go on top, leaving an outline round the whole
+    const px = Math.max(1, this.S / ART_PPM);
+    const parts: [number, number, number, number, string][] = [];
+    const q = {
+      fillStyle: '',
+      fillRect(x: number, y: number, w: number, h: number) {
+        parts.push([x, y, w, h, this.fillStyle]);
+      },
+      flush() {
+        for (const [x, y, w, h, c] of parts) {
+          ctx.fillStyle = outlineOf(c);
+          ctx.fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
+        }
+        for (const [x, y, w, h, c] of parts) {
+          ctx.fillStyle = c;
+          ctx.fillRect(x, y, w, h);
+        }
+      },
+    };
     if (j.kind === 3 && j.landed) {
       // a splat
-      ctx.fillStyle = '#c62828';
-      ctx.fillRect(-u * 2.5, -u * 0.8, u * 5, u * 1.6);
-      ctx.fillRect(-u * 1.2, -u * 1.5, u * 2.4, u * 3);
-      ctx.fillStyle = '#e57373';
-      ctx.fillRect(-u * 0.8, -u * 0.6, u * 1.2, u * 0.8);
+      q.fillStyle = '#c62828';
+      q.fillRect(-u * 2.5, -u * 0.8, u * 5, u * 1.6);
+      q.fillRect(-u * 1.2, -u * 1.5, u * 2.4, u * 3);
+      q.fillStyle = '#e57373';
+      q.fillRect(-u * 0.8, -u * 0.6, u * 1.2, u * 0.8);
+      q.flush();
       ctx.restore();
       return;
     }
     ctx.rotate(j.landed ? Math.round(j.rot / (Math.PI / 2)) * (Math.PI / 2) : j.rot);
     if (j.kind === 0) {
       // a soda cup
-      ctx.fillStyle = '#f4f4f0';
-      ctx.fillRect(-u, -u * 1.4, u * 2, u * 2.8);
-      ctx.fillStyle = '#d32f2f';
-      ctx.fillRect(-u, -u * 0.4, u * 2, u * 0.8);
+      q.fillStyle = '#f4f4f0';
+      q.fillRect(-u, -u * 1.4, u * 2, u * 2.8);
+      q.fillStyle = '#d32f2f';
+      q.fillRect(-u, -u * 0.4, u * 2, u * 0.8);
     } else if (j.kind === 1) {
       // a can
-      ctx.fillStyle = '#b8bec6';
-      ctx.fillRect(-u * 0.8, -u * 1.2, u * 1.6, u * 2.4);
-      ctx.fillStyle = '#1d5fa8';
-      ctx.fillRect(-u * 0.8, -u * 0.3, u * 1.6, u * 0.8);
+      q.fillStyle = '#b8bec6';
+      q.fillRect(-u * 0.8, -u * 1.2, u * 1.6, u * 2.4);
+      q.fillStyle = '#1d5fa8';
+      q.fillRect(-u * 0.8, -u * 0.3, u * 1.6, u * 0.8);
     } else if (j.kind === 2) {
       // popcorn: a striped box with puffs
-      ctx.fillStyle = '#f4f4f0';
-      ctx.fillRect(-u * 1.2, -u * 1.2, u * 2.4, u * 2.4);
-      ctx.fillStyle = '#d32f2f';
-      ctx.fillRect(-u * 1.2, -u * 1.2, u * 0.6, u * 2.4);
-      ctx.fillRect(0, -u * 1.2, u * 0.6, u * 2.4);
-      ctx.fillStyle = '#ffe58a';
-      ctx.fillRect(-u, -u * 2, u * 0.9, u * 0.9);
-      ctx.fillRect(u * 0.1, -u * 2.2, u * 0.9, u * 0.9);
+      q.fillStyle = '#f4f4f0';
+      q.fillRect(-u * 1.2, -u * 1.2, u * 2.4, u * 2.4);
+      q.fillStyle = '#d32f2f';
+      q.fillRect(-u * 1.2, -u * 1.2, u * 0.6, u * 2.4);
+      q.fillRect(0, -u * 1.2, u * 0.6, u * 2.4);
+      q.fillStyle = '#ffe58a';
+      q.fillRect(-u, -u * 2, u * 0.9, u * 0.9);
+      q.fillRect(u * 0.1, -u * 2.2, u * 0.9, u * 0.9);
     } else if (j.kind === 3) {
       // a tomato
-      ctx.fillStyle = '#d32f2f';
-      ctx.fillRect(-u, -u, u * 2, u * 2);
-      ctx.fillStyle = '#3e7a2c';
-      ctx.fillRect(-u * 0.3, -u * 1.4, u * 0.6, u * 0.5);
+      q.fillStyle = '#d32f2f';
+      q.fillRect(-u, -u, u * 2, u * 2);
+      q.fillStyle = '#3e7a2c';
+      q.fillRect(-u * 0.3, -u * 1.4, u * 0.6, u * 0.5);
     } else {
       // a cap
-      ctx.fillStyle = '#1d3557';
-      ctx.fillRect(-u * 1.3, -u * 0.8, u * 2.6, u * 1.6);
-      ctx.fillRect(u * 0.8, -u * 0.2, u * 1.4, u * 0.6);
+      q.fillStyle = '#1d3557';
+      q.fillRect(-u * 1.3, -u * 0.8, u * 2.6, u * 1.6);
+      q.fillRect(u * 0.8, -u * 0.2, u * 1.4, u * 0.6);
     }
+    q.flush();
     ctx.restore();
   }
 
@@ -1801,7 +2049,18 @@ export class GolfClient {
    * driver's colour, seat and backrest, dash, a bag of clubs, the driver, posts and a roof (which
    * fades a little when you're the one driving). `lean`: body roll in turns; `brake`: tail lights.
    */
-  private cart(k: { x: number; y: number; a: number; v: number }, driver: Human['colors'] | null, _steer: number, _rollDist: number, opts: { lean?: number; brake?: boolean; stripe?: string; mine?: boolean } = {}) {
+  /**
+   * A golf cart, as pixel art. The roof is its own sprite: with someone in the seat it's drawn
+   * see-through, and a see-through sprite has to be finished solid first and faded after.
+   */
+  private cart(k: { x: number; y: number; a: number; v: number }, driver: Human['colors'] | null, steer: number, rollDist: number, opts: { lean?: number; brake?: boolean; stripe?: string; mine?: boolean } = {}) {
+    // (empty, the roof is solid and goes in the same sprite)
+    if (!driver) return this.pixelArt(k.x, k.y, 120, 200, () => this.paintCart(k, driver, steer, rollDist, opts, 'all'));
+    this.pixelArt(k.x, k.y, 120, 200, () => this.paintCart(k, driver, steer, rollDist, opts, 'body'));
+    this.pixelArt(k.x, k.y, 120, 200, () => this.paintCart(k, driver, steer, rollDist, opts, 'roof'), undefined, opts.mine ? 0.55 : 0.85);
+  }
+
+  private paintCart(k: { x: number; y: number; a: number; v: number }, driver: Human['colors'] | null, _steer: number, _rollDist: number, opts: { lean?: number; brake?: boolean; stripe?: string; mine?: boolean }, part: 'body' | 'roof' | 'all') {
     const g = this.game;
     const ctx = this.ctx;
     const S = this.S;
@@ -1832,6 +2091,11 @@ export class GolfClient {
       face(f0, r0, f1, r1, z0, side);
       face(f0, r0, f1, r1, z1, top);
     };
+    if (part === 'roof') {
+      block(-0.78, -0.7, 0.98, 0.7, 2.0, 2.08, '#2e6b3e', '#f3f0e6');
+      face(-0.7, -0.62, 0.9, -0.42, 2.08, '#3d8050');
+      return;
+    }
     // shadow
     ctx.fillStyle = 'rgba(0,0,0,0.2)';
     ctx.beginPath();
@@ -1894,14 +2158,19 @@ export class GolfClient {
       ctx.lineTo(...P(f, r, 2.0));
       ctx.stroke();
     }
-    ctx.save();
-    if (driver) ctx.globalAlpha = opts.mine ? 0.55 : 0.85;
-    block(-0.78, -0.7, 0.98, 0.7, 2.0, 2.08, '#2e6b3e', '#f3f0e6');
-    face(-0.7, -0.62, 0.9, -0.42, 2.08, '#3d8050');
-    ctx.restore();
+    if (part === 'all') {
+      block(-0.78, -0.7, 0.98, 0.7, 2.0, 2.08, '#2e6b3e', '#f3f0e6');
+      face(-0.7, -0.62, 0.9, -0.42, 2.08, '#3d8050');
+    }
   }
 
+  /** The pin and its flag, as pixel art. */
   private flag() {
+    const g = this.game;
+    this.pixelArt(g.pin.x, g.pin.y, 96, 150, () => this.paintFlag());
+  }
+
+  private paintFlag() {
     const g = this.game;
     const ctx = this.ctx;
     const S = this.S;
@@ -1933,7 +2202,16 @@ export class GolfClient {
     }
   }
 
+  /** The clubhouse, as pixel art: it never changes, so it's finished once and kept. */
   private clubhouse() {
+    const ch = this.course.clubhouse;
+    const bw = 2 * Math.ceil(((ch.w + 3) / 2) * ART_PPM);
+    const bh = 2 * Math.ceil((ch.h / 2 + 3.6 * ZF + 3 * ZF + 2.5) * ART_PPM);
+    this.pixelArt(ch.x, ch.y, bw, bh, () => this.paintClubhouse(), { get: () => this.clubhouseArt, set: (s) => (this.clubhouseArt = s) });
+  }
+  private clubhouseArt: CachedSprite | undefined;
+
+  private paintClubhouse() {
     const ch = this.course.clubhouse;
     const ctx = this.ctx;
     const S = this.S;
@@ -2016,17 +2294,26 @@ export class GolfClient {
     }
   }
 
-  /** (`ring`: someone else's ball, outlined in their colour) */
+  /**
+   * The ball, hand-pixelled: a 7 × 7 sprite (outline, white, a highlight top-left, a shaded
+   * underside), scaled to the ball's size on screen. `ring`: someone else's ball, outlined in their
+   * colour.
+   */
   private ball(x: number, y: number, lift: number, ring?: string) {
     const ctx = this.ctx;
     const r = Math.max(2.2, 0.06 * this.S) * (1 + Math.min(lift, 30) * 0.02);
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = ring ?? 'rgba(0,0,0,0.45)';
-    ctx.lineWidth = ring ? 2 : 1;
-    ctx.beginPath();
-    ctx.arc(this.sx(x), this.sy(y, lift), r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    const px = (r * 2) / 5;
+    const X = this.sx(x) - 3.5 * px;
+    const Y = this.sy(y, lift) - 3.5 * px;
+    const ink: Record<string, string> = { o: ring ?? '#2a2f36', w: '#f4f4f0', h: '#ffffff', s: '#c4c9d0' };
+    BALL_ART.forEach((row, j) => {
+      for (let i = 0; i < 7; i++) {
+        const c = row[i];
+        if (c === '.') continue;
+        ctx.fillStyle = ink[c];
+        ctx.fillRect(X + i * px, Y + j * px, px + 0.25, px + 0.25);
+      }
+    });
   }
 
   // --- the HUD -----------------------------------------------------------------------------

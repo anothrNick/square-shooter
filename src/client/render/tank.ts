@@ -1,13 +1,19 @@
 import type { Human } from '../../shared/types';
 import { pivot } from '../../shared/world';
 import { shade } from './human';
+import { pixelWorld } from './pixel';
 
 /**
  * The tank, in the same flat-block 3/4 style as everything else: a hull extruded up from its
  * footprint, two tracks (the near one's treads roll when it moves), and a turret that turns to
  * wherever it's aiming. The hull faces the side its turret points to.
  */
+/** The tank, as pixel art (see pixel.ts). */
 export function drawTank(ctx: CanvasRenderingContext2D, h: Human, o: { flash: number; time: number }) {
+  pixelWorld(ctx, h.x + 8 - 66, h.y - 54, 132, 128, (b) => paintTank(b, h, o));
+}
+
+function paintTank(ctx: CanvasRenderingContext2D, h: Human, o: { flash: number; time: number }) {
   const c = (hex: string, k = 1) => shade(hex, k, o.flash);
   const fx = Math.round(h.x + 8);
   const fy = Math.round(h.y + 51);
@@ -71,11 +77,16 @@ export function drawTank(ctx: CanvasRenderingContext2D, h: Human, o: { flash: nu
 }
 
 /** A burnt-out tank husk: dark, turret knocked askew, fading after a while. */
+/** A burnt-out tank husk, as pixel art. */
 export function drawWreck(ctx: CanvasRenderingContext2D, x: number, y: number, age: number, side: number, life: number) {
+  const alpha = age > life - 3 ? Math.max(0, (life - age) / 3) : 1;
+  pixelWorld(ctx, x - 56, y - 64, 112, 86, (b) => paintWreck(b, x, y, age, side), alpha);
+}
+
+function paintWreck(ctx: CanvasRenderingContext2D, x: number, y: number, age: number, side: number) {
   const fx = Math.round(x);
   const fy = Math.round(y);
   ctx.save();
-  ctx.globalAlpha = age > life - 3 ? Math.max(0, (life - age) / 3) : 1;
   ctx.fillStyle = 'rgba(0,0,0,.3)';
   ctx.beginPath();
   ctx.ellipse(fx, fy + 5, 44, 14, 0, 0, Math.PI * 2);

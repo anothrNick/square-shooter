@@ -1,5 +1,6 @@
 import type { Rect } from '../../shared/math';
 import type { Pickup } from '../../shared/types';
+import { cacheWorld, drawCached, type CachedSprite } from './pixel';
 
 /** XP gems change color as they get more valuable (merged gems turn red, then purple). */
 export function gemColor(value: number): [string, string] {
@@ -61,58 +62,74 @@ export function drawPickups(ctx: CanvasRenderingContext2D, pickups: Pickup[], vi
     ctx.fillStyle = 'rgba(0,0,0,.2)';
     ctx.fillRect(Math.round(x - sw / 2), Math.round(p.y) + 2, Math.round(sw), 3);
     drawOrb(ctx, p, x, y, time);
-    switch (p.kind) {
-      case 'xp': {
-        const [hi, lo] = gemColor(p.value);
-        const s = p.value >= 10 ? 4 : 3;
-        ctx.fillStyle = lo;
-        ctx.fillRect(x - s, y - 1, s * 2, 2);
-        ctx.fillRect(x - 1, y - s - 1, 2, s * 2 + 2);
-        ctx.fillRect(x - s + 1, y - s + 1, s * 2 - 2, s * 2 - 2);
-        ctx.fillStyle = hi;
-        ctx.fillRect(x - s + 2, y - s + 2, s - 1, s - 1);
-        break;
-      }
-      case 'heart':
-        ctx.fillStyle = '#e03131';
-        ctx.fillRect(x - 6, y - 5, 5, 5);
-        ctx.fillRect(x + 1, y - 5, 5, 5);
-        ctx.fillRect(x - 6, y - 2, 12, 4);
-        ctx.fillRect(x - 4, y + 2, 8, 2);
-        ctx.fillRect(x - 2, y + 4, 4, 2);
-        ctx.fillStyle = '#ff8787';
-        ctx.fillRect(x - 5, y - 4, 2, 2);
-        break;
-      case 'shield':
-        ctx.fillStyle = '#1c7ed6';
-        ctx.fillRect(x - 6, y - 6, 12, 7);
-        ctx.fillRect(x - 5, y + 1, 10, 3);
-        ctx.fillRect(x - 3, y + 4, 6, 2);
-        ctx.fillStyle = '#a5d8ff';
-        ctx.fillRect(x - 1, y - 5, 2, 9);
-        break;
-      case 'magnet':
-        ctx.fillStyle = '#e03131';
-        ctx.fillRect(x - 6, y - 6, 4, 10);
-        ctx.fillRect(x + 2, y - 6, 4, 10);
-        ctx.fillRect(x - 6, y + 2, 12, 4);
-        ctx.fillStyle = '#dee2e6';
-        ctx.fillRect(x - 6, y - 8, 4, 3);
-        ctx.fillRect(x + 2, y - 8, 4, 3);
-        break;
-      case 'chest': {
-        const glow = 0.4 + Math.sin(time * 6) * 0.2;
-        ctx.fillStyle = `rgba(255,213,74,${glow})`;
-        ctx.fillRect(x - 13, y - 13, 26, 22);
-        ctx.fillStyle = '#7a4a1e';
-        ctx.fillRect(x - 10, y - 8, 20, 14);
-        ctx.fillStyle = '#5a3412';
-        ctx.fillRect(x - 10, y - 10, 20, 5);
-        ctx.fillStyle = '#ffd54a';
-        ctx.fillRect(x - 2, y - 6, 4, 5);
-        ctx.fillRect(x - 10, y - 5, 20, 1);
-        break;
-      }
+    if (p.kind === 'chest') {
+      // the chest's pulsing glow stays soft, behind the pixel-art chest
+      ctx.fillStyle = `rgba(255,213,74,${0.4 + Math.sin(time * 6) * 0.2})`;
+      ctx.fillRect(x - 13, y - 13, 26, 22);
+    }
+    const key = p.kind === 'xp' ? `xp${gemColor(p.value)[0]}${p.value >= 10 ? 4 : 3}` : p.kind;
+    let spr = icons.get(key);
+    if (!spr) {
+      spr = cacheWorld(-16, -16, 32, 32, (b) => paintIcon(b, p, 0, 0));
+      icons.set(key, spr);
+    }
+    drawCached(ctx, spr, x + spr.bx, y + spr.by);
+  }
+}
+
+/** Each kind of drop's icon, finished as pixel art once and reused (they only move, never change). */
+const icons = new Map<string, CachedSprite & { bx: number; by: number }>();
+
+function paintIcon(ctx: CanvasRenderingContext2D, p: Pickup, x: number, y: number) {
+  switch (p.kind) {
+    case 'xp': {
+      const [hi, lo] = gemColor(p.value);
+      const s = p.value >= 10 ? 4 : 3;
+      ctx.fillStyle = lo;
+      ctx.fillRect(x - s, y - 1, s * 2, 2);
+      ctx.fillRect(x - 1, y - s - 1, 2, s * 2 + 2);
+      ctx.fillRect(x - s + 1, y - s + 1, s * 2 - 2, s * 2 - 2);
+      ctx.fillStyle = hi;
+      ctx.fillRect(x - s + 2, y - s + 2, s - 1, s - 1);
+      break;
+    }
+    case 'heart':
+      ctx.fillStyle = '#e03131';
+      ctx.fillRect(x - 6, y - 5, 5, 5);
+      ctx.fillRect(x + 1, y - 5, 5, 5);
+      ctx.fillRect(x - 6, y - 2, 12, 4);
+      ctx.fillRect(x - 4, y + 2, 8, 2);
+      ctx.fillRect(x - 2, y + 4, 4, 2);
+      ctx.fillStyle = '#ff8787';
+      ctx.fillRect(x - 5, y - 4, 2, 2);
+      break;
+    case 'shield':
+      ctx.fillStyle = '#1c7ed6';
+      ctx.fillRect(x - 6, y - 6, 12, 7);
+      ctx.fillRect(x - 5, y + 1, 10, 3);
+      ctx.fillRect(x - 3, y + 4, 6, 2);
+      ctx.fillStyle = '#a5d8ff';
+      ctx.fillRect(x - 1, y - 5, 2, 9);
+      break;
+    case 'magnet':
+      ctx.fillStyle = '#e03131';
+      ctx.fillRect(x - 6, y - 6, 4, 10);
+      ctx.fillRect(x + 2, y - 6, 4, 10);
+      ctx.fillRect(x - 6, y + 2, 12, 4);
+      ctx.fillStyle = '#dee2e6';
+      ctx.fillRect(x - 6, y - 8, 4, 3);
+      ctx.fillRect(x + 2, y - 8, 4, 3);
+      break;
+    case 'chest': {
+      ctx.fillStyle = '#7a4a1e';
+      ctx.fillRect(x - 10, y - 8, 20, 14);
+      ctx.fillStyle = '#5a3412';
+      ctx.fillRect(x - 10, y - 10, 20, 5);
+      ctx.fillStyle = '#ffd54a';
+      ctx.fillRect(x - 2, y - 6, 4, 5);
+      ctx.fillRect(x - 10, y - 5, 20, 1);
+      break;
     }
   }
 }
+
