@@ -449,9 +449,9 @@ function frame(now: number, manual = false) {
     // another game (or the picker) has the screen
     overlay.sync('none', null, null);
     // (golf runs the chat box itself)
-    if (app !== 'golf') chat.show(false, false);
+    if (!onCourse(app)) chat.show(false, false);
     audio.music(null, 0, 1);
-    if (app === 'golf' && golf) golf.frame(now, viewW, viewH);
+    if (onCourse(app) && golf) golf.frame(now, viewW, viewH);
     else {
       ctx.fillStyle = '#0f1a0e';
       ctx.fillRect(0, 0, viewW, viewH);
@@ -1863,8 +1863,12 @@ type App = 'landing' | GameId;
 const appFromHash = (): App => {
   const inv = inviteFromHash();
   if (inv) return inv.game;
-  return location.hash === '#golf' ? 'golf' : location.hash === '#shooter' ? 'shooter' : 'landing';
+  return location.hash === '#golf' ? 'golf' : location.hash === '#disc' ? 'disc' : location.hash === '#shooter' ? 'shooter' : 'landing';
 };
+/** golf and disc golf share the golf client (each on its own course) */
+function onCourse(a: App): a is 'golf' | 'disc' {
+  return a === 'golf' || a === 'disc';
+}
 let app: App = 'landing';
 let golf: GolfClient | null = null;
 const landing = new Landing((id) => go(id));
@@ -1876,7 +1880,7 @@ function go(next: App) {
     if (inv) joinInvite(inv.code);
     return;
   }
-  if (app === 'golf') {
+  if (onCourse(app)) {
     golf?.stop();
     golf = null;
   }
@@ -1886,17 +1890,17 @@ function go(next: App) {
     onTitle = true;
   }
   app = next;
-  if (app === 'golf') {
+  if (onCourse(app)) {
     chat.clear();
-    golf = new GolfClient(canvas, ctx, { exit: () => go('landing'), lead: () => lead, name: () => myName(), chat });
+    golf = new GolfClient(canvas, ctx, { exit: () => go('landing'), lead: () => lead, name: () => myName(), chat }, app === 'disc');
     golf.start();
   }
   if (app === 'shooter') {
     chat.clear();
     shooterChat();
   }
-  document.body.classList.toggle('golf-mode', app === 'golf');
-  canvas.style.cursor = app === 'golf' ? 'crosshair' : '';
+  document.body.classList.toggle('golf-mode', onCourse(app));
+  canvas.style.cursor = onCourse(app) ? 'crosshair' : '';
   landing.show(app === 'landing');
   // (an invite link keeps its code in the address, so a refresh joins again)
   const hash = app === 'landing' ? '' : inv && inv.game === app ? `#${app}/${inv.code}` : `#${app}`;

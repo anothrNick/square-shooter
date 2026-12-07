@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Disc flight lab</title>
+    <style>
+      :root {
+        --bg: #14200f;
+        --panel: #1d2c17;
+        --line: #2f4426;
+        --text: #e6eedc;
+        --muted: #9fb28f;
+        --accent: #f0d24a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      body {
+        display: grid;
+        grid-template-columns: 300px 1fr;
+        height: 100vh;
+      }
+      aside {
+        background: var(--panel);
+        border-right: 1px solid var(--line);
+        padding: 14px;
+        overflow-y: auto;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 2px;
+      }
+      .sub {
+        color: var(--muted);
+        margin: 0 0 12px;
+      }
+      h2 {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+        margin: 16px 0 6px;
+      }
+      .discs {
+        display: grid;
+        gap: 3px;
+      }
+      .disc {
+        display: grid;
+        grid-template-columns: 16px 14px 1fr auto;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 6px;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      .disc:hover {
+        background: #ffffff0d;
+      }
+      .disc .chip {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+      }
+      .disc .nums {
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+      }
+      .disc .kind {
+        color: var(--muted);
+        font-size: 11px;
+      }
+      label.row {
+        display: grid;
+        grid-template-columns: 78px 1fr 52px;
+        align-items: center;
+        gap: 8px;
+        margin: 5px 0;
+      }
+      label.row output {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      input[type='range'] {
+        width: 100%;
+        accent-color: var(--accent);
+      }
+      .seg {
+        display: flex;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        overflow: hidden;
+      }
+      .seg button {
+        flex: 1;
+        background: none;
+        border: 0;
+        color: var(--muted);
+        padding: 5px 0;
+        font: inherit;
+        cursor: pointer;
+      }
+      .seg button.on {
+        background: var(--accent);
+        color: #1a1a10;
+        font-weight: 600;
+      }
+      button.throw {
+        width: 100%;
+        margin-top: 14px;
+        padding: 8px;
+        background: var(--accent);
+        color: #1a1a10;
+        border: 0;
+        border-radius: 5px;
+        font: 600 14px system-ui;
+        cursor: pointer;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 12px;
+        margin-top: 6px;
+      }
+      main {
+        display: grid;
+        grid-template-rows: 1fr 150px auto;
+        min-width: 0;
+        min-height: 0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .side {
+        border-top: 1px solid var(--line);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+        border-top: 1px solid var(--line);
+      }
+      th,
+      td {
+        padding: 4px 10px;
+        text-align: right;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 500;
+        font-size: 11px;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      tbody tr:nth-child(odd) {
+        background: #ffffff06;
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <h1>Disc flight lab</h1>
+      <p class="sub">A prototype of the disc golf flight model. Every path is the real simulation, landing included.</p>
+
+      <h2>View</h2>
+      <div class="seg" id="view">
+        <button data-v="compare" class="on">Compare discs</button>
+        <button data-v="fan">Angle fan</button>
+        <button data-v="power">Power fan</button>
+      </div>
+      <p class="hint" id="viewHint"></p>
+
+      <h2>Discs <span style="text-transform: none; letter-spacing: 0">(speed / glide / turn / fade)</span></h2>
+      <div class="discs" id="discs"></div>
+
+      <h2>Throw</h2>
+      <div class="seg" id="style">
+        <button data-s="rhbh" class="on">RH backhand</button>
+        <button data-s="rhfh">RH forehand</button>
+      </div>
+      <label class="row">Hyzer<input id="hyzer" type="range" min="-40" max="40" step="1" value="0" /><output></output></label>
+      <label class="row">Power<input id="power" type="range" min="0.4" max="1.15" step="0.01" value="1" /><output></output></label>
+      <label class="row">Launch<input id="launch" type="range" min="0" max="25" step="0.5" value="10" /><output></output></label>
+      <label class="row">Nose<input id="nose" type="range" min="-8" max="15" step="0.5" value="0" /><output></output></label>
+      <label class="row">Spin<input id="spin" type="range" min="0.4" max="1" step="0.01" value="1" /><output></output></label>
+
+      <h2>Wind</h2>
+      <label class="row">Speed<input id="wind" type="range" min="0" max="12" step="0.5" value="0" /><output></output></label>
+      <label class="row">From<input id="windDir" type="range" min="0" max="345" step="15" value="0" /><output></output></label>
+
+      <button class="throw" id="throw">Throw ▶</button>
+      <p class="hint">Hyzer tilts the disc toward its fade side (left for a right-hand backhand); negative is anhyzer. Nose up stalls it, nose down makes it dive. Wind from 0° is a headwind.</p>
+    </aside>
+    <main>
+      <canvas id="top"></canvas>
+      <canvas id="sideCv" class="side"></canvas>
+      <table>
+        <thead>
+          <tr>
+            <th>Throw</th>
+            <th>Lands</th>
+            <th>Stops</th>
+            <th>Right at most</th>
+            <th>Ends</th>
+            <th>Apex</th>
+            <th>Air time</th>
+            <th>Launch</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </main>
+    <script type="module" src="/src/golf/disc-lab.ts"></script>
+  </body>
+</html>

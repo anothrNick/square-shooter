@@ -1,6 +1,8 @@
 import { BALL_DT, CLUBS, M2FT, M2YD, PUTT_RANGES, carryAt, moving, newBall, stepBall, type Ball, type Club } from '../ball';
-import { buildCourse, BUNKER, heightAt, mulberry32, PATH, ROUGH, SURF, surfAt, vnoise, type Course, type Fan, type Tree } from '../course';
+import { buildCourse, BUNKER, CROOKBARK, heightAt, mulberry32, PATH, ROUGH, SURF, surfAt, vnoise, type Course, type Fan, type Tree } from '../course';
 import { ADDRESS_RANGE, fmtPar, GET_UP, GolfGame, type Controls, type GolfEvent } from '../game';
+import { DiscGame } from '../discgame';
+import { DISCS } from '../disc';
 import { SwingTracker } from '../swing';
 import { Terrain } from './terrain';
 import { GolfNet, type Fx, type PlayerState, type Remote } from './net';
@@ -177,11 +179,13 @@ export class GolfClient {
     private canvas: HTMLCanvasElement,
     private ctx: CanvasRenderingContext2D,
     private host: GolfHost,
+    /** disc golf instead of golf (its own wooded course, a bag of discs, baskets) */
+    private discMode = false,
   ) {
-    this.course = buildCourse();
+    this.course = discMode ? buildCourse(CROOKBARK) : buildCourse();
     this.terrain = new Terrain(this.course);
     this.overview = Terrain.overview(this.course, 2);
-    this.game = new GolfGame(this.course, (Date.now() & 0xffff) + 1);
+    this.game = this.newGame();
     this.man = golferFor(host.lead());
     this.cam.x = this.game.player.x;
     this.cam.y = this.game.player.y;
@@ -229,8 +233,21 @@ export class GolfClient {
     this.sound.close();
   }
 
+  private newGame(): GolfGame {
+    const seed = (Date.now() & 0xffff) + 1;
+    return this.discMode ? new DiscGame(this.course, seed) : new GolfGame(this.course, seed);
+  }
+  /** the game, when it's disc golf */
+  private get dg(): DiscGame | null {
+    return this.game instanceof DiscGame ? this.game : null;
+  }
+  /** what the round is called */
+  private get title() {
+    return this.discMode ? `${this.course.name} Disc Golf` : this.course.name;
+  }
+
   private restart() {
-    this.game = new GolfGame(this.course, (Date.now() & 0xffff) + 1);
+    this.game = this.newGame();
     this.paused = false;
     this.card = false;
     this.trail = [];
@@ -292,8 +309,10 @@ export class GolfClient {
     this.sound.whoosh(this.practicePower);
     this.game.practiceSwing(this.practicePower);
     const tempo = r.tempo < 0.12 ? 'Rushed' : r.tempo > 0.6 ? 'Too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'Perfect tempo' : 'Good tempo';
-    const shape = c.putter ? '' : Math.abs(r.err) < 0.18 ? ' · Straight' : r.err > 0 ? (r.err > 0.6 ? ' · Big slice' : ' · Fade') : r.err < -0.6 ? ' · Big hook' : ' · Draw';
-    this.el.fb.textContent = `Practice swing (${c.name})\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? ' · Overswing!' : ''}${shape}`;
+    const shape = this.discMode
+      ? Math.abs(r.err) < 0.18 ? ' · Clean' : r.err > 0 ? ' · Off to the right' : ' · Off to the left'
+      : c.putter ? '' : Math.abs(r.err) < 0.18 ? ' · Straight' : r.err > 0 ? (r.err > 0.6 ? ' · Big slice' : ' · Fade') : r.err < -0.6 ? ' · Big hook' : ' · Draw';
+    this.el.fb.textContent = `Practice ${this.discMode ? 'throw' : `swing (${c.name})`}\n${Math.round(this.practicePower * 100)}% · ${tempo} (${r.tempo.toFixed(2)}s)${r.peak > 1 ? (this.discMode ? ' · Over the top!' : ' · Overswing!') : ''}${shape}`;
     this.el.fb.style.opacity = '1';
     this.fbT = 2.5;
   }
@@ -401,6 +420,7 @@ export class GolfClient {
       if (this.take('KeyF') || this.take('Space')) g.exitAddress();
       if (this.take('KeyE')) g.changeClub(1);
       if (this.take('KeyQ')) g.changeClub(-1);
+      if (this.take('KeyR')) this.dg?.toggleForehand();
       if (g.currentClub.putter) {
         if (this.take('KeyW') || this.take('ArrowUp')) g.changePutt(1);
         if (this.take('KeyS') || this.take('ArrowDown')) g.changePutt(-1);
@@ -504,8 +524,9 @@ export class GolfClient {
           this.net.fx({ t: 'shot', hole: g.hole, club: e.club, power: e.power, tempo: e.tempo, err: e.err, wind: g.wind, tee: e.tee, b: e.b, roll: e.roll });
         else if (e.type === 'crowd') this.net.fx({ t: 'crowd', mood: e.mood, hole: e.hole, group: e.group, x: e.x, y: e.y, radius: e.radius, dur: e.dur, level: e.level });
       }
-      if (e.type === 'hit') this.sound.hit(e.club, e.power);
-      else if (e.type === 'cup') this.sound.cup();
+      if (e.type === 'hit') this.discMode ? this.sound.whoosh(e.power) : this.sound.hit(e.club, e.power);
+      else if (e.type === 'cup') this.discMode ? this.sound.chains(true) : this.sound.cup();
+      else if (e.type === 'chains') this.sound.chains(false, e.clang);
       else if (e.type === 'splash') this.sound.splash();
       else if (e.type === 'tree') this.sound.thud();
       else if (e.type === 'land') this.sound.thud(true);
@@ -535,7 +556,7 @@ export class GolfClient {
 
   private previewData() {
     const g = this.game;
-    const key = `${g.club}|${g.aim.toFixed(4)}|${g.puttIdx}|${g.ball.x.toFixed(2)}|${g.ball.y.toFixed(2)}`;
+    const key = g.previewKey();
     if (!this.preview || this.preview.key !== key) this.preview = { key, data: g.preview() };
     return this.preview.data;
   }
@@ -640,13 +661,21 @@ export class GolfClient {
     const inView = (x: number, y: number) => x > x0 && x < x1 && y > y0 && y < y1;
 
     // things on the ground: tee markers, the cup, out-of-bounds stakes, the aim line
-    const h = g.current;
-    for (const side of [-1, 1]) {
-      const mx = h.tee.x - h.tdy * 3.2 * side;
-      const my = h.tee.y + h.tdx * 3.2 * side;
-      if (inView(mx, my)) this.dot(mx, my, Math.max(2, 0.18 * S), '#f4f4f0', '#2a2a2a');
+    const h = g.holeInfo();
+    if (this.discMode) {
+      // every hole's tee pad (they sit out on the fairways, where you'll walk past them)
+      for (let i = 0; i < c.holes.length; i++) {
+        const t = g.holeInfo(i);
+        if (inView(t.tee.x, t.tee.y)) this.teePad(t.tee.x, t.tee.y, t.tdx, t.tdy, t.num);
+      }
+    } else {
+      for (const side of [-1, 1]) {
+        const mx = h.tee.x - h.tdy * 3.2 * side;
+        const my = h.tee.y + h.tdx * 3.2 * side;
+        if (inView(mx, my)) this.dot(mx, my, Math.max(2, 0.18 * S), '#f4f4f0', '#2a2a2a');
+      }
+      this.cup(g.pin.x, g.pin.y);
     }
-    this.cup(g.pin.x, g.pin.y);
     this.stakes(inView);
     this.grass(x0, y0, x1, y1);
     this.ropes(inView);
@@ -703,11 +732,11 @@ export class GolfClient {
     if (inView(g.cart.x, g.cart.y))
       items.push({ y: g.cart.y, draw: () => this.cart(g.cart, g.player.inCart ? this.man.colors : null, this.cartSteer, this.cartRoll, { mine: true, lean: this.cartLean, brake: this.cartBraking, stripe: this.net ? PLAYER_COLORS[this.net.role === 'host' ? 0 : Math.min(3, this.net.me) % 4] : undefined }) });
     this.otherItems(items, inView);
-    if (inView(g.pin.x, g.pin.y)) items.push({ y: g.pin.y + 0.01, draw: () => this.flag() });
+    if (inView(g.pin.x, g.pin.y)) items.push({ y: g.pin.y + 0.01, draw: () => (this.discMode ? this.basket() : this.flag()) });
     const ch = c.clubhouse;
     if (inView(ch.x, ch.y)) items.push({ y: ch.y + ch.h / 2, draw: () => this.clubhouse() });
     const ballUp = lift > 0.4;
-    if (!ballUp && g.mode !== 'holed' && b.mode !== 'holed') items.push({ y: b.y, draw: () => this.ball(b.x, b.y, 0) });
+    if (!ballUp && g.mode !== 'holed' && b.mode !== 'holed') items.push({ y: b.y, draw: () => this.lie(b.x, b.y, 0) });
     items.sort((a, z) => a.y - z.y);
     for (const it of items) it.draw();
 
@@ -724,7 +753,7 @@ export class GolfClient {
       });
       ctx.stroke();
     }
-    if (ballUp) this.ball(b.x, b.y, lift);
+    if (ballUp) this.lie(b.x, b.y, lift);
     for (const j of this.junk) if (!j.landed) this.drawJunk(j, false);
     for (const l of this.leaves) if (l.z > 0) this.drawLeaf(l);
     this.speech();
@@ -789,7 +818,7 @@ export class GolfClient {
     const ctx = this.ctx;
     const S = this.S;
     const pv = this.previewData();
-    const putt = g.currentClub.putter;
+    const putt = !this.discMode && g.currentClub.putter;
     ctx.save();
     ctx.setLineDash(putt ? [Math.max(2, 0.08 * S), Math.max(2, 0.06 * S)] : [Math.max(4, 0.9 * S), Math.max(3, 0.5 * S)]);
     ctx.lineWidth = Math.max(1.5, (putt ? 0.05 : 0.12) * S);
@@ -805,8 +834,8 @@ export class GolfClient {
     ctx.setLineDash([]);
     // where it lands
     const carry = Math.hypot(pv.end.x - g.ball.x, pv.end.y - g.ball.y);
-    const rr = putt ? 0.15 : Math.min(4.5, Math.max(0.8, carry * 0.022));
-    ctx.strokeStyle = pv.mode === 'water' ? '#5ab4ff' : pv.mode === 'ob' ? '#ff6b6b' : '#f4d03f';
+    const rr = putt ? 0.15 : pv.mode === 'holed' ? 0.4 : Math.min(4.5, Math.max(0.8, carry * 0.022));
+    ctx.strokeStyle = pv.mode === 'water' ? '#5ab4ff' : pv.mode === 'ob' ? '#ff6b6b' : pv.mode === 'holed' ? '#69db7c' : '#f4d03f';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.ellipse(this.sx(pv.end.x), this.sy(pv.end.y), rr * S, rr * S * 0.75, 0, 0, Math.PI * 2);
@@ -1031,6 +1060,7 @@ export class GolfClient {
   private golfer() {
     const g = this.game;
     const p = g.player;
+    if (this.dg) return this.thrower(this.dg);
     const sw = this.mySwing();
     const pose = sw ? swingPose(CLUBS[sw[0]], (sw[1] - p.x) * ART_PPM, (sw[2] - p.y) * ART_PPM, sw[3], sw[4]) : null;
     const carry = !pose && (g.mode === 'free' || g.mode === 'holed' || g.mode === 'final') ? CLUBS[g.lastClub] : null;
@@ -1450,7 +1480,7 @@ export class GolfClient {
   }
 
   /** A golfer (you, or someone you're playing with): walking about with a club, or mid-swing. */
-  private figure(h: Human, x: number, y: number, face: number, moving: boolean, running: boolean, anim: number, pose: SwingPose | null, carry: Club | null) {
+  private figure(h: Human, x: number, y: number, face: number, moving: boolean, running: boolean, anim: number, pose: SwingPose | null, carry: Club | null, hand?: { x: number; y: number; disc?: string; behind?: boolean }) {
     const ctx = this.ctx;
     const k = this.S / ART_PPM;
     const fx = Math.cos(face);
@@ -1472,15 +1502,24 @@ export class GolfClient {
     const drawClub = () => {
       if (pose) this.drawPose(pose);
       else if (carry) this.carried(carry, fx, moving, anim);
+      else if (hand?.disc) {
+        // a disc in the hand, held flat
+        ctx.fillStyle = shadeHex(hand.disc, 0.55);
+        ctx.fillRect(hand.x - 4, hand.y - 1, 8, 3);
+        ctx.fillStyle = hand.disc;
+        ctx.fillRect(hand.x - 4, hand.y - 2, 8, 2);
+      }
     };
-    // (a club held at your side is beside you, so it's never hidden behind your back)
-    if (back && !carrying) drawClub();
+    // (a club held at your side is beside you, so it's never hidden behind your back; a disc
+    // reached back while you face the camera is)
+    const hidden = hand ? back || !!hand.behind : back && !carrying;
+    if (hidden) drawClub();
     // the arms follow the hands: round the swing, or down at your side carrying the club
     const bob = moving ? Math.sin(anim * 13) * 1.2 : 0;
     // (carrying: one hand on the club at your side, the other arm hanging)
-    const arms = pose ? { x: pose.hx, y: pose.hy } : carrying ? { x: (fx >= 0 ? 1 : -1) * 9, y: -26 + bob, oneHand: true } : 'hang';
+    const arms = hand ? { x: hand.x, y: hand.y, oneHand: true } : pose ? { x: pose.hx, y: pose.hy } : carrying ? { x: (fx >= 0 ? 1 : -1) * 9, y: -26 + bob, oneHand: true } : 'hang';
     drawHuman(ctx, h, { flash: 0, recoil: 0, time: this.game.time, arms });
-    if (!back || carrying) drawClub();
+    if (!hidden) drawClub();
     ctx.restore();
   }
 
@@ -1954,7 +1993,7 @@ export class GolfClient {
     const ty = this.sy(g.ball.y);
     const d = Math.hypot(g.player.x - g.ball.x, g.player.y - g.ball.y);
     if (d < ADDRESS_RANGE * 2) return;
-    const label = `${g.onTee ? `Hole ${g.hole + 1} tee` : 'Your ball'} · ${Math.round(d * M2YD)} yd`;
+    const label = `${g.onTee ? `Hole ${g.hole + 1} tee` : this.discMode ? 'Your disc' : 'Your ball'} · ${g.fmtLong(d)}`;
     // (kept clear of the HUD panels at the top)
     const L = 60;
     const T = 150;
@@ -2316,6 +2355,193 @@ export class GolfClient {
     });
   }
 
+  // --- disc golf ---------------------------------------------------------------------------
+
+  /** Where your ball or disc lies (or flies). */
+  private lie(x: number, y: number, lift: number) {
+    const dg = this.dg;
+    if (!dg) return this.ball(x, y, lift);
+    const d = dg.throwInfo?.disc;
+    // before the first throw of a hole, your lie is marked with a mini marker disc
+    if (!d || dg.onTee) this.drawDisc(x, y, lift, '#ff8c42', 0.55);
+    else this.drawDisc(x, y, lift, d.color, 1, dg.flight?.bank ?? 0);
+  }
+
+  /** A disc seen from above at a slant: a squashed circle with a rim, its flight plate shaded. */
+  private drawDisc(x: number, y: number, lift: number, color: string, size = 1, bank = 0) {
+    const ctx = this.ctx;
+    const S = this.S;
+    const r = Math.max(2.6, 0.16 * S) * size * (1 + Math.min(lift, 30) * 0.015);
+    const X = this.sx(x);
+    const Y = this.sy(y, lift);
+    // banked, it shows more of its face
+    const ry = r * (0.55 + Math.min(0.35, Math.abs(Math.sin(bank)) * 0.5));
+    ctx.save();
+    ctx.translate(X, Y);
+    ctx.rotate(bank * 0.35);
+    ctx.fillStyle = shadeHex(color, 0.55);
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.12, r, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // the flight plate and a glint
+    ctx.fillStyle = shadeHex(color, 0.85);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 0.62, ry * 0.62, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(-r * 0.55, -ry * 0.55, Math.max(1, r * 0.35), Math.max(1, ry * 0.2));
+    ctx.strokeStyle = 'rgba(20,24,20,0.85)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** A hole's concrete tee pad, laid along its line of play, with the hole number painted on. */
+  private teePad(x: number, y: number, dx: number, dy: number, num: number) {
+    const ctx = this.ctx;
+    const S = this.S;
+    const corner = (along: number, side: number): [number, number] => [this.sx(x + dx * along - dy * side), this.sy(y + dy * along + dx * side)];
+    const pad = [corner(-1.2, -0.85), corner(2.6, -0.85), corner(2.6, 0.85), corner(-1.2, 0.85)];
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath();
+    pad.forEach(([px, py], i) => (i ? ctx.lineTo(px + 1.5, py + 2) : ctx.moveTo(px + 1.5, py + 2)));
+    ctx.fill();
+    ctx.fillStyle = '#bdb8aa';
+    ctx.strokeStyle = '#8c887b';
+    ctx.lineWidth = Math.max(1, 0.06 * S);
+    ctx.beginPath();
+    pad.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (S > 9) {
+      const [nx, ny] = corner(-0.55, 0);
+      ctx.fillStyle = '#5d5a51';
+      ctx.font = `bold ${Math.round(0.7 * S)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(num), nx, ny);
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+    }
+  }
+
+  /** The basket, as pixel art: pole, cage, chains and the yellow band on top. */
+  private basket() {
+    const g = this.game;
+    this.pixelArt(g.pin.x, g.pin.y, 72, 130, () => this.paintBasket());
+  }
+
+  private paintBasket() {
+    const g = this.game;
+    const ctx = this.ctx;
+    const S = this.S;
+    const px = g.pin.x;
+    const py = g.pin.y;
+    const X = this.sx(px);
+    const Y = (z: number) => this.sy(py, z);
+    const w = 0.31 * S;
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(X + 0.15 * S, Y(0), 0.42 * S, 0.16 * S, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // the pole
+    ctx.fillStyle = '#8e959c';
+    ctx.fillRect(X - 0.035 * S, Y(1.45), 0.07 * S, Y(0) - Y(1.45));
+    // the chains, hanging from the band in toward the pole
+    ctx.strokeStyle = '#c3c9ce';
+    ctx.lineWidth = Math.max(1, 0.025 * S);
+    const sway = Math.sin(g.time * 1.7) * 0.01 * S * Math.min(1, Math.hypot(g.wind.x, g.wind.y) / 4);
+    for (let i = -4; i <= 4; i++) {
+      const f = i / 4;
+      ctx.beginPath();
+      ctx.moveTo(X + f * w * 0.95, Y(1.38));
+      ctx.quadraticCurveTo(X + f * w * 0.55 + sway, Y(0.95), X + f * w * 0.18 + sway, Y(0.66));
+      ctx.stroke();
+    }
+    // the cage (tray) under them
+    ctx.fillStyle = '#d5dadf';
+    ctx.fillRect(X - w, Y(0.62), w * 2, Y(0.4) - Y(0.62));
+    ctx.fillStyle = '#9aa1a8';
+    for (let i = -3; i <= 3; i++) ctx.fillRect(X + (i / 3.4) * w - 0.5, Y(0.62), Math.max(1, 0.03 * S), Y(0.4) - Y(0.62));
+    ctx.fillStyle = '#eef1f3';
+    ctx.fillRect(X - w * 1.05, Y(0.64), w * 2.1, Math.max(1.5, 0.05 * S));
+    // a disc in it (holed out)
+    if (g.mode === 'holed' && this.dg?.throwInfo) {
+      ctx.fillStyle = this.dg.throwInfo.disc.color;
+      ctx.fillRect(X - w * 0.6, Y(0.7), w * 1.2, Math.max(2, 0.08 * S));
+    }
+    // the band on top
+    ctx.fillStyle = '#f4d03f';
+    ctx.fillRect(X - w * 1.05, Y(1.46), w * 2.1, Y(1.36) - Y(1.46));
+    ctx.fillStyle = '#c9a722';
+    ctx.fillRect(X - w * 1.05, Y(1.38), w * 2.1, Math.max(1, 0.025 * S));
+    if (S > 12) {
+      ctx.fillStyle = '#1b2a12';
+      ctx.font = `bold ${Math.round(0.09 * S)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(String(g.hole + 1), X, Y(1.385));
+      ctx.textAlign = 'start';
+    }
+  }
+
+  /**
+   * You, as a disc golfer: a disc in hand at your side while you walk, held out in front at the
+   * lie, drawn back across your body as you reach back (the drag), and the arm out front after
+   * the release.
+   */
+  private thrower(g: DiscGame) {
+    const p = g.player;
+    const fx = Math.cos(p.face);
+    const fy = Math.sin(p.face);
+    const side = fx >= 0 ? 1 : -1;
+    const bob = p.moving ? Math.sin(p.anim * 13) * 1.2 : 0;
+    const color = g.mode === 'address' ? g.bagDisc.color : (g.throwInfo?.disc ?? g.bagDisc).color;
+    // your right hand's side (y runs south, so facing east it's south of you)
+    const rx = -fy;
+    const ry = fx;
+    const fhNow = g.mode === 'follow' || g.mode === 'result' ? (g.throwInfo?.forehand ?? false) : g.throwStyle === 'rhfh';
+    // backhand: across your body and back; forehand: out to your right side and back
+    const reach = (b: number) =>
+      fhNow
+        ? { x: fx * 6 - fx * 14 * b + rx * (6 + 8 * b), y: -31 + fy * 3 - fy * 6 * b + ry * 3 * b + 3 * b }
+        : { x: fx * 7 - fx * 22 * b - fy * 4 * b, y: -33 + fy * 3 - fy * 9 * b - 2 * b };
+    const after = (t: number) => {
+      const k = Math.min(1, t / 0.35);
+      return fhNow ? { x: fx * (14 - 4 * k) - rx * 5 * k, y: -31 + fy * 6 + 6 * k } : { x: fx * (15 - 3 * k) + fy * 3, y: -33 + fy * 7 + 7 * k };
+    };
+    let hand: { x: number; y: number; disc?: string; behind?: boolean };
+    const b = this.swing.state !== 'idle' ? this.swing.b : 0;
+    // (reached back while facing the camera, the disc is behind you; a forehand's is hidden when
+    // your right side faces away)
+    const behind = fhNow ? ry < -0.5 && b > 0.25 : fy > 0.3 && b > 0.25;
+    if (g.mode === 'address') hand = { ...reach(b), disc: color, behind };
+    else if (this.practicing()) hand = this.swing.state !== 'idle' ? { ...reach(b), disc: color, behind } : { ...after(this.practiceT), disc: color };
+    else if (g.mode === 'follow' || g.mode === 'result') hand = after(g.mode === 'result' ? 1 : this.follow);
+    else hand = { x: side * 9, y: -26 + bob, disc: color };
+    this.figure(this.man, p.x, p.y, p.face, p.moving, p.running, p.anim, null, null, hand);
+  }
+
+  /** The disc panel at your lie: which disc, its flight numbers and range, the angle you've dialled in. */
+  private discPanel(g: DiscGame) {
+    const d = g.bagDisc;
+    const putt = g.isPutt();
+    this.set('club', `${esc(d.name)} <small style="opacity:.7;font-weight:500">${d.kind}</small>`);
+    this.set('csub', putt ? `Putt · ${Math.round(g.pinDist() * M2FT)} ft to the chains` : `${d.speed} / ${d.glide} / ${d.turn} / ${d.fade} · about ${Math.round(d.target * M2FT)} ft`);
+    const hz = Math.round(g.hyzer);
+    const how = putt ? 'Putt' : g.forehand ? 'Forehand' : 'Backhand';
+    this.set('lie', `${how} <b>R</b> · ${hz > 0 ? `Hyzer ${hz}°` : hz < 0 ? `Anhyzer ${-hz}°` : 'Flat'} <b>W/S</b>`);
+    this.el.spinrow.style.display = 'none';
+    const kids = this.el.clist.children;
+    for (let i = 0; i < kids.length; i++) kids[i].classList.toggle('on', i === g.club);
+  }
+
   // --- the HUD -----------------------------------------------------------------------------
 
   private buildHud() {
@@ -2325,8 +2551,8 @@ export class GolfClient {
       <div class="g-panel g-card"><div class="g-top"><span data-g="hole"></span><span data-g="par"></span><span data-g="len"></span></div>
         <div class="g-row"><span>Stroke</span><b data-g="stroke"></b></div>
         <div class="g-row"><span>Score</span><b data-g="score"></b></div>
-        <div class="g-row"><span>Ball → pin</span><b data-g="pin"></b></div>
-        <div class="g-row"><span>You → ball</span><b data-g="you"></b></div></div>
+        <div class="g-row"><span>${this.discMode ? 'Disc → basket' : 'Ball → pin'}</span><b data-g="pin"></b></div>
+        <div class="g-row"><span>${this.discMode ? 'You → disc' : 'You → ball'}</span><b data-g="you"></b></div></div>
       <div class="g-panel g-map"><canvas width="480" height="480"></canvas><div class="g-wind"><span data-g="warrow">↑</span><span data-g="wind"></span></div></div>
       <div class="g-panel g-club" data-g="clubp"><div data-g="club" class="g-cname"></div><div data-g="csub" class="g-csub"></div><div data-g="lie" class="g-lie"></div><div class="g-spin" data-g="spinrow"><div class="g-spinball" data-act="spinball" title="Spin: click the ball (or W/S)"><i data-g="spindot"></i></div><span data-g="spintxt"></span></div><div data-g="clist" class="g-clist"></div></div>
       <div class="g-meter" data-g="meter"><div data-g="fill"></div><i></i></div>
@@ -2338,8 +2564,8 @@ export class GolfClient {
       <button class="g-menu-btn" data-g="menubtn" aria-label="Menu">☰</button>
       <div class="g-watch" data-g="watchbar"></div>
       <div class="g-overlay" data-g="sc"></div>
-      <div class="g-overlay" data-g="tips">${TIPS_HTML}</div>
-      <div class="g-overlay g-bigmap" data-g="bigmap" data-act="map"><div class="g-sheet wide"><h2>${esc(this.course.name)} <small>M or click to close</small></h2><canvas width="1000" height="800"></canvas></div></div>
+      <div class="g-overlay" data-g="tips">${this.discMode ? DISC_TIPS_HTML : TIPS_HTML}</div>
+      <div class="g-overlay g-bigmap" data-g="bigmap" data-act="map"><div class="g-sheet wide"><h2>${esc(this.title)} <small>M or click to close</small></h2><canvas width="1000" height="800"></canvas></div></div>
       <div class="g-overlay" data-g="pause"></div>`;
     document.body.appendChild(d);
     this.hud = d;
@@ -2350,7 +2576,9 @@ export class GolfClient {
     // tapping the minimap opens the full map
     this.mini.style.pointerEvents = 'auto';
     this.mini.addEventListener('click', () => (this.mapOpen = true));
-    this.el.clist.innerHTML = CLUBS.map((c) => `<span>${c.id}</span>`).join('');
+    this.el.clist.innerHTML = this.discMode
+      ? DISCS.map((d) => `<span title="${esc(d.name)}" style="box-shadow:inset 0 -3px 0 ${d.color}">${d.id}</span>`).join('')
+      : CLUBS.map((c) => `<span>${c.id}</span>`).join('');
     this.el.menubtn.addEventListener('click', () => (this.paused = !this.paused));
     // ⏩ is held, not clicked
     d.addEventListener('pointerdown', (e) => {
@@ -2395,6 +2623,7 @@ export class GolfClient {
     else if (a === 'skip') g.skipShot();
     else if (a === 'spin+') g.changeSpin(0.25);
     else if (a === 'spin-') g.changeSpin(-0.25);
+    else if (a === 'forehand') this.dg?.toggleForehand();
     else if (a === 'watch') this.cycleWatch();
     else if (a === 'unwatch') this.stopWatching();
     else if (a === 'autowatch') this.autoWatch = !this.autoWatch;
@@ -2422,16 +2651,16 @@ export class GolfClient {
 
   private updateHud(dt: number) {
     const g = this.game;
-    const h = g.current;
+    const h = g.holeInfo();
     const c = g.currentClub;
     this.set('hole', `HOLE ${h.num}`);
     this.set('par', `PAR ${h.par}`);
-    this.set('len', `${Math.round(h.length * M2YD)} YD`);
+    this.set('len', g.fmtLong(h.length).toUpperCase());
     this.set('stroke', String(g.strokes + (g.mode === 'holed' || g.mode === 'final' ? 0 : 1)));
     this.set('score', fmtPar(g.toPar()));
     this.set('pin', g.fmtDist(g.pinDist()));
     const you = Math.hypot(g.player.x - g.ball.x, g.player.y - g.ball.y);
-    this.set('you', you < ADDRESS_RANGE ? 'here' : `${Math.round(you * M2YD)} yd`);
+    this.set('you', you < ADDRESS_RANGE ? 'here' : g.fmtLong(you));
     // wind: the arrow points where it's blowing
     const ws = Math.hypot(g.wind.x, g.wind.y);
     this.el.warrow.style.transform = `rotate(${Math.atan2(g.wind.y, g.wind.x) + Math.PI / 2}rad)`;
@@ -2439,7 +2668,8 @@ export class GolfClient {
     // the club panel
     const addr = g.mode === 'address';
     this.el.clubp.style.display = addr ? 'block' : 'none';
-    if (addr) {
+    if (addr && this.dg) this.discPanel(this.dg);
+    else if (addr) {
       this.set('club', esc(c.name));
       if (c.putter) this.set('csub', `${PUTT_RANGES[g.puttIdx]} ft stroke · W/S`);
       else this.set('csub', `${Math.round(carryAt(c, g.lieFactor(c)) * M2YD)} yd carry`);
@@ -2498,8 +2728,12 @@ export class GolfClient {
     if (this.paused)
       this.set(
         'pause',
-        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="tips">Swing tips</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
-        <p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p></div>`,
+        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="tips">${this.discMode ? 'Throwing tips' : 'Swing tips'}</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
+        ${
+          this.discMode
+            ? '<p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Step up</b> F by your disc · <b>Throw</b> drag down to reach back, then push up · <b>Aim</b> A/D or right-drag · <b>Disc</b> Q/E or wheel · <b>Hyzer</b> W/S · <b>Forehand / backhand</b> R · <b>Look at target</b> hold V · <b>Go to disc</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p>'
+            : '<p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Address</b> F by your ball · <b>Swing</b> drag down, then push up · <b>Aim</b> A/D or right-drag · <b>Club</b> Q/E or wheel · <b>Look at target</b> hold V · <b>Go to ball</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p>'
+        }</div>`,
       );
   }
 
@@ -2509,7 +2743,7 @@ export class GolfClient {
     const n = this.net;
     const notice = this.netNotice ? `<p class="g-help">${esc(this.netNotice)}</p>` : '';
     if (!n)
-      return `<div class="g-room"><h3>Play with friends</h3><button data-act="hostroom">Host a room</button>
+      return this.discMode ? '' : `<div class="g-room"><h3>Play with friends</h3><button data-act="hostroom">Host a room</button>
         <div class="g-join"><input id="golf-code" maxlength="6" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false"><button data-act="joinroom">Join</button></div>${notice}</div>`;
     const people = n
       .everyone()
@@ -2527,6 +2761,12 @@ export class GolfClient {
     const g = this.game;
     const touch = isTouch();
     if (this.paused) return '';
+    if (g.mode === 'address' && this.dg) {
+      if (this.swing.state !== 'idle') return 'Push UP to throw';
+      return touch
+        ? 'Drag DOWN to reach back, then UP to throw · ◀ ▶ aim'
+        : 'Drag DOWN to reach back, push UP to throw · <b>A/D</b> aim · <b>Q/E</b> disc · <b>W/S</b> hyzer · <b>R</b> forehand · hold <b>V</b> to look · <b>F</b> step away';
+    }
     if (g.mode === 'address') {
       if (this.swing.state !== 'idle') return 'Push UP through the ball to strike';
       return touch
@@ -2541,10 +2781,11 @@ export class GolfClient {
       return waiting.length ? `Holed out · waiting for ${waiting.join(', ')}${touch ? '' : ' · <b>C</b> to watch'}` : 'Everyone\'s in · next hole coming up';
     }
     if (g.player.inCart) return touch ? 'Drag to drive' : '<b>WASD</b> drive · <b>Space</b> horn · <b>E</b> get out';
-    if (g.canAddress()) return touch ? 'Tap <b>Address</b>' : '<b>F</b> address the ball';
+    if (g.canAddress()) return this.discMode ? (touch ? 'Tap <b>Throw</b>' : '<b>F</b> step up to your disc') : touch ? 'Tap <b>Address</b>' : '<b>F</b> address the ball';
     if (g.nearCart()) return touch ? 'Tap <b>Cart</b> to drive' : '<b>E</b> get in the cart';
     if (g.fanNear(g.player.x, g.player.y, 1.8) >= 0) return touch ? 'Tap 👊 for a fist bump' : '<b>E</b> fist bump';
-    return touch ? 'Drag to walk · <b>Ball</b> jumps to your ball' : '<b>WASD</b> walk · <b>Shift</b> run · <b>T</b> go to your ball · <b>M</b> map · <b>Esc</b> menu';
+    const thing = this.discMode ? 'disc' : 'ball';
+    return touch ? `Drag to walk · <b>${this.discMode ? 'Disc' : 'Ball'}</b> jumps to your ${thing}` : `<b>WASD</b> walk · <b>Shift</b> run · <b>T</b> go to your ${thing} · <b>M</b> map · <b>Esc</b> menu`;
   }
 
   private touchButtons() {
@@ -2554,14 +2795,15 @@ export class GolfClient {
     if (g.mode === 'follow') html = `<button data-act="ff" class="wide">⏩</button><button data-act="skip" class="wide">Skip</button>`;
     else if (g.mode === 'address') {
       html = `<button data-act="left">◀</button><button data-act="right">▶</button><button data-act="club-">−</button><button data-act="club+">+</button>`;
-      if (!g.currentClub.putter) html += `<button data-act="spin+">Top</button><button data-act="spin-">Back</button>`;
-      if (g.currentClub.putter) html += `<button data-act="putt-">ft−</button><button data-act="putt+">ft+</button>`;
+      if (this.discMode) html += `<button data-act="spin+">Hyzer</button><button data-act="spin-">Anhyzer</button><button data-act="forehand">${this.dg?.forehand ? 'BH' : 'FH'}</button>`;
+      else if (!g.currentClub.putter) html += `<button data-act="spin+">Top</button><button data-act="spin-">Back</button>`;
+      else html += `<button data-act="putt-">ft−</button><button data-act="putt+">ft+</button>`;
       html += `<button data-act="away" class="wide">Step away</button>`;
     } else if (g.mode === 'free') {
-      if (g.canAddress()) html += `<button data-act="address" class="wide hot">Address</button>`;
+      if (g.canAddress()) html += `<button data-act="address" class="wide hot">${this.discMode ? 'Throw' : 'Address'}</button>`;
       if (g.player.inCart || g.nearCart()) html += `<button data-act="cart" class="wide">${g.player.inCart ? 'Get out' : 'Cart'}</button>`;
       if (!g.player.inCart && !g.nearCart() && g.fanNear(g.player.x, g.player.y, 1.8) >= 0) html += `<button data-act="bump">👊</button>`;
-      html += `<button data-act="ball" class="wide">Ball</button>`;
+      html += `<button data-act="ball" class="wide">${this.discMode ? 'Disc' : 'Ball'}</button>`;
       if (this.net?.others.size) html += `<button data-act="watch" class="wide">👁</button>`;
     }
     this.set('touch', html);
@@ -2569,7 +2811,7 @@ export class GolfClient {
 
   private drawMinimap() {
     const g = this.game;
-    const h = g.current;
+    const h = g.holeInfo();
     const m = this.mini;
     const x = m.getContext('2d')!;
     // fit the current hole (tee to green, plus your ball and you)
@@ -2688,9 +2930,9 @@ export class GolfClient {
     x.fillStyle = 'rgba(255,255,255,0.55)';
     x.font = 'bold 18px system-ui, sans-serif';
     x.textAlign = 'right';
-    x.fillText('hook', px(-0.9) + 30, H - 10);
+    x.fillText(this.discMode ? 'left' : 'hook', px(-0.9) + 30, H - 10);
     x.textAlign = 'left';
-    x.fillText('slice', px(0.9) - 30, H - 10);
+    x.fillText(this.discMode ? 'right' : 'slice', px(0.9) - 30, H - 10);
     // the drag: back in blue, down coloured by drift
     const t = sw.trail;
     x.lineCap = 'round';
@@ -2714,14 +2956,16 @@ export class GolfClient {
     }
     // what it came to
     let txt = '';
-    if (sw.state === 'back') txt = 'Backswing…';
-    else if (sw.state === 'down') txt = 'Through!';
+    if (sw.state === 'back') txt = this.discMode ? 'Reach back…' : 'Backswing…';
+    else if (sw.state === 'down') txt = this.discMode ? 'Throw!' : 'Through!';
     else if (sw.last) {
       const r = sw.last;
       const tempo = r.tempo < 0.12 ? 'rushed' : r.tempo > 0.6 ? 'too slow' : r.tempo >= 0.18 && r.tempo <= 0.42 ? 'perfect' : 'good';
-      const shape = Math.abs(r.err) < 0.18 ? 'straight' : r.err > 0 ? (r.err > 0.6 ? 'big slice' : 'fade') : r.err < -0.6 ? 'big hook' : 'draw';
+      const shape = this.discMode
+        ? Math.abs(r.err) < 0.18 ? 'clean' : r.err > 0 ? (r.err > 0.6 ? 'way right' : 'a touch right') : r.err < -0.6 ? 'way left' : 'a touch left'
+        : Math.abs(r.err) < 0.18 ? 'straight' : r.err > 0 ? (r.err > 0.6 ? 'big slice' : 'fade') : r.err < -0.6 ? 'big hook' : 'draw';
       txt = `${Math.round(Math.min(r.peak, 1.15) * 100)}%${r.peak > 1 ? ' over!' : ''}<br>${tempo} tempo<br>${shape}`;
-    } else txt = 'Your swing';
+    } else txt = this.discMode ? 'Your throw' : 'Your swing';
     this.set('tracetxt', txt);
   }
 
@@ -2739,7 +2983,8 @@ export class GolfClient {
     x.imageSmoothingEnabled = true;
     x.drawImage(this.overview, ox, oy, c.w * k, c.h * k);
     // each hole's line of play, numbered at the tee, flagged at the green
-    c.holes.forEach((h, i) => {
+    c.holes.forEach((_, i) => {
+      const h = g.holeInfo(i);
       const on = i === g.hole;
       x.strokeStyle = on ? 'rgba(244,208,63,0.95)' : 'rgba(255,255,255,0.55)';
       x.lineWidth = on ? 3 : 2;
@@ -2761,7 +3006,7 @@ export class GolfClient {
       x.textAlign = 'center';
       x.textBaseline = 'middle';
       x.fillText(String(h.num), tx, ty + 1);
-      const [fx, fy] = P(h.pinPos.x, h.pinPos.y);
+      const [fx, fy] = P(h.pin.x, h.pin.y);
       x.strokeStyle = '#fff';
       x.beginPath();
       x.moveTo(fx, fy);
@@ -2833,10 +3078,11 @@ export class GolfClient {
 
   private scorecard(): string {
     const g = this.game;
-    const holes = this.course.holes;
+    const holes = this.course.holes.map((_, i) => g.holeInfo(i));
     const total = (a: (number | null)[]) => a.reduce<number>((s, v) => s + (v ?? 0), 0);
+    const unit = this.discMode ? M2FT : M2YD;
     let t = '<table><tr><th>Hole</th>' + holes.map((h) => `<th>${h.num}</th>`).join('') + '<th>Tot</th></tr>';
-    t += '<tr><td><b>Yards</b></td>' + holes.map((h) => `<td class="dim">${Math.round(h.length * M2YD)}</td>`).join('') + `<td class="dim">${Math.round(holes.reduce((s, h) => s + h.length, 0) * M2YD)}</td></tr>`;
+    t += `<tr><td><b>${this.discMode ? 'Feet' : 'Yards'}</b></td>` + holes.map((h) => `<td class="dim">${Math.round(h.length * unit)}</td>`).join('') + `<td class="dim">${Math.round(holes.reduce((s, h) => s + h.length, 0) * unit)}</td></tr>`;
     t += '<tr><td><b>Par</b></td>' + holes.map((h) => `<td>${h.par}</td>`).join('') + `<td>${holes.reduce((s, h) => s + h.par, 0)}</td></tr>`;
     // a row for each player (just you, solo)
     const rows = this.net
@@ -2862,7 +3108,7 @@ export class GolfClient {
       const best = rows.reduce((a, b) => (total(b.sc) < total(a.sc) ? b : a));
       verdict = done ? `${esc(best.name)} wins with ${total(best.sc)}` : `${esc(best.name)} leads`;
     }
-    return `<div class="g-sheet wide"><h2>${done ? 'Round complete' : this.course.name}</h2>${t}<p class="g-sub">${verdict}</p>
+    return `<div class="g-sheet wide"><h2>${done ? 'Round complete' : esc(this.title)}</h2>${t}<p class="g-sub">${verdict}</p>
       ${done ? '<button data-act="restart">Play again</button><button data-act="exit">← All games</button>' : '<p class="g-help">Tab to close</p>'}</div>`;
   }
 }
@@ -2946,6 +3192,28 @@ const TIPS_HTML = `<div class="g-sheet wide g-tips"><h2>Swing tips <small>H or E
   <p>Putts don't fly: they roll, and the line shows the break. <b>W/S</b> picks the stroke length (10 to 80 ft): a full backswing rolls that far on a flat green, so pull back about <b>distance ÷ stroke length</b>. Keep it straight. The cup is a little forgiving: a ball dying near the hole gets drawn in, but one going too fast lips out.</p>
   <h3>Aiming and looking</h3>
   <p><b>A/D</b> (or right-drag) aims; hold <b>Shift</b> for fine aim. Hold <b>V</b> to look at where the shot will land. Practise anywhere: drag when you're not at your ball for a practice swing with the club you're carrying.</p>
+</div>`;
+
+/** The throwing tips page (disc golf). */
+const DISC_TIPS_HTML = `<div class="g-sheet wide g-tips"><h2>Throwing tips <small>H or Esc to close</small></h2>
+  <h3>The throw</h3>
+  <p>Next to your disc press <b>F</b> to step up to it, then drag: pull <b>down</b> to reach back, and push <b>up</b> past where you started to throw. The trace beside the power meter draws what you did.</p>
+  <h3>Power and tempo</h3>
+  <p>How far you reach back sets the power: the <b>white "full" line</b> is a full throw (the panel says about how far each disc goes). Past it you put more on it, but it gets wild. From the top of the reach to the release, <b>0.18 to 0.42 seconds is perfect</b>. Rushing it throws the nose up: the disc stalls and fades hard. Too slow loses distance.</p>
+  <h3>Clean release</h3>
+  <p>Push straight back up. Drifting <b>right</b> pushes the throw right and rolls the disc over toward anhyzer, so it turns right more; drifting <b>left</b> pulls it left and onto hyzer.</p>
+  <h3>The bag: flight numbers</h3>
+  <p>Every disc has four numbers. <b>Speed</b> (1 to 14): how fast it wants to be thrown, and how far it goes. <b>Glide</b>: how long it floats. <b>Turn</b> (0 down to −5): how far it drifts right early on, while it's fast. <b>Fade</b> (0 to 5): how hard it hooks left at the end, as it slows. <b>Q/E</b> or the wheel changes disc; one's picked for the distance when you step up. Putters fly straight and slow; distance drivers go furthest but fade hard if you don't throw them hard enough.</p>
+  <h3>Hyzer and anhyzer</h3>
+  <p><b>W/S</b> tilts the disc as you release it. <b>Hyzer</b> (W) tips it so it curves the way it fades (left on a backhand) and holds the fade; <b>anhyzer</b> (S) the other way. Use them to bend round trees: the aim line shows the curve.</p>
+  <h3>Forehand</h3>
+  <p><b>R</b> switches between a backhand and a <b>forehand</b> (sidearm). A forehand spins the disc the other way, so everything flips: it turns <b>left</b> early and fades <b>right</b> at the end, hyzer curves it right and anhyzer left, and drifting right in the throw rolls it onto hyzer. Use it for holes that bend right, or to get round a tree on the wrong side. It goes a little shorter than a backhand. Putts are always the same push.</p>
+  <h3>Wind</h3>
+  <p>The aim line shows a throw with no wind. A <b>headwind</b> makes every disc act less stable: it turns right more, and an understable disc can flip over. A <b>tailwind</b> makes it fade earlier. Across the wind, aim into it.</p>
+  <h3>Putting</h3>
+  <p>Inside ${Math.round(18 * 3.28)} ft with a putter, a throw is a <b>putt</b>: flat and from the chest, and a full reach (to the white line) sends it right into the chains. Hit the chains slowly and near the middle: a fast or glancing putt can spit back out. The yellow band, the cage and the pole send it away.</p>
+  <h3>Trees, water and out of bounds</h3>
+  <p>A trunk knocks the disc down, a canopy swallows it. Water costs a throw, and you play from where it went in; out of bounds costs a throw, and you throw again from where you were.</p>
 </div>`;
 
 /** A moment in a swing: where the hands are, and the club from them (angle, length), in the golfer's art space. */

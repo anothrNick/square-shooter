@@ -78,6 +78,57 @@ export class GolfSound {
     });
   }
 
+  /**
+   * (disc golf) The chains: a shimmer of small metal links ringing against each other, a long one
+   * when a disc goes in (`full`), a short rattle when it's spat out; `clang` is the disc ringing off
+   * the basket's metal band, cage or pole instead.
+   */
+  chains(full: boolean, clang = false) {
+    const a = this.ctx;
+    if (!a || !this.on) return;
+    const t = a.currentTime;
+    if (clang) {
+      for (const [f, v] of [[620, 0.22], [1490, 0.12], [2310, 0.07]] as const) {
+        const o = a.createOscillator();
+        o.type = 'sine';
+        o.frequency.value = f * (0.97 + Math.random() * 0.06);
+        const g = a.createGain();
+        g.gain.setValueAtTime(v, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+        o.connect(g).connect(a.destination);
+        o.start(t);
+        o.stop(t + 0.55);
+      }
+    }
+    // the links: lots of short, bright pings scattered over the rattle
+    const n = clang ? 4 : full ? 34 : 14;
+    const len = clang ? 0.15 : full ? 0.9 : 0.35;
+    for (let i = 0; i < n; i++) {
+      const at = t + Math.pow(Math.random(), 1.6) * len;
+      const o = a.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = 2600 + Math.random() * 3800;
+      const g = a.createGain();
+      const v = (0.05 + Math.random() * 0.05) * (1 - (at - t) / (len + 0.2));
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(v, at + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.05 + Math.random() * 0.06);
+      o.connect(g).connect(a.destination);
+      o.start(at);
+      o.stop(at + 0.13);
+    }
+    // and a soft hiss of the chains swinging
+    const src = a.createBufferSource();
+    src.buffer = this.noise(len + 0.2, 2);
+    const f = a.createBiquadFilter();
+    f.type = 'highpass';
+    f.frequency.value = 5000;
+    const g = a.createGain();
+    g.gain.value = full ? 0.12 : 0.07;
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t);
+  }
+
   splash() {
     const a = this.ctx;
     if (!a || !this.on) return;

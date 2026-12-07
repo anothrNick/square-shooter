@@ -53,6 +53,8 @@ export interface HoleDef {
   ponds: [number, number, number][];
   /** which side the cart path runs on (1 right, -1 left) */
   pathSide: 1 | -1;
+  /** trees planted in play on purpose: `[along, side, size]` (size scales the tree, about 1) */
+  trees?: [number, number, number][];
 }
 
 export interface Seg {
@@ -82,6 +84,8 @@ export interface Hole extends HoleDef {
   box: { x0: number; y0: number; x1: number; y1: number };
   teeH: number;
   greenH: number;
+  /** the tee box: centre (m along from the tee mark), half length, half width */
+  tb: [number, number, number];
 }
 
 export interface Tree {
@@ -127,6 +131,31 @@ export interface FanGroup {
 export const FAN_H = 1.75;
 export const FAN_R = 0.28;
 
+/** How a course is dressed: how thick the woods are, how close they come, what's built. */
+export interface CourseStyle {
+  /** one tree is tried for every this many m² of map */
+  treeTry: number;
+  /** trees stay this far off the edge of a fairway (except the ones scattered in it) */
+  clear: number;
+  /** the woods thicken from this far off the fairway to this far */
+  thick: [number, number];
+  /** extra tree density everywhere */
+  woods: number;
+  /** trees keep this far beyond a green's edge, and off a tee box */
+  greenClear: number;
+  teeClear: number;
+  /** the chance a tree tried inside a fairway takes root there (only past `laneFrom` m from the tee) */
+  lane: number;
+  laneFrom: number;
+  /** tee box: centre (m along from the tee mark), half length, half width */
+  teeBox: [number, number, number];
+  /** cart paths down every hole */
+  paths: boolean;
+  /** crowds along the landing zones of the longer holes */
+  landingFans: boolean;
+}
+export const GOLF_STYLE: CourseStyle = { treeTry: 60, clear: 9, thick: [11, 22], woods: 0, greenClear: 16, teeClear: 10, lane: 0, laneFrom: 0, teeBox: [-1, 6, 4], paths: true, landingFans: true };
+
 export interface CourseDef {
   name: string;
   w: number;
@@ -134,10 +163,13 @@ export interface CourseDef {
   seed: number;
   holes: HoleDef[];
   clubhouse: { x: number; y: number; w: number; h: number };
+  /** (golf's parkland look when left out) */
+  style?: Partial<CourseStyle>;
 }
 
 export interface Course {
   def: CourseDef;
+  style: CourseStyle;
   name: string;
   w: number;
   h: number;
@@ -259,6 +291,42 @@ export const HOLLOW_PINES: CourseDef = {
   ],
 };
 
+/**
+ * The disc golf course: nine short holes cut through thick woods, par 30. The lanes are narrow
+ * (7 to 10 m of mown grass), the trees crowd right up to them and now and then stand in the middle
+ * of one, with a few placed on purpose where they'll hurt most. A small mown circle round each
+ * basket, a concrete pad for a tee, no sand, two ponds, no cart paths: the clubhouse is a hut.
+ */
+const D = { gr: 5, pin: [0, 0] as [number, number], fairStart: 0, bunkers: [] as [number, number, number][], pathSide: 1 as const };
+export const CROOKBARK: CourseDef = {
+  name: 'Crookbark Woods',
+  w: 560,
+  h: 500,
+  seed: 20261207,
+  clubhouse: { x: 380, y: 452, w: 18, h: 9 },
+  style: { treeTry: 20, clear: 1.2, thick: [0.5, 4], woods: 0.35, greenClear: 3.5, teeClear: 3, lane: 0.05, laneFrom: 22, teeBox: [1, 3, 2], paths: false, landingFans: false },
+  holes: [
+    // 1: par 3 west-northwest out of the clearing, a gatekeeper on the right halfway
+    { ...D, par: 3, path: [[355, 432], [275, 395]], hw: 4.5, slope: [0.004, -0.003], ponds: [], trees: [[48, 2.2, 1.05]] },
+    // 2: par 3 west, then bending left into a pocket
+    { ...D, par: 3, path: [[258, 407], [200, 420], [150, 385]], hw: 3.5, slope: [-0.003, 0.004], ponds: [], trees: [[62, -2.4, 0.95]] },
+    // 3: par 4 northwest up a long tunnel, a pond hiding in the trees on the left
+    { ...D, par: 4, path: [[135, 368], [115, 290], [70, 225]], hw: 4, slope: [0.003, 0.003], ponds: [[100, -16, 9]], trees: [[70, 1.8, 1.1], [128, -1.5, 1]] },
+    // 4: par 3 short and tight east, a tree almost dead centre
+    { ...D, par: 3, path: [[85, 205], [152, 180]], hw: 3.5, slope: [-0.004, -0.002], ponds: [], trees: [[38, 0.6, 0.9]] },
+    // 5: par 4 north up the west side, then a hard right along the top
+    { ...D, par: 4, path: [[155, 160], [120, 90], [200, 60]], hw: 4.5, slope: [0.002, 0.004], ponds: [], trees: [[60, -2, 1.1], [112, 2.5, 1]] },
+    // 6: par 3 east, all carry over the pond
+    { ...D, par: 3, path: [[222, 76], [330, 86]], hw: 5, slope: [-0.003, 0.003], ponds: [[52, 0, 13]], trees: [] },
+    // 7: par 3 south down a narrow chute
+    { ...D, par: 3, path: [[346, 102], [330, 190]], hw: 3.5, slope: [0.004, 0.002], ponds: [], trees: [[54, -1.6, 1]] },
+    // 8: par 3 east, a pair of trunks to split
+    { ...D, par: 3, path: [[350, 206], [432, 214]], hw: 4, slope: [-0.002, -0.004], ponds: [], trees: [[44, -2.6, 1], [46, 2.6, 1.05]] },
+    // 9: par 4 home: south, then bending right down to the clearing by the hut
+    { ...D, par: 4, path: [[452, 226], [470, 316], [410, 405]], hw: 4.5, slope: [0.003, -0.003], ponds: [], trees: [[80, 2, 1.1], [150, -2.2, 1]] },
+  ],
+};
+
 /** A point `along` metres down a hole's line, plus the line's direction there. */
 export function alongHole(h: { segs: Seg[] }, along: number) {
   for (const s of h.segs) {
@@ -277,7 +345,7 @@ function place(h: { segs: Seg[] }, along: number, side: number) {
   return { x: p.x - p.dy * side, y: p.y + p.dx * side };
 }
 
-function makeHole(def: HoleDef, num: number): Hole {
+function makeHole(def: HoleDef, num: number, style: CourseStyle): Hole {
   const segs: Seg[] = [];
   let cum = 0;
   for (let i = 0; i < def.path.length - 1; i++) {
@@ -303,6 +371,7 @@ function makeHole(def: HoleDef, num: number): Hole {
     box: { x0: 0, y0: 0, x1: 0, y1: 0 },
     teeH: 0,
     greenH: 0,
+    tb: style.teeBox,
   };
   hole.pinPos = place(hole, cum + def.pin[0], def.pin[1]);
   hole.bunkerPos = def.bunkers.map(([a, s, r]) => ({ ...place(hole, a, s), r }));
@@ -341,11 +410,11 @@ function corridor(h: Hole, x: number, y: number) {
 
 const inBox = (h: Hole, x: number, y: number) => x >= h.box.x0 && x <= h.box.x1 && y >= h.box.y0 && y <= h.box.y1;
 
-/** The tee box: a 12 × 8 m rectangle at the tee, lined up with the hole. */
+/** The tee box: a rectangle at the tee (12 × 8 m for golf), lined up with the hole. */
 function teeDist(h: Hole, x: number, y: number) {
   const u = (x - h.tee.x) * h.tdx + (y - h.tee.y) * h.tdy;
   const v = -(x - h.tee.x) * h.tdy + (y - h.tee.y) * h.tdx;
-  return Math.hypot(Math.max(Math.abs(u + 1) - 6, 0), Math.max(Math.abs(v) - 4, 0));
+  return Math.hypot(Math.max(Math.abs(u - h.tb[0]) - h.tb[1], 0), Math.max(Math.abs(v) - h.tb[2], 0));
 }
 
 /** The ground's height, from the terrain and the holes shaped into it (builds the grid). */
@@ -492,12 +561,14 @@ export function nearTrees(c: Course, x: number, y: number, fn: (t: Tree) => void
 
 /** Builds the course: terrain grid, cart paths, trees. Takes a few hundred milliseconds. */
 export function buildCourse(def: CourseDef = HOLLOW_PINES): Course {
-  const holes = def.holes.map((h, i) => makeHole(h, i + 1));
+  const style: CourseStyle = { ...GOLF_STYLE, ...def.style };
+  const holes = def.holes.map((h, i) => makeHole(h, i + 1, style));
   const cell = 2;
   const cols = Math.ceil(def.w / cell) + 1;
   const rows = Math.ceil(def.h / cell) + 1;
   const c: Course = {
     def,
+    style,
     name: def.name,
     w: def.w,
     h: def.h,
@@ -517,7 +588,7 @@ export function buildCourse(def: CourseDef = HOLLOW_PINES): Course {
     ropes: [],
   };
   for (let iy = 0; iy < rows; iy++) for (let ix = 0; ix < cols; ix++) c.height[iy * cols + ix] = shapeHeight(c, ix * cell, iy * cell);
-  c.paths = cartPaths(c);
+  c.paths = style.paths ? cartPaths(c) : [];
   plantTrees(c, mulberry32(def.seed));
   placeFans(c, mulberry32(def.seed ^ 0x5eed));
   return c;
@@ -550,8 +621,24 @@ function cartPaths(c: Course): { x: number; y: number }[][] {
 }
 
 function plantTrees(c: Course, rng: () => number) {
+  const st = c.style;
   const area = c.w * c.h;
-  const tries = Math.round(area / 60);
+  const tries = Math.round(area / st.treeTry);
+  const plant = (t: Tree) => {
+    c.trees.push(t);
+    const k = tkey(Math.floor(t.x / TG), Math.floor(t.y / TG));
+    let list = c.treeGrid.get(k);
+    if (!list) c.treeGrid.set(k, (list = []));
+    list.push(t);
+  };
+  // the trees placed in play on purpose
+  const prng = mulberry32(c.def.seed ^ 0x7e1e);
+  for (const h of c.holes)
+    for (const [a, sd, sz] of h.trees ?? []) {
+      const p = place(h, a, sd);
+      const pine = prng() < 0.5;
+      plant({ x: p.x, y: p.y, r: (pine ? 1.9 : 2.6) * sz, h: (pine ? 9 : 7.5) * sz, trunk: 0.3 * sz, pine, tint: prng() });
+    }
   for (let i = 0; i < tries; i++) {
     const x = rng() * c.w;
     const y = rng() * c.h;
@@ -562,34 +649,36 @@ function plantTrees(c: Course, rng: () => number) {
     // keep clear of play: fairways and their rough, greens, tees, water, paths, the clubhouse
     let near = 1e9;
     let bad = false;
+    let early = false;
     for (const h of c.holes) {
       if (!inBox(h, x, y)) continue;
       const k = corridor(h, x, y);
-      near = Math.min(near, k.d - h.hw);
-      if (Math.hypot(x - h.green.x, y - h.green.y) < h.gr + 16) bad = true;
-      if (teeDist(h, x, y) < 10) bad = true;
+      if (k.d - h.hw < near) {
+        near = k.d - h.hw;
+        early = k.along < st.laneFrom;
+      }
+      if (Math.hypot(x - h.green.x, y - h.green.y) < h.gr + st.greenClear) bad = true;
+      if (teeDist(h, x, y) < st.teeClear) bad = true;
       for (const p of h.pondPos) if (Math.hypot(x - p.x, y - p.y) < p.r + 6) bad = true;
       for (const b of h.bunkerPos) if (Math.hypot(x - b.x, y - b.y) < b.r + 4) bad = true;
     }
-    if (bad || near < 9) continue;
+    if (bad) continue;
+    // in the fairway itself: now and then (a tree in your line), never just off the tee
+    const inLane = near < st.clear;
+    if (inLane && (near > 0 || early || keep > st.lane)) continue;
     const ch = c.clubhouse;
     if (Math.abs(x - ch.x) < ch.w / 2 + 30 && Math.abs(y - ch.y) < ch.h / 2 + 22) continue;
     if (onPath(c, x, y, 4)) continue;
     // a tree line down the middle between neighbouring holes (the rough beside each fairway stays
     // open for spectators), a few lone trees closer in, thick forest past the boundary
-    const dens = vnoise(x * 0.018 + 40, y * 0.018) * 0.45 + smooth(11, 22, near) * 0.95 + (outOfBounds(c, x, y) ? 1 : 0) - 0.3;
-    if (keep > dens) continue;
+    const dens = vnoise(x * 0.018 + 40, y * 0.018) * 0.45 + smooth(st.thick[0], st.thick[1], near) * 0.95 + st.woods + (outOfBounds(c, x, y) ? 1 : 0) - 0.3;
+    if (!inLane && keep > dens) continue;
     let crowded = false;
     nearTrees(c, x, y, (t) => {
       if (Math.hypot(t.x - x, t.y - y) < (t.r + 2.2 * s) * 0.75) crowded = true;
     });
     if (crowded) continue;
-    const t: Tree = { x, y, r: (pine ? 1.9 : 2.6) * s, h: (pine ? 9 : 7.5) * s, trunk: 0.3 * s, pine, tint };
-    c.trees.push(t);
-    const k = tkey(Math.floor(x / TG), Math.floor(y / TG));
-    let list = c.treeGrid.get(k);
-    if (!list) c.treeGrid.set(k, (list = []));
-    list.push(t);
+    plant({ x, y, r: (pine ? 1.9 : 2.6) * s, h: (pine ? 9 : 7.5) * s, trunk: 0.3 * s, pine, tint });
   }
   c.trees.sort((a, b) => a.y - b.y);
 }
@@ -701,7 +790,7 @@ function placeFans(c: Course, rng: () => number) {
         add(tg, h.tee.x - h.tdx * d + px * k, h.tee.y - h.tdy * d + py * k, h.tee.x + h.tdx * 4, h.tee.y + h.tdy * 4);
       }
     // the landing zone of the longer holes, on whichever side has room
-    if (h.par >= 4) {
+    if (h.par >= 4 && c.style.landingFans) {
       const along = Math.min(h.length - 60, 228);
       let side = 1;
       let best = -1;

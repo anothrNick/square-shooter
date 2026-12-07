@@ -12,6 +12,8 @@ export type Mode = 'free' | 'address' | 'follow' | 'result' | 'holed' | 'final';
 export type GolfEvent =
   | { type: 'hit'; club: Club; power: number }
   | { type: 'cup' }
+  /** (disc golf) the disc rattled the chains, or clanged off the basket, and didn't stay in */
+  | { type: 'chains'; clang?: boolean }
   | { type: 'splash' }
   | { type: 'tree' }
   | { type: 'land'; surf: Surface }
@@ -108,6 +110,21 @@ export function scoreName(d: number, strokes: number): string {
 }
 export const fmtPar = (s: number) => (s === 0 ? 'E' : s > 0 ? `+${s}` : `${s}`);
 
+/** What the screen needs to know about a hole: golf plays the course's holes; disc golf its own tees and lengths on them. */
+export interface HoleInfo {
+  num: number;
+  par: number;
+  /** metres, tee to pin */
+  length: number;
+  tee: { x: number; y: number };
+  /** tee direction (unit) */
+  tdx: number;
+  tdy: number;
+  pin: { x: number; y: number };
+  /** the line of play, tee to green */
+  path: [number, number][];
+}
+
 export class GolfGame {
   hole = 0;
   strokes = 0;
@@ -141,8 +158,8 @@ export class GolfGame {
   holeDone = false;
   /** spectators who've stepped back to give your ball room: where they are and where they're going, from their spot */
   aside = new Map<number, { dx: number; dy: number; tx: number; ty: number }>();
-  private timer = 0;
-  private rng: () => number;
+  protected timer = 0;
+  protected rng: () => number;
   time = 0;
 
   constructor(
@@ -160,6 +177,19 @@ export class GolfGame {
 
   get current(): Hole {
     return this.course.holes[this.hole];
+  }
+  /** disc golf, not golf */
+  get disc(): boolean {
+    return false;
+  }
+  /** a hole as it's played (see HoleInfo) */
+  holeInfo(i = this.hole): HoleInfo {
+    const h = this.course.holes[i];
+    return { num: h.num, par: h.par, length: h.length, tee: h.tee, tdx: h.tdx, tdy: h.tdy, pin: h.pinPos, path: h.path };
+  }
+  /** a long distance, in the game's units (yards for golf) */
+  fmtLong(m: number) {
+    return `${Math.round(m * M2YD)} yd`;
   }
   get pin() {
     return this.current.pinPos;
@@ -185,7 +215,8 @@ export class GolfGame {
     this.club = 0;
     this.shot = null;
     this.emit({ type: 'hole' });
-    this.emit({ type: 'big', text: `Hole ${i + 1}`, sub: `Par ${h.par} · ${Math.round(h.length * M2YD)} yards`, dur: 2.4 });
+    const info = this.holeInfo(i);
+    this.emit({ type: 'big', text: `Hole ${i + 1}`, sub: `Par ${info.par} · ${this.fmtLong(info.length)}`, dur: 2.4 });
   }
 
   placeBall(x: number, y: number, tee: boolean) {
@@ -226,7 +257,7 @@ export class GolfGame {
   toPar() {
     let s = 0;
     this.scores.forEach((v, i) => {
-      if (v !== null) s += v - this.course.holes[i].par;
+      if (v !== null) s += v - this.holeInfo(i).par;
     });
     return s;
   }
@@ -279,7 +310,7 @@ export class GolfGame {
   }
 
   /** stand beside the ball (a right-handed golfer: to the left of the line, facing it) */
-  stance() {
+  protected stance() {
     const dx = Math.cos(this.aim);
     const dy = Math.sin(this.aim);
     const far = this.currentClub.putter ? 0.55 : 0.75;
@@ -446,7 +477,7 @@ export class GolfGame {
   }
 
   /** The ball has stopped (or found water, or gone out of bounds). */
-  private finishShot() {
+  protected finishShot() {
     const b = this.ball;
     const m = b.mode;
     const c = this.shot?.club ?? this.currentClub;
@@ -552,7 +583,7 @@ export class GolfGame {
     if (this.holeDone) this.nextHole();
   }
 
-  private nextHole() {
+  protected nextHole() {
     if (this.hole < this.course.holes.length - 1) this.setupHole(this.hole + 1);
     else {
       this.mode = 'final';
@@ -748,22 +779,8 @@ export class GolfGame {
       p.moving = false;
       this.cart.v *= Math.max(0, 1 - 3 * dt);
     }
-    if (this.mode === 'follow') {
-      // (anyone knocked over or stood aside isn't where the course says they are: the ball passes them by)
-      const opts = { pin: this.pin, wind: this.wind, trees: true, rng: this.rng, skipFan: (i: number) => this.knocked.has(i) || this.aside.has(i) };
-      const was = this.ball.mode;
-      const hitTree = this.ball.hitTree;
-      const fanBefore = this.ball.fanHit;
-      for (let t = 0; t < dt - 1e-9 && moving(this.ball); t += BALL_DT) stepBall(this.course, this.ball, BALL_DT, opts);
-      if (!hitTree && this.ball.hitTree) this.emit({ type: 'tree' });
-      const fh = this.ball.fanHit;
-      if (fh !== undefined && fh !== fanBefore) {
-        const b = this.ball;
-        this.knock(fh, b.vx * 0.4 + (this.rng() - 0.5), b.vy * 0.4 + (this.rng() - 0.5), 'ball');
-      }
-      if (was === 'flight' && this.ball.mode !== 'flight') this.emit({ type: 'land', surf: surfAt(this.course, this.ball.x, this.ball.y) });
-      if (!moving(this.ball)) this.finishShot();
-    } else if (this.mode === 'result') {
+    if (this.mode === 'follow') this.stepShot(dt);
+    else if (this.mode === 'result') {
       this.timer += dt;
       if (this.timer > 1.2) this.mode = 'free';
     } else if (this.mode === 'holed') {
@@ -776,6 +793,29 @@ export class GolfGame {
         } else this.nextHole();
       }
     }
+  }
+
+  /** what makes the aim line change (it's worked out again when this does) */
+  previewKey() {
+    return `${this.club}|${this.aim.toFixed(4)}|${this.puttIdx}|${this.spin}|${this.ball.x.toFixed(2)}|${this.ball.y.toFixed(2)}`;
+  }
+
+  /** The ball in motion, for `dt`. */
+  protected stepShot(dt: number) {
+    // (anyone knocked over or stood aside isn't where the course says they are: the ball passes them by)
+    const opts = { pin: this.pin, wind: this.wind, trees: true, rng: this.rng, skipFan: (i: number) => this.knocked.has(i) || this.aside.has(i) };
+    const was = this.ball.mode;
+    const hitTree = this.ball.hitTree;
+    const fanBefore = this.ball.fanHit;
+    for (let t = 0; t < dt - 1e-9 && moving(this.ball); t += BALL_DT) stepBall(this.course, this.ball, BALL_DT, opts);
+    if (!hitTree && this.ball.hitTree) this.emit({ type: 'tree' });
+    const fh = this.ball.fanHit;
+    if (fh !== undefined && fh !== fanBefore) {
+      const b = this.ball;
+      this.knock(fh, b.vx * 0.4 + (this.rng() - 0.5), b.vy * 0.4 + (this.rng() - 0.5), 'ball');
+    }
+    if (was === 'flight' && this.ball.mode !== 'flight') this.emit({ type: 'land', surf: surfAt(this.course, this.ball.x, this.ball.y) });
+    if (!moving(this.ball)) this.finishShot();
   }
 
   private walk(dt: number, ctl: Controls) {
