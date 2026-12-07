@@ -2624,6 +2624,7 @@ export class GolfClient {
     else if (a === 'spin+') g.changeSpin(0.25);
     else if (a === 'spin-') g.changeSpin(-0.25);
     else if (a === 'forehand') this.dg?.toggleForehand();
+    else if (a === 'lab') window.open('./disc-lab.html', '_blank', 'noopener');
     else if (a === 'watch') this.cycleWatch();
     else if (a === 'unwatch') this.stopWatching();
     else if (a === 'autowatch') this.autoWatch = !this.autoWatch;
@@ -2728,7 +2729,7 @@ export class GolfClient {
     if (this.paused)
       this.set(
         'pause',
-        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="tips">${this.discMode ? 'Throwing tips' : 'Swing tips'}</button><button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
+        `<div class="g-sheet"><h2>Paused</h2>${this.roomHtml()}<button data-act="resume">Resume</button><button data-act="card">Scorecard</button><button data-act="tips">${this.discMode ? 'Throwing tips' : 'Swing tips'}</button>${this.discMode ? '<button data-act="lab">Flight lab ↗</button>' : ''}<button data-act="sound">Sound: ${this.sound.on ? 'on' : 'off'}</button><button data-act="restart">Restart round</button><button data-act="exit">← All games</button>
         ${
           this.discMode
             ? '<p class="g-help"><b>Walk</b> WASD (Shift runs) · <b>Cart</b> E · <b>Step up</b> F by your disc · <b>Throw</b> drag down to reach back, then push up · <b>Aim</b> A/D or right-drag · <b>Disc</b> Q/E or wheel · <b>Hyzer</b> W/S · <b>Forehand / backhand</b> R · <b>Look at target</b> hold V · <b>Go to disc</b> T · <b>Scorecard</b> Tab · <b>Map</b> M · <b>Sound</b> N · <b>Fist bump</b> E by a spectator</p>'
@@ -3203,6 +3204,7 @@ const DISC_TIPS_HTML = `<div class="g-sheet wide g-tips"><h2>Throwing tips <smal
   <h3>Clean release</h3>
   <p>Push straight back up. Drifting <b>right</b> pushes the throw right and rolls the disc over toward anhyzer, so it turns right more; drifting <b>left</b> pulls it left and onto hyzer.</p>
   <h3>The bag: flight numbers</h3>
+  <p>To see how any disc flies, at any angle, power and wind, open the <a href="./disc-lab.html" target="_blank" rel="noopener" style="color:inherit">flight lab</a> (also in the pause menu).</p>
   <p>Every disc has four numbers. <b>Speed</b> (1 to 14): how fast it wants to be thrown, and how far it goes. <b>Glide</b>: how long it floats. <b>Turn</b> (0 down to −5): how far it drifts right early on, while it's fast. <b>Fade</b> (0 to 5): how hard it hooks left at the end, as it slows. <b>Q/E</b> or the wheel changes disc; one's picked for the distance when you step up. Putters fly straight and slow; distance drivers go furthest but fade hard if you don't throw them hard enough.</p>
   <h3>Hyzer and anhyzer</h3>
   <p><b>W/S</b> tilts the disc as you release it. <b>Hyzer</b> (W) tips it so it curves the way it fades (left on a backhand) and holds the fade; <b>anhyzer</b> (S) the other way. Use them to bend round trees: the aim line shows the curve.</p>

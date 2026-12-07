@@ -1,7 +1,7 @@
 import { DISC_DT, DISCS, release, stepDisc, type Disc, type Release, type Style } from './disc';
 
 /**
- * The disc flight lab (disc-lab.html, dev only): throws discs with the prototype flight model
+ * The disc flight lab (disc-lab.html, built beside the game): throws discs with the prototype flight model
  * and draws them from above and from the side, to tune how each disc type flies.
  */
 

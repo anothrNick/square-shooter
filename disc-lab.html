@@ -35,6 +35,22 @@
         padding: 14px;
         overflow-y: auto;
       }
+      .back {
+        display: inline-block;
+        color: var(--accent);
+        text-decoration: none;
+        margin-bottom: 8px;
+      }
+      .back:hover {
+        text-decoration: underline;
+      }
+      @media (max-width: 760px) {
+        body {
+          grid-template-columns: 1fr;
+          grid-template-rows: auto 70vh;
+          height: auto;
+        }
+      }
       h1 {
         font-size: 16px;
         margin: 0 0 2px;
@@ -172,8 +188,9 @@
   </head>
   <body>
     <aside>
+      <a class="back" href="./#disc">← Disc golf</a>
       <h1>Disc flight lab</h1>
-      <p class="sub">A prototype of the disc golf flight model. Every path is the real simulation, landing included.</p>
+      <p class="sub">Every disc in the bag, thrown with the game's own flight model: compare them, fan out the angles and power, change the wind. Every path is the real simulation, landing included.</p>
 
       <h2>View</h2>
       <div class="seg" id="view">
