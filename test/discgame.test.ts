@@ -107,7 +107,7 @@ describe('disc golf: playing', () => {
     }
   });
 
-  it('a forehand flips the curve (fades right, not left), goes a little shorter, and never changes a putt', () => {
+  it('a forehand is the backhand’s mirror image (fades right, not left), and never changes a putt', () => {
     const g = new DiscGame(course, 3);
     g.wind = { x: 0, y: 0 };
     g.goToBall();
@@ -127,8 +127,8 @@ describe('disc golf: playing', () => {
     const fh = end();
     expect(bh.side).toBeLessThan(-2);
     expect(fh.side).toBeGreaterThan(2);
-    expect(fh.along).toBeLessThan(bh.along);
-    expect(fh.along).toBeGreaterThan(bh.along * 0.85);
+    expect(fh.along).toBeCloseTo(bh.along, 0);
+    expect(fh.side).toBeCloseTo(-bh.side, 0);
     // a putt is the same push either way
     g.exitAddress();
     g.placeBall(g.pin.x - 6, g.pin.y, false);

@@ -24,8 +24,6 @@ const BAND_HI = 1.42;
 export const PUTT_RANGE = 18;
 /** the most hyzer (or anhyzer) you can dial in, degrees */
 export const MAX_HYZER = 30;
-/** a forehand gives up a little distance to a backhand */
-export const FOREHAND_POWER = 0.95;
 /** how far (m) a disc can stay from a tree trunk's centre (the trunk plus the disc's radius) */
 const DISC_R = 0.106;
 
@@ -212,9 +210,8 @@ export class DiscGame extends GolfGame {
       const fit = this.puttFit(d, this.pinDist(), rise);
       return { disc: { ...d, v: fit.v }, r: { ...PUTT_RELEASE, aim: this.aim + fit.da, hyzer: this.hyzer * 0.3 }, putt };
     }
-    const style = this.throwStyle;
-    const fh = style === 'rhfh';
-    return { disc: d, r: { power: fh ? FOREHAND_POWER : 1, hyzer: this.hyzer, nose: 0, launch: fh ? 9 : 10, aim: this.aim, style, height: fh ? 1.0 : 1.2 }, putt };
+    // (a forehand is the backhand's mirror image: the same speed and angles, the spin the other way)
+    return { disc: d, r: { power: 1, hyzer: this.hyzer, nose: 0, launch: 10, aim: this.aim, style: this.throwStyle, height: 1.2 }, putt };
   }
 
   private launchState(disc: Disc, r: Release): DiscState {

@@ -3209,7 +3209,7 @@ const DISC_TIPS_HTML = `<div class="g-sheet wide g-tips"><h2>Throwing tips <smal
   <h3>Hyzer and anhyzer</h3>
   <p><b>W/S</b> tilts the disc as you release it. <b>Hyzer</b> (W) tips it so it curves the way it fades (left on a backhand) and holds the fade; <b>anhyzer</b> (S) the other way. Use them to bend round trees: the aim line shows the curve.</p>
   <h3>Forehand</h3>
-  <p><b>R</b> switches between a backhand and a <b>forehand</b> (sidearm). A forehand spins the disc the other way, so everything flips: it turns <b>left</b> early and fades <b>right</b> at the end, hyzer curves it right and anhyzer left, and drifting right in the throw rolls it onto hyzer. Use it for holes that bend right, or to get round a tree on the wrong side. It goes a little shorter than a backhand. Putts are always the same push.</p>
+  <p><b>R</b> switches between a backhand and a <b>forehand</b> (sidearm). A forehand spins the disc the other way, so everything flips: it turns <b>left</b> early and fades <b>right</b> at the end, hyzer curves it right and anhyzer left, and drifting right in the throw rolls it onto hyzer. It's the backhand's mirror image: the same distance, curving the other way. Use it for holes that bend right, or to get round a tree on the wrong side. Putts are always the same push.</p>
   <h3>Wind</h3>
   <p>The aim line shows a throw with no wind. A <b>headwind</b> makes every disc act less stable: it turns right more, and an understable disc can flip over. A <b>tailwind</b> makes it fade earlier. Across the wind, aim into it.</p>
   <h3>Putting</h3>
